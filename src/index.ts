@@ -1,0 +1,108 @@
+import express from 'express';
+import { agenteFalso, ejecutorFalso } from './agent/agente.falso';
+import { env } from './config/env';
+import { anotarEnBandeja } from './conversation/bandeja';
+import { cerrarColaBandeja, encolar } from './conversation/inbox.queue';
+import { cerrarWorkerBandeja, crearWorkerBandeja } from './conversation/inbox.worker';
+import { ejecutarCiclo } from './conversation/orchestrator';
+import { prisma } from './db/prisma';
+import { redis } from './db/redis';
+import type { ClaveConversacion } from './types';
+import { crearRouterWhatsapp } from './webhook/whatsapp.routes';
+
+const app = express();
+
+// El cuerpo lo parsea el router del webhook, no la aplicación: esa ruta necesita
+// además los bytes crudos para verificar la firma de Meta, y un `express.json()`
+// global se los comería antes de que `verify` pueda guardarlos.
+app.use(
+  '/webhook/whatsapp',
+  crearRouterWhatsapp({
+    verifyToken: env.whatsapp.verifyToken,
+    appSecret: env.whatsapp.appSecret,
+    // La única consulta del webhook: el número al que le escribieron dice de qué
+    // barbería es el mensaje. `whatsappPhoneNumberId` es único en el schema.
+    buscarBarberia: (whatsappPhoneNumberId) =>
+      prisma.barberia.findUnique({
+        where: { whatsappPhoneNumberId },
+        select: { id: true },
+      }),
+    // Guardar antes de encolar: el job dice solo de quién hay algo nuevo, y acá
+    // se deduplican los reintentos de Meta.
+    anotar: anotarEnBandeja,
+    // La bandeja de entrada. El webhook contesta 200 antes de procesar, así que
+    // esto es lo que hace que el mensaje no se pierda en el medio.
+    encolar,
+  }),
+);
+
+/**
+ * Un ciclo para la conversación que el worker levantó de la cola.
+ *
+ * Acá se juntan las dos mitades: el job trae la conversación —barbería y
+ * teléfono— y el ciclo necesita además la configuración de esa barbería. La
+ * consulta vive en este archivo y no adentro del orquestador por lo mismo que
+ * todo el resto: el que coordina recibe lo que necesita, y el único que sabe de
+ * dónde sale es `index.ts`.
+ */
+async function correrCiclo(clave: ClaveConversacion, ciclo: { sesionNueva: boolean; ahora: Date }) {
+  const barberia = await prisma.barberia.findUnique({
+    where: { id: clave.barberiaId },
+    select: { id: true, telefonoAdmin: true },
+  });
+
+  if (barberia === null) {
+    // El job quedó huérfano: la barbería se borró entre el mensaje y el ciclo.
+    // Tirar deja el job en los fallidos, que es donde se puede ver.
+    throw new Error(`La barbería ${clave.barberiaId} del job ya no existe.`);
+  }
+
+  return ejecutarCiclo(
+    {
+      db: prisma,
+      // Los tres maniquíes de T29: el agente hasta T40, el ejecutor hasta
+      // T35–T39 y el envío hasta T44.
+      agente: agenteFalso(),
+      ejecutar: ejecutorFalso(),
+      enviar: async (telefono, texto) => {
+        console.log(`[enviar] (todavía no sale de verdad, T44) a ${telefono}: ${texto}`);
+      },
+    },
+    barberia,
+    { telefono: clave.telefono, ...ciclo },
+  );
+}
+
+crearWorkerBandeja({ correrCiclo });
+
+const servidor = app.listen(env.port, () => {
+  console.log(`Servidor escuchando en el puerto ${env.port}`);
+});
+
+/**
+ * Apagado prolijo. Sin esto, un despliegue corta una conversación a mitad de la
+ * respuesta: el worker espera a que los ciclos en curso terminen, y recién
+ * después se sueltan la cola y las conexiones. El servidor deja de aceptar
+ * pedidos primero, así Meta reintenta lo que ya no vamos a atender en vez de
+ * recibir un 200 por algo que se perdió.
+ */
+let apagando = false;
+async function apagar(senial: string) {
+  if (apagando) return;
+  apagando = true;
+  console.log(`[apagado] llegó ${senial}: cerrando`);
+
+  servidor.close();
+  await cerrarWorkerBandeja();
+  await cerrarColaBandeja();
+  await prisma.$disconnect();
+  await redis.quit();
+
+  console.log('[apagado] listo');
+}
+
+for (const senial of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(senial, () => {
+    void apagar(senial);
+  });
+}

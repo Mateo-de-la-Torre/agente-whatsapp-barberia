@@ -1,0 +1,166 @@
+import { Worker } from 'bullmq';
+import type { Redis } from 'ioredis';
+import { conexionParaCola } from '../db/redis';
+import type { ClaveConversacion } from '../types';
+import { leerPendientes, quitarPendientes } from './bandeja';
+import { NOMBRE_COLA_BANDEJA, type JobBandeja } from './inbox.queue';
+import { conLock } from './lock';
+
+/**
+ * El worker de la bandeja: lo que convierte un job en una respuesta.
+ *
+ * Resuelve el caso límite de los mensajes seguidos —"se procesan en orden y se
+ * responde una sola vez con el contexto completo"— juntando dos cosas que ya
+ * estaban: el lock por conversación (T25), que hace que solo un worker atienda
+ * a un cliente a la vez, y la lista de pendientes (`bandeja.ts`), que dice si
+ * queda algo por atender.
+ *
+ * Con eso, una ráfaga de tres mensajes son tres jobs —uno por mensaje, porque
+ * colapsarlos perdería el que llega con el job activo (T26)— y una o dos
+ * respuestas, nunca tres: el primer job se lleva todo lo que haya, y los que
+ * vienen atrás no encuentran nada que hacer.
+ *
+ * Quién contesta no es asunto de este archivo: el ciclo entra **por parámetro**.
+ */
+
+export interface PuertosDeLaBandeja {
+  /** Un ciclo del orquestador (T29) para esta conversación. */
+  correrCiclo: (
+    clave: ClaveConversacion,
+    ciclo: { sesionNueva: boolean; ahora: Date },
+  ) => Promise<unknown>;
+}
+
+export type ResultadoDeLaBandeja =
+  | { estado: 'procesado'; mensajes: number }
+  /** No quedaba nada: otro job ya se llevó estos mensajes. Es lo normal en una ráfaga. */
+  | { estado: 'sin_pendientes' }
+  /** Otro worker está atendiendo esta conversación: el job tiene que volver. */
+  | { estado: 'ocupado' };
+
+/**
+ * Cuántas conversaciones se atienden a la vez en un proceso.
+ *
+ * El trabajo de un ciclo es casi todo espera —la llamada a Claude, Postgres,
+ * Redis, la API de Meta—, así que de a uno el proceso estaría dormido la mayor
+ * parte del tiempo y una conversación lenta haría esperar a todas las demás. No
+ * es configurable por barbería (RNF-3): no es una regla del negocio sino cuánto
+ * aguanta nuestro propio proceso.
+ */
+export const CICLOS_EN_PARALELO = 5;
+
+/**
+ * Atiende lo que haya pendiente en una conversación.
+ *
+ * El orden importa y es el único que no pierde mensajes: se **lee** lo pendiente,
+ * corre el ciclo, y recién entonces se da por atendido. Al revés —borrar y
+ * después contestar— un proceso que se cae en el medio deja al cliente
+ * esperando para siempre (RNF-2). Lo que se quita es la cantidad que se leyó y
+ * no la lista entera, porque mientras el ciclo contestaba pueden haber entrado
+ * mensajes nuevos, y esos ya tienen su propio job esperando.
+ */
+export async function procesarBandeja(
+  clave: ClaveConversacion,
+  puertos: PuertosDeLaBandeja,
+): Promise<ResultadoDeLaBandeja> {
+  const conLockTomado = await conLock(clave, async (): Promise<ResultadoDeLaBandeja> => {
+    const pendientes = await leerPendientes(clave);
+    if (pendientes.length === 0) return { estado: 'sin_pendientes' };
+
+    // Alcanza con que **uno** de los mensajes juntados haya arrancado la sesión:
+    // en una ráfaga la arranca el primero y los demás ya la encuentran abierta,
+    // y mirar solo el último dejaría los contadores sin resetear nunca (RF-6.10).
+    const sesionNueva = pendientes.some((pendiente) => pendiente.sesionNueva);
+
+    await puertos.correrCiclo(clave, { sesionNueva, ahora: new Date() });
+    await quitarPendientes(clave, pendientes.length);
+
+    return { estado: 'procesado', mensajes: pendientes.length };
+  });
+
+  // No es lo mismo "no conseguí el lock" que "lo hice y no había nada": el
+  // primero tiene que volver a intentar y el segundo no (T25).
+  return conLockTomado.tomado ? conLockTomado.resultado : { estado: 'ocupado' };
+}
+
+/**
+ * Lo que corre por cada job. **Tira cuando la conversación está ocupada**, que
+ * es lo que hace que BullMQ lo reintente con espera creciente (T26): para el
+ * siguiente intento, el ciclo que tenía el lock ya contestó por los dos y este
+ * job va a terminar sin hacer nada.
+ */
+export async function manejarJob(
+  clave: ClaveConversacion,
+  puertos: PuertosDeLaBandeja,
+): Promise<void> {
+  const resultado = await procesarBandeja(clave, puertos);
+
+  if (resultado.estado === 'ocupado') {
+    throw new Error(
+      `La conversación ${clave.barberiaId}:${clave.telefono} está ocupada: el job se reintenta.`,
+    );
+  }
+}
+
+/**
+ * El worker vive mientras el proceso vive, pero se crea **cuando alguien lo
+ * pide** y no al importar el módulo: `new Worker()` abre el socket en el
+ * constructor y se pone a hacer `BZPOPMIN` sobre la cola, igual que `Queue`
+ * (medido en T26). A nivel de módulo, importar este archivo sería ponerse a
+ * consumir.
+ */
+let abierto: { worker: Worker<JobBandeja>; conexion: Redis } | undefined;
+
+export function crearWorkerBandeja(puertos: PuertosDeLaBandeja): Worker<JobBandeja> {
+  if (abierto === undefined) {
+    const conexion = conexionParaCola();
+    abierto = {
+      conexion,
+      worker: new Worker<JobBandeja>(
+        NOMBRE_COLA_BANDEJA,
+        async (job) =>
+          manejarJob({ barberiaId: job.data.barberiaId, telefono: job.data.telefono }, puertos),
+        { connection: conexion, concurrency: CICLOS_EN_PARALELO },
+      ),
+    };
+
+    // Un job que falla ya se registró donde falló; lo que no puede pasar es que
+    // el `error` quede sin manejador y se lleve puesto el proceso, dejando sin
+    // atención a todas las conversaciones y no solo a esta (RNF-2).
+    abierto.worker.on('failed', (job, error) => {
+      console.warn(`[worker] falló el job ${job?.id ?? '(sin id)'}: ${error.message}`);
+    });
+    abierto.worker.on('error', (error) => {
+      console.error('[worker] error del worker de la bandeja:', error);
+    });
+  }
+
+  return abierto.worker;
+}
+
+/**
+ * Cierra el worker y su conexión. Espera a que terminen los ciclos en curso,
+ * que es lo que hace que un despliegue no corte una conversación a mitad de la
+ * respuesta.
+ */
+export async function cerrarWorkerBandeja(): Promise<void> {
+  const estaba = abierto;
+  abierto = undefined;
+  if (estaba === undefined) return;
+
+  // Cerrar un worker que **todavía está conectando** deja la promesa del socket
+  // rechazada y sin dueño: medido, dos por cierre, y en un proceso sin
+  // `unhandledRejection` propio eso lo voltea. Pasa en un apagado apenas
+  // arrancado —un despliegue que falla— y en los tests. El tope está para que
+  // el apagado no se cuelgue si Redis no aparece: ioredis reintenta para
+  // siempre y `waitUntilReady` no resolvería nunca.
+  await Promise.race([
+    estaba.worker.waitUntilReady().catch(() => undefined),
+    new Promise((listo) => setTimeout(listo, 2000)),
+  ]);
+
+  await estaba.worker.close();
+  // Igual que la cola: `close()` no cierra la conexión que recibió, porque no es
+  // suya. La hicimos nosotros y la cerramos nosotros.
+  await estaba.conexion.quit();
+}

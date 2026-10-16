@@ -1,0 +1,44 @@
+# Preguntas abiertas para el barbero
+
+Última actualización: 2026-09-26. Lo ya respondido no vive acá: está aplicado en `datos-barberia.md`, `restricciones-whatsapp.md` y las specs. Las conversaciones con el barbero las maneja el builder (brief: la relación humana queda bajo su control).
+
+## Abiertas
+
+**Q1. Cuenta de Google para el calendario.** *(Bloquea la spec 003.)*
+Con qué cuenta de Google va a conectar el calendario, y si quiere los turnos en su calendario principal o en uno aparte llamado "Barbería". Aparte es mejor: lo prende y apaga para ver solo lo personal, y si algún día se va de la plataforma se lleva el calendario entero. Confirmar también que Fresha ya está sincronizando contra esa misma cuenta.
+
+**Q2. ¿Cobra el 50 % en la práctica?**
+Cuando le cancelan sobre la hora, ¿efectivamente cobra la mitad o lo deja pasar? Si no lo cobra nunca, el agente no debería anunciarlo como regla dura en cada confirmación: le generaría fricción con sus clientes por algo que él no aplica. Afecta al texto de RF-3.3 de la 001, no a la lógica.
+
+**Q3. Volumen.**
+Cuántos turnos maneja por día y cuál es el peor momento de la semana. No cambia ningún requisito; sirve para dimensionar el costo por conversación de WhatsApp y para saber contra qué carga probar antes de lanzar.
+
+**Q4. Corte + barba al final del día.** *(Menor, se puede resolver después de lanzar.)*
+Ahora que corte+barba ocupa un solo turno de 40 minutos, sus horarios para ese servicio terminan un bloque antes que los del corte simple (18:40 en vez de 19:20 martes/miércoles/viernes, 18:00 en vez de 18:40 los jueves). ¿Es a propósito o quedó de cuando lo tenía en 45 minutos? Si lo extiende, gana dos turnos por semana.
+
+## Borrador de mensaje
+
+> Che [nombre], me quedaron cuatro cosas:
+>
+> 1. ¿Con qué cuenta de Google tenés el calendario? Te armaría un calendario aparte que se llame "Barbería", así lo prendés y apagás cuando quieras. ¿Fresha ya te tira los turnos a esa misma cuenta?
+> 2. Cuando alguien te cancela sobre la hora, ¿le cobrás el 50 % en serio o lo dejás pasar? Te lo pregunto porque el bot se lo va a avisar a cada cliente cuando saque turno, y si en la práctica no lo cobrás mejor no decirlo.
+> 3. ¿Cuántos turnos hacés por día más o menos? ¿Y cuál es el peor momento de la semana?
+> 4. El corte+barba lo tenías en 45 min y lo pasamos a 40, así ocupa un solo turno. Pero en tu lista ese servicio termina 18:40 y el corte simple 19:20. ¿Lo querés dejar así o tomás corte+barba también a las 19:20?
+
+## Ya resueltas
+
+Quedan anotadas para no volver a preguntarlas. El detalle está en los documentos que se indican.
+
+| Tema | Resolución | Dónde quedó |
+| :-- | :-- | :-- |
+| Número de WhatsApp del negocio | Número nuevo; conserva el suyo, que pasa a ser el de administrador | `restricciones-whatsapp.md` |
+| Fresha durante el piloto | Queda prendido, sincronizado al mismo calendario; el agente lo lee y no se pisan | `datos-barberia.md` |
+| Pausa de almuerzo | No es un horario declarado: es la ausencia de turnos entre el último de la mañana y las 14:00 | `datos-barberia.md` |
+| Feriados y vacaciones | Los bloquea en Google Calendar; si el evento tiene motivo, el agente se lo comunica al cliente | spec 003 |
+| Servicios | Son ocho, no hay más categorías | `datos-barberia.md` |
+| Duración de corte + barba | 40 min, un solo bloque | `datos-barberia.md` |
+| Horarios por servicio y día | Se toman tal cual los declara, incluida la excepción del afeitado del sábado 15:20 | `datos-barberia.md` |
+| Penalidades | 50 % por cancelar con menos de 4 h, 100 % por no presentarse | `datos-barberia.md` |
+| Derivación | El agente manda el contacto del barbero y deja de responder; se levanta sola a las 12 h | spec 001 |
+| Cómo le habla el barbero al agente | Desde su número personal, en lenguaje natural | spec 001b |
+| WhatsApp vs. Fresha | Sin dato exacto, pero hoy responde los mensajes con un automático que manda el link de Fresha, y parte de los clientes no entra al link por desconfianza o por no entenderlo | `datos-barberia.md` |

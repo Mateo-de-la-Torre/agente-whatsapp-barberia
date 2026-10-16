@@ -1,0 +1,214 @@
+import { z } from 'zod';
+import { redis } from '../db/redis';
+import type { ClaveConversacion } from '../types';
+
+/**
+ * El historial vivo de cada conversación, en Redis (D5).
+ *
+ * Guarda tres cosas que no son lo mismo:
+ *
+ * 1. **El contexto para Claude.** Los últimos mensajes del intercambio, en
+ *    orden. Se lee en cada mensaje y no sirve después, que es el caso de uso
+ *    textual de Redis; en Postgres quedan las decisiones del agente (RNF-6), no
+ *    los chats.
+ * 2. **La deduplicación de los reintentos de Meta.** Una clave por mensaje con
+ *    `SET NX`: si ya estaba, ese mensaje ya se recibió y se descarta.
+ * 3. **La señal de sesión nueva.** El plan ata la noción de sesión a este
+ *    vencimiento justamente para no tener dos relojes que sincronizar: si la
+ *    conversación no existía, arranca una sesión, y `state.ts` (T27) resetea los
+ *    contadores de `Conversacion`.
+ *
+ * El TTL es **deslizante**: cada mensaje lo renueva, así la sesión dura 48 h
+ * desde el último mensaje y no desde el primero (D5b). Una lectura no lo
+ * renueva: lo que cuenta es la actividad del intercambio, no que alguien lo
+ * haya mirado.
+ *
+ * Lo que **no** hace: nada de Postgres. El volcado del intercambio a
+ * `TranscripcionConversacion` cuando la conversación se deriva o falla es de
+ * T29 y T47, y es lo único que de esto queda guardado de forma duradera.
+ */
+
+/**
+ * 48 horas, como pide D5b, para el historial y para las claves de
+ * deduplicación. A la dedup le alcanzarían minutos —los reintentos de Meta
+ * ocurren enseguida— pero el mismo número para las dos cosas es un número menos
+ * que mantener, y una clave por mensaje con 48 h de vida no es nada.
+ */
+export const TTL_HISTORIAL_SEGUNDOS = 48 * 60 * 60;
+
+/**
+ * Cuántos mensajes se conservan, contando los dos lados del intercambio.
+ *
+ * Para armar el contexto de Claude alcanzan los últimos diez (D5) y una lista
+ * sin techo es una conversación de 48 h que termina mandándole al modelo todo lo
+ * que se dijo: más tokens, más latencia y peores respuestas. No es un límite
+ * configurable por barbería (RNF-3): no es una regla del negocio sino cuánto
+ * contexto necesita el modelo.
+ */
+export const MAXIMO_MENSAJES = 10;
+
+const esquemaMensaje = z.object({
+  rol: z.enum(['cliente', 'agente']),
+  texto: z.string(),
+  /** Cuándo se guardó, en milisegundos epoch (UTC). Se muestra con `domain/time.ts`. */
+  en: z.number().int().positive(),
+  /** El `id` de Meta. Solo los mensajes del cliente tienen uno. */
+  waMessageId: z.string().optional(),
+});
+
+export type MensajeDelHistorial = z.infer<typeof esquemaMensaje>;
+
+/** Lo que devuelve el alta de un mensaje del cliente. */
+export type AltaDeMensaje =
+  /**
+   * Ya lo habíamos recibido: es un reintento de Meta. No se guardó nada y no
+   * hay nada que decir de la sesión.
+   */
+  | { duplicado: true }
+  | {
+      duplicado: false;
+      /** La conversación no existía antes de este mensaje: arranca una sesión. */
+      sesionNueva: boolean;
+    };
+
+export interface HistorialLeido {
+  /** Los mensajes legibles, del más viejo al más nuevo. */
+  mensajes: MensajeDelHistorial[];
+  /**
+   * La clave no existe: nunca hubo conversación, o venció por inactividad.
+   *
+   * En producción el webhook escribe el mensaje antes de que el worker lea, así
+   * que para cuando alguien lee acá la clave ya existe: la señal que vale es la
+   * que devuelve `agregarDelCliente`, y hay que llevarla hasta donde se usa.
+   * Esta sirve para quien lee antes de escribir —el simulador de T31— y para no
+   * tener que preguntarle a Redis dos veces lo mismo.
+   */
+  sesionNueva: boolean;
+}
+
+/**
+ * La conversación. Lleva la barbería adelante porque el mismo cliente le puede
+ * escribir a dos, y cada una tiene que ver solo lo suyo.
+ */
+function claveHistorial({ barberiaId, telefono }: ClaveConversacion): string {
+  return `hist:${barberiaId}:${telefono}`;
+}
+
+/**
+ * La clave de deduplicación de un mensaje. No lleva la barbería: el `id` de Meta
+ * es único en toda la plataforma, así que el mismo id en dos barberías no puede
+ * ser otro mensaje.
+ */
+function claveMensaje(waMessageId: string): string {
+  return `msg:${waMessageId}`;
+}
+
+/**
+ * Guarda un mensaje del cliente, si no lo habíamos recibido antes.
+ *
+ * La deduplicación va **antes** de escribir y no después: si el reintento de
+ * Meta llegara a la lista, el agente le contestaría dos veces a quien escribió
+ * una (caso límite de la spec). Y como el reintento no es actividad del cliente,
+ * tampoco renueva el vencimiento de la sesión.
+ */
+export async function agregarDelCliente(
+  clave: ClaveConversacion,
+  mensaje: { texto: string; waMessageId: string },
+): Promise<AltaDeMensaje> {
+  const reservada = await redis.set(
+    claveMensaje(mensaje.waMessageId),
+    '1',
+    'EX',
+    TTL_HISTORIAL_SEGUNDOS,
+    'NX',
+  );
+  if (reservada === null) return { duplicado: true };
+
+  const largo = await empujar(clave, {
+    rol: 'cliente',
+    texto: mensaje.texto,
+    en: Date.now(),
+    waMessageId: mensaje.waMessageId,
+  });
+
+  return { duplicado: false, sesionNueva: largo === 1 };
+}
+
+/**
+ * Guarda lo que el agente respondió, para que el próximo mensaje tenga el
+ * intercambio completo. No se deduplica: el `id` lo pone Meta al recibir, y esto
+ * sale de acá.
+ */
+export async function agregarDelAgente(clave: ClaveConversacion, texto: string): Promise<void> {
+  await empujar(clave, { rol: 'agente', texto, en: Date.now() });
+}
+
+/** El intercambio tal como está, y si la conversación existía. */
+export async function leerHistorial(clave: ClaveConversacion): Promise<HistorialLeido> {
+  const crudos = await redis.lrange(claveHistorial(clave), 0, -1);
+
+  const mensajes: MensajeDelHistorial[] = [];
+  crudos.forEach((crudo, posicion) => {
+    const mensaje = interpretar(crudo, posicion);
+    if (mensaje !== undefined) mensajes.push(mensaje);
+  });
+
+  // La sesión se mira por la clave y no por lo que se pudo interpretar: si todas
+  // las entradas fueran ilegibles, `mensajes` queda vacío pero la conversación
+  // existe, y resetear los contadores ahí sería perder el estado de alguien que
+  // está en medio de una charla.
+  return { mensajes, sesionNueva: crudos.length === 0 };
+}
+
+/**
+ * Agrega el mensaje, recorta la lista y renueva el vencimiento, en un solo viaje
+ * y sin que nadie pueda leer la lista a medio recortar.
+ *
+ * Devuelve el largo de la lista después de agregar, que es lo que dice si la
+ * conversación existía: **1 significa que la clave no estaba**, porque Redis
+ * borra las listas vacías. Sale gratis y es atómico, a diferencia de preguntar
+ * con un `EXISTS` antes.
+ */
+async function empujar(clave: ClaveConversacion, mensaje: MensajeDelHistorial): Promise<number> {
+  const k = claveHistorial(clave);
+
+  const respuestas = await redis
+    .multi()
+    .rpush(k, JSON.stringify(mensaje))
+    .ltrim(k, -MAXIMO_MENSAJES, -1)
+    .expire(k, TTL_HISTORIAL_SEGUNDOS)
+    .exec();
+
+  const alta = respuestas?.[0];
+  if (alta === undefined || alta[0] !== null || typeof alta[1] !== 'number') {
+    // Si esto falla, el mensaje del cliente no se guardó. Quien llama lo
+    // registra y, desde T29, le contesta que hubo un problema (RNF-2): es lo
+    // último que hay que tapar.
+    throw new Error(
+      'No se pudo guardar el mensaje en el historial de Redis. ' +
+        `Respuesta inesperada de la transacción: ${JSON.stringify(respuestas)}`,
+    );
+  }
+
+  return alta[1];
+}
+
+/** Una entrada de la lista, o `undefined` si no se puede leer. */
+function interpretar(crudo: string, posicion: number): MensajeDelHistorial | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(crudo);
+  } catch {
+    json = undefined;
+  }
+
+  const resultado = esquemaMensaje.safeParse(json);
+  if (resultado.success) return resultado.data;
+
+  // Perder una línea del contexto es molesto; que no se pueda leer el historial
+  // deja al cliente sin respuesta, así que se saltea. Queda registrado que pasó
+  // —un cambio de formato entre despliegues se ve acá primero— pero sin el
+  // contenido, que puede ser lo que escribió un cliente (RNF-6).
+  console.warn(`[historial] se ignoró una entrada ilegible (posición ${posicion})`);
+  return undefined;
+}

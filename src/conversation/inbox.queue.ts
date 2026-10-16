@@ -1,0 +1,132 @@
+import { Queue, type JobsOptions } from 'bullmq';
+import type { Redis } from 'ioredis';
+import { conexionParaCola } from '../db/redis';
+import { TTL_HISTORIAL_SEGUNDOS } from './historial';
+import type { ClaveConversacion } from '../types';
+
+/**
+ * La cola de la bandeja de entrada: lo único que el webhook usa de BullMQ.
+ *
+ * El webhook contesta 200 a Meta antes de hacer el trabajo (D4, RNF-1), así que
+ * entre contestar y procesar hace falta algo que no pierda el mensaje si el
+ * proceso se cae en el medio. Eso es esta cola.
+ *
+ * Es **separada de la de recordatorios** (D13): corren en procesos distintos,
+ * los jobs no se parecen —uno se procesa en segundos, el otro se programa con
+ * `delay` para dentro de días— y una tanda de recordatorios atrasados no tiene
+ * que demorar la respuesta a alguien que está escribiendo en este momento.
+ */
+
+/** Sin dos puntos: BullMQ los usa para armar sus claves y rechaza el nombre. */
+export const NOMBRE_COLA_BANDEJA = 'bandeja';
+
+/**
+ * El nombre del job. Hay uno solo: "corré un ciclo para esta conversación".
+ * BullMQ lo usa para distinguir tipos de trabajo dentro de la misma cola, y acá
+ * sirve para que el que mire la cola entienda qué está viendo.
+ */
+export const NOMBRE_JOB_CICLO = 'ciclo';
+
+/**
+ * Lo que viaja en el job: **de quién** hay algo nuevo, y nada más.
+ *
+ * No va el mensaje. Primero porque el worker junta todos los mensajes
+ * pendientes de la conversación y responde una sola vez (plan, mensajes
+ * seguidos): el contenido lo lee del historial, donde está completo y en orden.
+ * Y segundo porque un job es una copia más de datos del cliente dando vueltas
+ * en Redis, y la cola no es el lugar donde guardar lo que alguien escribió
+ * (RNF-6).
+ *
+ * Es la misma clave que el historial y el lock, `(barberiaId, telefono)`: el
+ * plan describe esto con `clienteId`, pero cuando el mensaje entra todavía
+ * puede no haber fila en `Cliente` y el webhook no toca Postgres.
+ */
+export type JobBandeja = ClaveConversacion;
+
+/**
+ * Cómo se reintenta un job. El motivo no es un Redis caído: es el lock. Si otro
+ * worker está atendiendo esta misma conversación, este job tiene que volver a
+ * intentar más tarde, y mientras tanto el otro ciclo puede haber contestado por
+ * los dos.
+ *
+ * Cinco intentos con espera creciente desde medio segundo: 0,5 s, 1 s, 2 s y 4 s,
+ * unos siete segundos en total. Es más de lo que tarda un ciclo —que es lo que
+ * hay que esperar— y menos de lo que un cliente tolera en silencio.
+ */
+const REINTENTOS: JobsOptions = {
+  attempts: 5,
+  backoff: { type: 'exponential', delay: 500 },
+};
+
+/**
+ * Qué se tira y cuándo. Cada job guardado es el teléfono de un cliente
+ * ocupando lugar en Redis (RNF-6), y una cola que no se purga es una base de
+ * datos que nadie mira.
+ *
+ * Los terminados duran una hora, lo que alcanza para mirar una tanda que acaba
+ * de pasar. Los que fallaron duran más, porque son los que se van a ir a ver,
+ * pero no más que la conversación de la que hablan: el mismo vencimiento que el
+ * historial (D5b), porque un job huérfano de su conversación ya no explica nada.
+ */
+const RETENCION: JobsOptions = {
+  removeOnComplete: { age: 60 * 60, count: 1000 },
+  removeOnFail: { age: TTL_HISTORIAL_SEGUNDOS, count: 1000 },
+};
+
+/**
+ * La cola se crea cuando alguien la usa, no al importar el módulo.
+ *
+ * No es simetría con `src/db/redis.ts`: es que BullMQ **abre el socket en el
+ * constructor** de `Queue` —incluso con una conexión `lazyConnect`, porque la
+ * conecta él—, así que una cola a nivel de módulo haría que importar este
+ * archivo conecte a Redis. Lo importa el webhook, que lo importan los tests, y
+ * una conexión que nadie pidió deja el proceso vivo y llena la salida de
+ * intentos de reconexión cuando Redis no está.
+ */
+let abierta: { cola: Queue<JobBandeja>; conexion: Redis } | undefined;
+
+export function colaBandeja(): Queue<JobBandeja> {
+  if (abierta === undefined) {
+    const conexion = conexionParaCola();
+    abierta = {
+      conexion,
+      cola: new Queue<JobBandeja>(NOMBRE_COLA_BANDEJA, {
+        connection: conexion,
+        defaultJobOptions: { ...REINTENTOS, ...RETENCION },
+      }),
+    };
+  }
+
+  return abierta.cola;
+}
+
+/**
+ * Deja anotado que esta conversación tiene algo nuevo.
+ *
+ * Un job por mensaje, sin colapsarlos con un `jobId` por conversación: si el
+ * segundo mensaje llegara mientras el primer job está activo, BullMQ lo
+ * descartaría por repetido y ese mensaje no se procesaría nunca. Dos jobs, y
+ * uno que no encuentra nada que hacer, es el precio correcto.
+ */
+export async function encolar(clave: ClaveConversacion): Promise<void> {
+  await colaBandeja().add(NOMBRE_JOB_CICLO, {
+    barberiaId: clave.barberiaId,
+    telefono: clave.telefono,
+  });
+}
+
+/**
+ * Cierra la cola y su conexión. Hace falta en cualquier apagado prolijo y en los
+ * tests: una cola abierta deja el proceso vivo. Volver a encolar después la
+ * abre de nuevo.
+ */
+export async function cerrarColaBandeja(): Promise<void> {
+  const estaba = abierta;
+  abierta = undefined;
+  if (estaba === undefined) return;
+
+  await estaba.cola.close();
+  // `close()` no cierra la conexión que recibió, porque no es suya: la hicimos
+  // nosotros y la cerramos nosotros.
+  await estaba.conexion.quit().catch(() => estaba.conexion.disconnect());
+}

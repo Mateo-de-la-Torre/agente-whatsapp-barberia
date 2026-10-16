@@ -1,0 +1,543 @@
+/**
+ * Qué horarios se le pueden ofrecer a un cliente (RF-2.3, RF-2.5, RF-2.8).
+ *
+ * Es el algoritmo de la sección 3 del plan, y es una **función pura**: recibe los
+ * horarios que el barbero declaró, los bloques ya ocupados, los parámetros de la
+ * barbería y "ahora", y devuelve la lista. Sin Prisma ni red adentro: quién
+ * consulta la base es el ejecutor de `buscar_disponibilidad`, y así el algoritmo
+ * se prueba con datos en la mano, sin levantar nada.
+ *
+ * Nada está fijo en el código: la zona, el tamaño de bloque, la ventana de
+ * reserva y la anticipación mínima llegan por parámetro porque viven en
+ * `Barberia` (RNF-3, principio 5). Los valores del piloto están en
+ * `docs/datos-barberia.md`.
+ *
+ * Los horarios de inicio no se deducen de una hora de apertura y cierre: son un
+ * dato por servicio y por día (RF-2.5). De eso sale gratis la pausa del mediodía
+ * —la ausencia de renglones entre las 12:40 y las 14:00— y la excepción del
+ * afeitado del sábado a las 15:20. Este módulo no sabe que existen.
+ *
+ * El descarte por ocupación (RF-2.7, RF-2.9) mira **todos** los bloques que
+ * necesita cada candidato y no solo el primero. De eso sale la ocupación "hacia
+ * atrás" sin ninguna lógica propia, y de eso sale también qué bloques hay que
+ * traer de la base, que es lo que devuelve `rangoDeOcupacion`.
+ *
+ * Qué horarios de todos los libres se eligen depende de lo que pidió el cliente:
+ * con una hora pedida, los más cercanos a esa hora; sin hora, repartidos a lo
+ * largo del día (RF-2.16). Eso último entró con D18, que saca los botones y pone
+ * los horarios en texto: la oferta pasó a ser parte de una conversación, y "te
+ * puedo ofrecer 09:20, 14:00 o 19:20" le sirve al cliente para contestar algo,
+ * mientras que los tres primeros de la mañana solo le sirven si madruga.
+ *
+ * "No abre ese día", "está todo tomado" y "el servicio no tiene horarios
+ * cargados" son tres mensajes distintos (RF-2.10, RF-2.13, RF-2.14) y una lista
+ * vacía no alcanza para elegir cuál. Por eso `evaluarDisponibilidad` devuelve,
+ * además de los horarios, el motivo por el que no hay ninguno y si el día que
+ * pidió el cliente se atiende. El texto lo arma el ejecutor; la distinción se
+ * hace acá, que es donde están los datos para hacerla.
+ */
+import { bloquesQueOcupa } from './blocks';
+import { type Fecha, type Hora, aLocal, aUtc, diaSemanaLocal, fechasEntre } from './time';
+
+/** Un renglón de `HorarioServicio`: cuándo puede empezar este servicio. */
+export interface HorarioDeclarado {
+  /** 0 domingo … 6 sábado, la convención del schema. */
+  diaSemana: number;
+  /** Hora local de inicio, `HH:mm`. */
+  hora: Hora;
+}
+
+export interface ServicioAgenda {
+  /** Lo que ocupa en la agenda: `Servicio.bloques`, que no es su duración. */
+  bloques: number;
+  /** Los renglones declarados para este servicio, de todos los días. */
+  horarios: HorarioDeclarado[];
+}
+
+/** Los parámetros de agenda de `Barberia`. */
+export interface ParametrosAgenda {
+  zonaHoraria: string;
+  bloqueMinutos: number;
+  ventanaReservaDias: number;
+  anticipacionMinimaMin: number;
+  /**
+   * Cuántos horarios devolver como máximo: de 3 a 5 (RF-2.3). No sale de
+   * `Barberia` sino de cuántos entran en un mensaje legible, así que lo sabe el
+   * compositor y no el dominio. Hasta D18 el techo eran 3 por el límite de
+   * botones de Meta; ahora los horarios van en texto y ese techo no existe.
+   */
+  maxOfrecidos: number;
+}
+
+/**
+ * Lo que pidió el cliente, ya interpretado. Quien traduce "el sábado tipo 5" es
+ * Claude, no este módulo: el modelo devuelve `fecha` y `hora` y acá solo se
+ * ordena por cercanía (RF-2.15).
+ */
+export interface PreferenciaHorario {
+  /** Fecha local pedida, `YYYY-MM-DD`. */
+  fecha?: Fecha;
+  /**
+   * Hora local pedida, `HH:mm`. No tiene por qué caer en la grilla (RF-2.11).
+   *
+   * Su presencia es lo que decide **cómo** se eligen los horarios: con hora
+   * pedida se ofrecen los más cercanos a esa hora, y sin hora se reparten a lo
+   * largo del día (RF-2.16). La fecha dice *qué* día, no en qué parte del día.
+   */
+  hora?: Hora;
+}
+
+// Más estricto que el de `time.ts`, que solo mira la forma `HH:mm`. Acá importa
+// que la hora exista: ver el comentario de `instanteDe`.
+const FORMATO_HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
+const FORMATO_FECHA = /^\d{4}-\d{2}-\d{2}$/;
+
+const MINUTO_MS = 60 * 1000;
+const DIA_MS = 24 * 60 * MINUTO_MS;
+
+function aMinutosDelDia(hora: Hora): number {
+  const [h, m] = hora.split(':');
+  return Number(h) * 60 + Number(m);
+}
+
+function validarAhora(ahora: Date): void {
+  if (Number.isNaN(ahora.getTime())) {
+    throw new Error('El momento actual no es una fecha válida.');
+  }
+}
+
+/**
+ * Los instantes ocupados, como un Set para poder preguntar por cada bloque sin
+ * recorrer la lista entera.
+ *
+ * Un bloque con segundos o milisegundos se rechaza: deja de ser igual a
+ * cualquier bloque de la grilla, así que el horario parecería libre y se
+ * ofrecería un turno encima de otro. Es la misma trampa que corta
+ * `bloquesQueOcupa` del lado de la escritura, y acá importa igual, porque este
+ * es el lado que decide qué se ofrece.
+ */
+function bloquesTomados(ocupados: Date[]): Set<number> {
+  const tomados = new Set<number>();
+  for (const bloque of ocupados) {
+    if (Number.isNaN(bloque.getTime())) {
+      throw new Error('Un bloque ocupado no es una fecha válida.');
+    }
+    if (bloque.getUTCSeconds() !== 0 || bloque.getUTCMilliseconds() !== 0) {
+      throw new Error(
+        'Un bloque ocupado cae en un minuto exacto, sin segundos ni milisegundos: ' +
+          `llegó ${bloque.toISOString()}.`,
+      );
+    }
+    tomados.add(bloque.getTime());
+  }
+  return tomados;
+}
+
+function validarParametros(p: ParametrosAgenda): void {
+  if (!Number.isInteger(p.maxOfrecidos) || p.maxOfrecidos < 1) {
+    throw new Error(
+      `El máximo de horarios a ofrecer tiene que ser un entero positivo, y llegó ${p.maxOfrecidos}.`,
+    );
+  }
+  if (!Number.isInteger(p.ventanaReservaDias) || p.ventanaReservaDias < 0) {
+    throw new Error(
+      `La ventana de reserva se mide en días enteros y no puede ser negativa, y llegó ${p.ventanaReservaDias}.`,
+    );
+  }
+  if (!Number.isInteger(p.anticipacionMinimaMin) || p.anticipacionMinimaMin < 0) {
+    // Una anticipación negativa ofrecería horarios ya pasados.
+    throw new Error(
+      `La anticipación mínima se mide en minutos enteros y no puede ser negativa, y llegó ${p.anticipacionMinimaMin}.`,
+    );
+  }
+  if (!Number.isInteger(p.bloqueMinutos) || p.bloqueMinutos < 1) {
+    throw new Error(
+      `El tamaño de bloque tiene que ser un entero positivo de minutos, y llegó ${p.bloqueMinutos}.`,
+    );
+  }
+}
+
+/**
+ * Los horarios declarados se validan antes de usarlos, y no cuando fallan al
+ * convertirse: de eso depende que saltear el salto de horario de verano sea
+ * seguro (ver `instanteDe`). Un `'25:00'` mal cargado tiene que doler acá, no
+ * desaparecer en silencio de todos los días.
+ */
+function validarServicio(servicio: ServicioAgenda): void {
+  if (!Number.isInteger(servicio.bloques) || servicio.bloques < 1) {
+    throw new Error(`Un servicio ocupa al menos un bloque entero, y llegó ${servicio.bloques}.`);
+  }
+  for (const { diaSemana, hora } of servicio.horarios) {
+    if (!Number.isInteger(diaSemana) || diaSemana < 0 || diaSemana > 6) {
+      throw new Error(
+        `El día de la semana de un horario declarado va de 0 (domingo) a 6 (sábado), y llegó ${diaSemana}.`,
+      );
+    }
+    if (!FORMATO_HORA.test(hora)) {
+      throw new Error(`La hora declarada "${hora}" no es una hora válida en formato HH:mm.`);
+    }
+  }
+}
+
+function validarPreferencia(preferencia: PreferenciaHorario, zona: string): void {
+  if (preferencia.fecha !== undefined) {
+    if (!FORMATO_FECHA.test(preferencia.fecha)) {
+      throw new Error(`La fecha preferida "${preferencia.fecha}" no tiene el formato YYYY-MM-DD.`);
+    }
+    // Lanza si la fecha no existe —un 31 de febrero— o si la zona no existe.
+    diaSemanaLocal(preferencia.fecha, zona);
+  }
+  if (preferencia.hora !== undefined && !FORMATO_HORA.test(preferencia.hora)) {
+    throw new Error(
+      `La hora preferida "${preferencia.hora}" no es una hora válida en formato HH:mm.`,
+    );
+  }
+}
+
+/**
+ * El instante de un horario declarado, o `null` si esa hora local no existe ese
+ * día.
+ *
+ * El único motivo por el que esto puede fallar con datos ya validados es el salto
+ * de horario de verano: las 02:20 del día en que el reloj pasa de 02:00 a 03:00
+ * no existen, y `aUtc` lanza en vez de correrlas hacia adelante (decisión de
+ * T10). Ahí lo correcto es saltear ese horario de ese día y seguir: no se puede
+ * ofrecer una hora que no existe, y hacer fallar la búsqueda entera dejaría a esa
+ * barbería sin disponibilidad durante toda la ventana.
+ *
+ * Una zona inexistente no llega hasta acá: `fechasEntre` ya lanzó con su nombre.
+ */
+function instanteDe(fecha: Fecha, hora: Hora, zona: string): Date | null {
+  try {
+    return aUtc(fecha, hora, zona);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Los dos extremos de la ventana de reserva, en milisegundos y los dos
+ * inclusive: desde la anticipación mínima hasta el final de la ventana (RF-2.3).
+ * Vive en una función sola para que lo que se ofrece y lo que se consulta no
+ * puedan separarse.
+ */
+function ventana(ahora: Date, parametros: ParametrosAgenda): { desde: number; hasta: number } {
+  return {
+    desde: ahora.getTime() + parametros.anticipacionMinimaMin * MINUTO_MS,
+    hasta: ahora.getTime() + parametros.ventanaReservaDias * DIA_MS,
+  };
+}
+
+/**
+ * El rango de `BloqueOcupado.inicio` que hay que traer de la base para que el
+ * descarte sea correcto (RF-2.7, RF-2.9). Es una sola consulta, y el índice
+ * único `(barberiaId, inicio)` la sirve entera (plan, sección 2).
+ *
+ * El margen es asimétrico a propósito. **Por arriba** hay que pedir
+ * `bloques - 1` bloques más que el final de la ventana: el último horario
+ * ofrecible puede caer justo en `hasta`, y un servicio de dos bloques necesita
+ * también el siguiente, que ya quedó afuera. Sin ese margen se ofrecería un
+ * horario con el bloque de al lado tomado, que es exactamente la doble reserva
+ * que RF-2.9 prohíbe. **Por abajo** no hace falta ninguno: los bloques de un
+ * candidato corren hacia adelante, y cada bloque ocupado es una fila propia, así
+ * que un turno que arrancó antes de `desde` aparece igual con la fila del bloque
+ * que pisa.
+ *
+ * Si el rango queda invertido —`hasta` antes que `desde`— no hay nada que
+ * consultar ni nada que ofrecer.
+ */
+export function rangoDeOcupacion(args: {
+  servicio: ServicioAgenda;
+  parametros: ParametrosAgenda;
+  ahora: Date;
+}): { desde: Date; hasta: Date } {
+  const { servicio, parametros, ahora } = args;
+
+  validarAhora(ahora);
+  validarParametros(parametros);
+  validarServicio(servicio);
+
+  const { desde, hasta } = ventana(ahora, parametros);
+  const margen = (servicio.bloques - 1) * parametros.bloqueMinutos * MINUTO_MS;
+
+  return { desde: new Date(desde), hasta: new Date(hasta + margen) };
+}
+
+/**
+ * Por qué no quedó ningún horario para ofrecer. Son dos casos distintos y dos
+ * mensajes distintos: uno es culpa de la configuración y el otro de la agenda.
+ *
+ * - `SIN_HORARIOS_DECLARADOS`: el servicio no tiene ni un renglón en
+ *   `HorarioServicio`, así que no hay nada que ofrecer ningún día. Es el
+ *   `NEGOCIO_SIN_CONFIGURAR` de RF-2.14, y además hay que avisarle al barbero.
+ * - `AGENDA_LLENA`: hay horarios declarados pero ninguno quedó libre en toda la
+ *   ventana de reserva, sea porque están tomados o porque la ventana no llega a
+ *   ningún renglón. Es la condición textual de RF-2.13, que además deriva.
+ */
+export type MotivoSinHorarios = 'SIN_HORARIOS_DECLARADOS' | 'AGENDA_LLENA';
+
+export interface ResultadoDisponibilidad {
+  /** Los horarios ofrecibles, hasta `maxOfrecidos`, en orden cronológico. */
+  horarios: Date[];
+  /** Por qué no hay ninguno. `null` cuando hay al menos uno. */
+  motivo: MotivoSinHorarios | null;
+  /**
+   * El cliente pidió un día en que ese servicio no se atiende (RF-2.10). Es
+   * independiente de `horarios`: lo normal es que haya alternativas de otros
+   * días y que el mensaje diga las dos cosas, el horario vigente y lo que sí
+   * hay. Queda en `false` si no pidió ningún día.
+   */
+  diaPedidoSinAtencion: boolean;
+}
+
+/**
+ * Ordena los candidatos por cercanía a lo que pidió el cliente: primero el día
+ * pedido, y dentro de cada grupo los más cercanos a la hora pedida (RF-2.11,
+ * RF-2.12). El día pesa más que la hora: si pidió el jueves y hay lugar el
+ * jueves, no se le ofrece el martes aunque la hora caiga mejor.
+ *
+ * Entra ordenado cronológicamente y `sort` es estable, así que a igual cercanía
+ * gana el más temprano.
+ */
+function ordenarPorPreferencia(
+  candidatos: Date[],
+  preferencia: PreferenciaHorario,
+  zona: string,
+): Date[] {
+  if (preferencia.fecha === undefined && preferencia.hora === undefined) {
+    return candidatos;
+  }
+
+  const minutosPedidos = preferencia.hora === undefined ? null : aMinutosDelDia(preferencia.hora);
+
+  return candidatos
+    .map((inicio) => {
+      const local = aLocal(inicio, zona);
+      return {
+        inicio,
+        otroDia: preferencia.fecha !== undefined && local.fecha !== preferencia.fecha ? 1 : 0,
+        distancia:
+          minutosPedidos === null ? 0 : Math.abs(aMinutosDelDia(local.hora) - minutosPedidos),
+      };
+    })
+    .sort((a, b) => a.otroDia - b.otroDia || a.distancia - b.distancia)
+    .map((c) => c.inicio);
+}
+
+/**
+ * Los `cuantos` horarios de un día repartidos a lo largo de lo que quedó libre
+ * (RF-2.16), de los primeros consecutivos de la grilla.
+ *
+ * El reparto se mide sobre **lo libre** y no sobre el horario declarado: se
+ * parte en tramos iguales el rato que va del primer horario libre al último, y
+ * de cada tramo sale el horario más cercano a su borde. Si solo quedó la tarde,
+ * se reparte la tarde; nunca se nombra un horario que no esté en la lista.
+ *
+ * Los dos extremos entran siempre: el primero porque el que pregunta "¿tienen
+ * turno?" muchas veces quiere el más próximo, y el último porque es el único que
+ * le sirve a quien sale de trabajar. Con menos horarios libres que los pedidos
+ * se devuelven todos, que es la respuesta honesta.
+ *
+ * Recibe el día en orden cronológico y devuelve en el mismo orden.
+ */
+function espaciar(delDia: Date[], cuantos: number): Date[] {
+  if (delDia.length <= cuantos) {
+    return [...delDia];
+  }
+
+  const primero = delDia[0].getTime();
+  const ultimo = delDia[delDia.length - 1].getTime();
+  // Con un solo horario a ofrecer, el único borde es el primero y el paso no se
+  // usa: el máximo está para no dividir por cero, no como caso aparte.
+  const paso = (ultimo - primero) / Math.max(cuantos - 1, 1);
+
+  // Se elige por cercanía a cada borde y se saca de la bolsa, así dos bordes
+  // vecinos no pueden caer en el mismo horario cuando hay un hueco grande.
+  const libres = [...delDia];
+  const elegidos: Date[] = [];
+  for (let i = 0; i < cuantos; i += 1) {
+    const objetivo = primero + i * paso;
+    let mejor = 0;
+    for (let j = 1; j < libres.length; j += 1) {
+      const distancia = Math.abs(libres[j].getTime() - objetivo);
+      if (distancia < Math.abs(libres[mejor].getTime() - objetivo)) {
+        mejor = j;
+      }
+    }
+    elegidos.push(...libres.splice(mejor, 1));
+  }
+  return elegidos;
+}
+
+/**
+ * Los candidatos agrupados por día **local**, en el orden en que vienen. En hora
+ * local y no por el instante: un horario de las 21:00 en Funes ya es del día
+ * siguiente en UTC, y para el cliente sigue siendo el martes a la noche.
+ */
+function porFechaLocal(candidatos: Date[], zona: string): Date[][] {
+  const grupos = new Map<Fecha, Date[]>();
+  for (const inicio of candidatos) {
+    const { fecha } = aLocal(inicio, zona);
+    const delDia = grupos.get(fecha);
+    if (delDia) {
+      delDia.push(inicio);
+    } else {
+      grupos.set(fecha, [inicio]);
+    }
+  }
+  return [...grupos.values()];
+}
+
+/**
+ * El reparto de RF-2.16: se reparte el día más próximo con lugar, y si ese día
+ * no llega a `maxOfrecidos` se completa con el siguiente, repartido también.
+ *
+ * Que el reparto sea por día y no sobre toda la ventana es lo que hace que la
+ * respuesta se pueda leer: "mañana tengo 09:20, 14:00 y 19:20" es una oferta;
+ * tres horarios de tres días distintos es una lista de fechas. El orden de los
+ * días lo decide la preferencia, así que el día que pidió el cliente es el que
+ * se reparte.
+ */
+function repartirPorDia(candidatos: Date[], zona: string, maxOfrecidos: number): Date[] {
+  const horarios: Date[] = [];
+  for (const delDia of porFechaLocal(candidatos, zona)) {
+    if (horarios.length >= maxOfrecidos) {
+      break;
+    }
+    horarios.push(...espaciar(delDia, maxOfrecidos - horarios.length));
+  }
+  return horarios;
+}
+
+export interface ArgumentosDisponibilidad {
+  servicio: ServicioAgenda;
+  /** Inicios de bloque ya ocupados, de `BloqueOcupado`. */
+  ocupados: Date[];
+  parametros: ParametrosAgenda;
+  ahora: Date;
+  preferencia?: PreferenciaHorario;
+}
+
+/**
+ * Los horarios que se le pueden ofrecer al cliente para un servicio, como
+ * instantes en UTC. Es `evaluarDisponibilidad` sin el diagnóstico, para los
+ * lugares donde solo hace falta la lista.
+ */
+export function horariosOfrecibles(args: ArgumentosDisponibilidad): Date[] {
+  return evaluarDisponibilidad(args).horarios;
+}
+
+/**
+ * Qué se le puede ofrecer al cliente, y si no se le puede ofrecer nada, por qué.
+ *
+ * Devuelve a lo sumo `maxOfrecidos` horarios y siempre **en orden
+ * cronológico**: se leen dentro de un mensaje, y "16:40 · 17:20 · 16:00" se lee
+ * mal. Cuáles son esos horarios depende de si el cliente pidió una hora:
+ *
+ * - **Con hora**, los más cercanos a lo que pidió (RF-2.11, RF-2.12).
+ * - **Sin hora**, repartidos a lo largo del día (RF-2.16), porque el que
+ *   pregunta "¿tienen turno esta semana?" no quiere los tres primeros de la
+ *   mañana, quiere ver cómo viene el día.
+ *
+ * La fecha pedida no cambia la política, cambia el día: dice *qué* día hay que
+ * ofrecer, y la hora dice *en qué parte* de ese día. La `franja`
+ * (`mañana`/`tarde`) del contrato de `buscar_disponibilidad` todavía no llega
+ * hasta acá: se cierra en T36, y cuando llegue va a entrar por este mismo
+ * camino, porque fija una parte del día igual que una hora.
+ *
+ * El diagnóstico se calcula en la misma pasada que los horarios, no en una
+ * función aparte: si no, las dos respuestas podrían contradecirse.
+ */
+export function evaluarDisponibilidad(args: ArgumentosDisponibilidad): ResultadoDisponibilidad {
+  const { servicio, ocupados, parametros, ahora, preferencia = {} } = args;
+  const zona = parametros.zonaHoraria;
+
+  validarAhora(ahora);
+  validarParametros(parametros);
+  validarServicio(servicio);
+  validarPreferencia(preferencia, zona);
+
+  const tomados = bloquesTomados(ocupados);
+
+  // Agrupados por día para no recorrer la lista entera una vez por fecha.
+  const porDia = new Map<number, Hora[]>();
+  for (const { diaSemana, hora } of servicio.horarios) {
+    const delDia = porDia.get(diaSemana);
+    if (delDia) {
+      delDia.push(hora);
+    } else {
+      porDia.set(diaSemana, [hora]);
+    }
+  }
+
+  // RF-2.10. Se mira el día de la semana y no la ventana: "los domingos no
+  // abro" es verdad tanto para el domingo que viene como para el de marzo. Que
+  // la fecha esté dentro de la ventana lo valida el ejecutor, que es el que
+  // puede decir "no tomo reservas con tanta anticipación".
+  const diaPedidoSinAtencion =
+    preferencia.fecha !== undefined && !porDia.has(diaSemanaLocal(preferencia.fecha, zona));
+
+  // Sin un solo renglón declarado no hay nada que ofrecer ningún día, y el
+  // problema es de configuración: no tiene sentido hablarle del día que pidió.
+  if (servicio.horarios.length === 0) {
+    return { horarios: [], motivo: 'SIN_HORARIOS_DECLARADOS', diaPedidoSinAtencion: false };
+  }
+
+  const { desde, hasta } = ventana(ahora, parametros);
+  if (hasta < desde) {
+    return { horarios: [], motivo: 'AGENDA_LLENA', diaPedidoSinAtencion };
+  }
+
+  const candidatos: Date[] = [];
+  for (const fecha of fechasEntre(new Date(desde), new Date(hasta), zona)) {
+    // Un día sin renglones es un día en que no trabaja, o en que no hace ese
+    // servicio. No es un caso especial: simplemente no aporta candidatos.
+    const horas = porDia.get(diaSemanaLocal(fecha, zona));
+    if (horas === undefined) {
+      continue;
+    }
+
+    for (const hora of horas) {
+      const inicio = instanteDe(fecha, hora, zona);
+      if (inicio === null) {
+        continue;
+      }
+      if (inicio.getTime() < desde || inicio.getTime() > hasta) {
+        continue;
+      }
+
+      // Todos los bloques del servicio y no solo el primero: de eso sale la
+      // ocupación "hacia atrás" de RF-2.7 sin lógica propia. Un corte a las
+      // 10:00 descarta las 09:20 de una tintura, porque la tintura necesita las
+      // dos. Lo que se consulta tiene que cubrir esos bloques: `rangoDeOcupacion`.
+      const bloques = bloquesQueOcupa(inicio, servicio.bloques, parametros.bloqueMinutos);
+      if (bloques.some((b) => tomados.has(b.getTime()))) {
+        continue;
+      }
+
+      candidatos.push(inicio);
+    }
+  }
+
+  // `fechasEntre` devuelve los días en orden y los horarios de cada día se
+  // recorren como vienen declarados, así que se ordena una vez acá y el resto
+  // del camino conserva el orden.
+  candidatos.sort((a, b) => a.getTime() - b.getTime());
+
+  const ordenados = ordenarPorPreferencia(candidatos, preferencia, zona);
+  const horarios = (
+    preferencia.hora === undefined
+      ? repartirPorDia(ordenados, zona, parametros.maxOfrecidos)
+      : ordenados.slice(0, parametros.maxOfrecidos)
+  ).sort((a, b) => a.getTime() - b.getTime());
+
+  return {
+    horarios,
+    // RF-2.13: no quedó nada en toda la ventana. Puede ser porque está todo
+    // tomado o porque la ventana no alcanza ningún renglón declarado —un
+    // servicio que solo se hace los sábados con una ventana de dos días—. Para
+    // el cliente es lo mismo y el mensaje es el mismo.
+    motivo: horarios.length === 0 ? 'AGENDA_LLENA' : null,
+    diaPedidoSinAtencion,
+  };
+}

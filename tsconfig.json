@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    // Node 22 con salida CommonJS, que es lo que `package.json` declara con
+    // "type": "commonjs". No se pone "module": "CommonJS" porque eso obliga a
+    // declarar "moduleResolution", y los dos valores que servían —"Node" y su
+    // nombre nuevo "node10"— quedaron deprecados y dejan de funcionar en
+    // TypeScript 7 (aviso 5107). Con "node20" la resolución se infiere, respeta
+    // el campo "exports" de cada paquete, y el emit sigue siendo CommonJS.
+    "module": "node20",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts", "prisma/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

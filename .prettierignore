@@ -1,0 +1,11 @@
+dist
+node_modules
+package-lock.json
+prisma/migrations
+.codebase-memory
+.vscode
+
+# Los documentos de SDD se escriben a mano y se leen como prosa:
+# reformatearlos reflowea tablas y párrafos sin ganar nada.
+sdd-agent
+*.md

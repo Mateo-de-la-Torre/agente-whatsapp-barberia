@@ -1,0 +1,276 @@
+import { Prisma, type PrismaClient } from '@prisma/client';
+import { z } from 'zod';
+
+/**
+ * El estado de la conversación en Postgres (RF-6.2, RF-6.5, RF-6.6, RF-6.10).
+ *
+ * Lo que vive acá es lo que tiene que sobrevivir a un reinicio y lo que el
+ * barbero podría querer mirar: si la conversación está derivada, cuántas veces
+ * se repreguntó, qué se le propuso al cliente. El intercambio en sí no: eso es
+ * el historial de Redis, que vence a las 48 h (D5).
+ *
+ * Al abrir cada ciclo pasan tres cosas juntas, y el plan las junta a propósito:
+ *
+ * 1. **La conversación se crea si no existía.** Un upsert, porque el
+ *    `@@unique([barberiaId, clienteId])` rechazaría la segunda.
+ * 2. **La derivación vencida se levanta** (RF-6.6). No alcanza con calcularlo al
+ *    leer: si el campo quedara con la fecha vieja, cada ciclo la volvería a
+ *    levantar y la columna mentiría para siempre.
+ * 3. **Si arranca una sesión nueva, los contadores vuelven a cero** (RF-6.10).
+ *    La señal viene de afuera: la da el historial de Redis, que es quien sabe si
+ *    la clave existía (T24), y viaja con el job. Atar la sesión a ese
+ *    vencimiento es lo que evita tener dos relojes que sincronizar.
+ *
+ * **`derivadaHasta` no se resetea nunca por sesión.** Tiene su propio reloj y es
+ * justo el campo que alguien tocaría por descuido: si el reseteo lo borrara, un
+ * cliente derivado volvería a ser atendido por el agente apenas pase medio día
+ * sin escribir, que es exactamente lo que RF-6.5 prohíbe.
+ *
+ * Ningún límite se decide acá: cuántas repreguntas se toleran y cuántas horas
+ * dura una derivación son configuración de cada barbería (RNF-3) y entran por
+ * parámetro. Este módulo cuenta y guarda; quien decide es el orquestador.
+ */
+
+/** Lo único que estas funciones necesitan de Prisma. */
+export type BaseConversaciones = Pick<PrismaClient, 'conversacion'>;
+
+/**
+ * De quién es la conversación. Acá sí es `clienteId` y no el teléfono: a esta
+ * altura el orquestador ya resolvió o creó la fila de `Cliente`, y la tabla
+ * cuelga de ella. El teléfono es la clave de lo que vive en Redis, donde
+ * todavía no hay fila que apuntar.
+ */
+export interface ClaveEstado {
+  barberiaId: string;
+  clienteId: string;
+}
+
+/** El turno que se le propuso al cliente y que está esperando confirmación. */
+export interface PropuestaPendiente {
+  servicioId: string;
+  /** Inicio en UTC. */
+  inicio: Date;
+  /** Hasta cuándo vale: después hay que volver a ofrecer (RF-3.6). */
+  expiraEn: Date;
+}
+
+export interface EstadoConversacion {
+  /** `Conversacion.id`, que es a lo que cuelga cada `EventoAgente` (T29). */
+  id: string;
+  /**
+   * Está derivada **ahora**, ya descontada la que venció. Mientras sea `true`
+   * no se le responde nada al cliente (RF-6.5).
+   */
+  derivada: boolean;
+  derivadaHasta: Date | null;
+  /** Cuántas veces se repreguntó sin converger en esta sesión (RF-6.2). */
+  repreguntas: number;
+  /** Ya se le ofreció un turno y no aceptó: no se insiste (RF-6.10). */
+  turnoOfrecido: boolean;
+  propuesta: PropuestaPendiente | null;
+  /** Los últimos horarios que se le mostraron, para cotejar un atajo (D6). */
+  horariosOfrecidos: Date[] | null;
+}
+
+/**
+ * Lo que se borra cuando arranca una sesión nueva. Un contador que llegó a su
+ * tope y no se limpia nunca deja al cliente sin poder recuperarse, y una
+ * propuesta de hace dos días no se puede confirmar.
+ */
+const RESETEO = {
+  repreguntas: 0,
+  turnoOfrecido: false,
+  propuesta: Prisma.DbNull,
+  horariosOfrecidos: Prisma.DbNull,
+} as const;
+
+const esquemaPropuesta = z.object({
+  servicioId: z.string().min(1),
+  inicio: z.iso.datetime(),
+  expiraEn: z.iso.datetime(),
+});
+
+const esquemaHorarios = z.array(z.iso.datetime());
+
+/**
+ * Abre la conversación para este ciclo: la crea si no existía, levanta la
+ * derivación vencida y resetea los contadores si arranca una sesión.
+ *
+ * `ahora` entra por parámetro y no se lee el reloj acá adentro, como en todo el
+ * dominio: es lo que hace que los plazos se puedan probar sin esperarlos.
+ */
+export async function abrirConversacion(
+  db: BaseConversaciones,
+  clave: ClaveEstado,
+  ciclo: { sesionNueva: boolean; ahora: Date },
+): Promise<EstadoConversacion> {
+  const { sesionNueva, ahora } = ciclo;
+
+  const fila = await db.conversacion.upsert({
+    where: { barberiaId_clienteId: clave },
+    create: { ...clave, ultimoMensajeEn: ahora },
+    // `ultimoMensajeEn` se renueva con cada mensaje del cliente: es lo que abre
+    // la ventana de 24 h de Meta, y la abre el cliente, no nosotros.
+    update: { ultimoMensajeEn: ahora, ...(sesionNueva ? RESETEO : {}) },
+  });
+
+  // La derivación se levanta en la base y con la condición puesta en el `where`,
+  // no comparando acá y escribiendo después: así no se pisa una derivación que
+  // alguien acabe de poner entre la lectura y la escritura.
+  let { derivadaHasta } = fila;
+  if (derivadaHasta !== null && derivadaHasta.getTime() <= ahora.getTime()) {
+    const { count } = await db.conversacion.updateMany({
+      where: { id: fila.id, derivadaHasta: { lte: ahora } },
+      data: { derivadaHasta: null },
+    });
+    if (count > 0) derivadaHasta = null;
+  }
+
+  return {
+    id: fila.id,
+    derivada: derivadaHasta !== null,
+    derivadaHasta,
+    repreguntas: fila.repreguntas,
+    turnoOfrecido: fila.turnoOfrecido,
+    propuesta: interpretarPropuesta(fila.propuesta),
+    horariosOfrecidos: interpretarHorarios(fila.horariosOfrecidos),
+  };
+}
+
+/**
+ * Suma una repregunta y devuelve el total, para que quien llama lo compare con
+ * el `maxRepreguntas` de la barbería y derive si corresponde (RF-6.2).
+ *
+ * El incremento lo hace la base y no un leer-sumar-escribir: dos ciclos
+ * encimados contarían uno. El lock tendría que impedir que pasen juntos, pero
+ * contar mal apoyado en eso se descubre el día que el lock vence a mitad de un
+ * ciclo.
+ */
+export async function contarRepregunta(
+  db: BaseConversaciones,
+  conversacionId: string,
+): Promise<number> {
+  const { repreguntas } = await db.conversacion.update({
+    where: { id: conversacionId },
+    data: { repreguntas: { increment: 1 } },
+    select: { repreguntas: true },
+  });
+
+  return repreguntas;
+}
+
+/** Deja dicho que ya se le ofreció un turno y no se insiste (RF-6.10). */
+export async function marcarTurnoOfrecido(
+  db: BaseConversaciones,
+  conversacionId: string,
+): Promise<void> {
+  await db.conversacion.update({
+    where: { id: conversacionId },
+    data: { turnoOfrecido: true },
+  });
+}
+
+/**
+ * Deriva la conversación hasta dentro de `horasDerivacion`, y devuelve hasta
+ * cuándo. Mandarle la tarjeta de contacto al cliente y el aviso al barbero es
+ * de T47; acá queda el estado que hace que el agente deje de responder (RF-6.5).
+ *
+ * No borra nada: derivar no es empezar de nuevo, y si la derivación se levanta
+ * lo que había sigue estando. El reseteo tiene su propio momento.
+ */
+export async function derivar(
+  db: BaseConversaciones,
+  conversacionId: string,
+  args: { horasDerivacion: number; ahora: Date },
+): Promise<Date> {
+  const { horasDerivacion, ahora } = args;
+
+  if (!Number.isFinite(horasDerivacion) || horasDerivacion <= 0) {
+    // Una derivación que nace vencida no deriva nada: el cliente pide un humano
+    // y el agente le sigue contestando como si no hubiera pasado nada.
+    throw new Error(
+      `El tiempo de derivación tiene que ser mayor que cero, y llegó ${horasDerivacion}.`,
+    );
+  }
+
+  // Sumar horas a un instante no es aritmética de zona horaria —no hay día ni
+  // calendario de por medio—, así que no pasa por `domain/time.ts` (D8).
+  const hasta = new Date(ahora.getTime() + horasDerivacion * 60 * 60 * 1000);
+  await db.conversacion.update({
+    where: { id: conversacionId },
+    data: { derivadaHasta: hasta },
+  });
+
+  return hasta;
+}
+
+/** Guarda el turno que está esperando confirmación, o lo borra con `null`. */
+export async function guardarPropuesta(
+  db: BaseConversaciones,
+  conversacionId: string,
+  propuesta: PropuestaPendiente | null,
+): Promise<void> {
+  await db.conversacion.update({
+    where: { id: conversacionId },
+    data: {
+      propuesta:
+        propuesta === null
+          ? Prisma.DbNull
+          : {
+              servicioId: propuesta.servicioId,
+              inicio: propuesta.inicio.toISOString(),
+              expiraEn: propuesta.expiraEn.toISOString(),
+            },
+    },
+  });
+}
+
+/** Guarda los horarios que se le mostraron al cliente, o los borra con `null`. */
+export async function guardarHorariosOfrecidos(
+  db: BaseConversaciones,
+  conversacionId: string,
+  horarios: Date[] | null,
+): Promise<void> {
+  await db.conversacion.update({
+    where: { id: conversacionId },
+    data: {
+      horariosOfrecidos:
+        horarios === null ? Prisma.DbNull : horarios.map((horario) => horario.toISOString()),
+    },
+  });
+}
+
+/**
+ * Las dos columnas son `Json`: lo que hay lo escribimos nosotros, pero un
+ * despliegue que cambie el formato se encuentra con lo que dejó el anterior. Lo
+ * que no se puede leer se trata como que no está, que es un estado previsto
+ * —volver a ofrecer— y no una excepción a mitad del ciclo. Queda registrado,
+ * porque un cambio de formato se ve acá primero.
+ */
+function interpretarPropuesta(valor: Prisma.JsonValue): PropuestaPendiente | null {
+  if (valor === null) return null;
+
+  const leida = esquemaPropuesta.safeParse(valor);
+  if (!leida.success) {
+    console.warn('[state] se ignoró una propuesta pendiente que no se pudo leer');
+    return null;
+  }
+
+  return {
+    servicioId: leida.data.servicioId,
+    inicio: new Date(leida.data.inicio),
+    expiraEn: new Date(leida.data.expiraEn),
+  };
+}
+
+function interpretarHorarios(valor: Prisma.JsonValue): Date[] | null {
+  if (valor === null) return null;
+
+  const leidos = esquemaHorarios.safeParse(valor);
+  if (!leidos.success) {
+    console.warn('[state] se ignoraron los horarios ofrecidos: no se pudieron leer');
+    return null;
+  }
+
+  return leidos.data.map((horario) => new Date(horario));
+}

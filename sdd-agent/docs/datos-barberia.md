@@ -1,0 +1,114 @@
+# Datos de la barbería (piloto)
+
+Fuente: capturas de Fresha y datos del barbero, relevados por el builder entre el 2026-09-22 y el 2026-09-23. Este archivo es el borrador del documento que el barbero va a editar (spec 004); hasta que esa spec exista, es la referencia de la que se cargan los datos a mano.
+
+## Identidad
+- **Dirección:** Guayacán 2271, S2132 Funes, Santa Fe
+- **Zona horaria:** America/Argentina/Cordoba (UTC−3, sin horario de verano)
+- **Número de WhatsApp del negocio:** nuevo, a dar de alta. No se reutiliza el actual de la barbería (ver `restricciones-whatsapp.md`).
+- **Número de administrador:** el personal del barbero, distinto del anterior.
+
+## Servicios
+
+### Cortes de pelo
+| Servicio | Duración | Precio | Bloques |
+| :-- | --: | --: | --: |
+| Corte de pelo | 40 min | 17.000 ARS | 1 |
+| Corte de pelo a tijera | 40 min | 17.000 ARS | 1 |
+| Corte de pelo + barba | 40 min | 19.000 ARS | 1 |
+
+### Emprolijamiento de barba
+| Servicio | Duración | Precio | Bloques |
+| :-- | --: | --: | --: |
+| Perfilado y arreglo de barba | 30 min | 11.000 ARS | 1 |
+| Afeitado de barba | 10 min | 8.000 ARS | 1 |
+
+### Tintura
+Toda tintura incluye el corte de pelo en el precio: el agente no debe sumar un corte aparte cuando el cliente pide una tintura.
+
+| Servicio | Duración | Precio | Bloques |
+| :-- | --: | --: | --: |
+| Global | 1 h 15 min | 75.000 ARS | 2 |
+| Mechas blancas/grises | 1 h 15 min | 60.000 ARS | 2 |
+| Mechas rubias | 1 h 15 min | 60.000 ARS | 2 |
+
+No hay más servicios que estos ocho: confirmado con el barbero.
+
+## Horario de atención
+- **Domingo y lunes:** no trabaja.
+- **Martes, miércoles y viernes:** mañana hasta las 12:40, tarde desde las 14:00 hasta las 20:00.
+- **Jueves:** mañana hasta las 12:00, tarde desde las 14:00 hasta las 19:20.
+- **Sábado:** corrido, sin pausa, hasta las 15:20.
+
+La pausa del mediodía no es un horario fijo declarado: surge de que no hay turnos entre el último de la mañana y las 14:00.
+
+## Grilla de horarios
+La agenda se arma en **bloques de 40 minutos** desde las 09:20, porque el corte de pelo es el servicio más pedido y dura 40. Un servicio ocupa tantos bloques enteros como necesite.
+
+Grilla completa: 09:20 · 10:00 · 10:40 · 11:20 · 12:00 · 12:40 · 13:20 · 14:00 · 14:40 · 15:20 · 16:00 · 16:40 · 17:20 · 18:00 · 18:40 · 19:20
+
+**Los horarios en los que se puede empezar cada servicio son un dato por servicio y por día, no un cálculo.** El barbero los declara y el sistema los respeta tal cual; así entran sus excepciones sin lógica especial. La duración en bloques se usa solo para saber qué otros horarios quedan ocupados cuando se reserva uno.
+
+La ocupación de un servicio de 2 bloques corre **para los dos lados**: una tintura a las 10:00 ocupa también las 10:40, y a la vez un corte a las 10:00 hace desaparecer las 09:20 de las opciones de tintura, porque una tintura ahí necesitaría 09:20 y 10:00.
+
+### Corte de pelo · Corte de pelo a tijera · Perfilado y arreglo de barba
+| Día | Horarios de inicio |
+| :-- | :-- |
+| Martes, miércoles, viernes | 09:20 · 10:00 · 10:40 · 11:20 · 12:00 — 14:00 · 14:40 · 15:20 · 16:00 · 16:40 · 17:20 · 18:00 · 18:40 · 19:20 |
+| Jueves | 09:20 · 10:00 · 10:40 · 11:20 — 14:00 · 14:40 · 15:20 · 16:00 · 16:40 · 17:20 · 18:00 · 18:40 |
+| Sábado | 09:20 · 10:00 · 10:40 · 11:20 · 12:00 · 12:40 · 13:20 · 14:00 · 14:40 |
+
+### Afeitado de barba
+Igual que el anterior, más un turno extra el sábado a las 15:20: son 10 minutos y entran después del último corte.
+
+| Día | Horarios de inicio |
+| :-- | :-- |
+| Martes, miércoles, viernes | 09:20 · 10:00 · 10:40 · 11:20 · 12:00 — 14:00 · 14:40 · 15:20 · 16:00 · 16:40 · 17:20 · 18:00 · 18:40 · 19:20 |
+| Jueves | 09:20 · 10:00 · 10:40 · 11:20 — 14:00 · 14:40 · 15:20 · 16:00 · 16:40 · 17:20 · 18:00 · 18:40 |
+| Sábado | 09:20 · 10:00 · 10:40 · 11:20 · 12:00 · 12:40 · 13:20 · 14:00 · 14:40 · 15:20 |
+
+### Corte de pelo + barba
+Ocupa **1 bloque**. En Fresha figura con 45 minutos, pero con turnos de 40 eso le comía un segundo turno entero para usar 5 minutos: se toma como 40.
+
+Estos horarios son los que declara el barbero y se respetan tal cual. Que a la tarde terminen un bloque antes que los del corte simple no es una consecuencia de la duración, sino su preferencia: no toma corte+barba como último turno del día. Vale preguntarle más adelante si ahora que ocupa un solo bloque querría tomarlo también 19:20 (martes, miércoles y viernes) y 18:40 (jueves).
+
+| Día | Horarios de inicio |
+| :-- | :-- |
+| Martes, miércoles, viernes | 09:20 · 10:00 · 10:40 · 11:20 · 12:00 — 14:00 · 14:40 · 15:20 · 16:00 · 16:40 · 17:20 · 18:00 · 18:40 |
+| Jueves | 09:20 · 10:00 · 10:40 · 11:20 — 14:00 · 14:40 · 15:20 · 16:00 · 16:40 · 17:20 · 18:00 |
+| Sábado | 09:20 · 10:00 · 10:40 · 11:20 · 12:00 · 12:40 · 13:20 · 14:00 · 14:40 |
+
+### Tinturas (Global · Mechas blancas/grises · Mechas rubias)
+Consistente con 2 bloques: cada lista termina exactamente un bloque antes que la del corte simple, en los dos tramos del día.
+
+| Día | Horarios de inicio |
+| :-- | :-- |
+| Martes, miércoles, viernes | 09:20 · 10:00 · 10:40 · 11:20 — 14:00 · 14:40 · 15:20 · 16:00 · 16:40 · 17:20 · 18:00 · 18:40 |
+| Jueves | 09:20 · 10:00 · 10:40 — 14:00 · 14:40 · 15:20 · 16:00 · 16:40 · 17:20 · 18:00 |
+| Sábado | 09:20 · 10:00 · 10:40 · 11:20 · 12:00 · 12:40 · 13:20 · 14:00 |
+
+## Política de turnos
+- Cancelación sin cargo: hasta **4 horas** antes del turno.
+- Cancelación con menos de 4 horas: **50 %** del precio del servicio.
+- No presentarse: **100 %** del precio del servicio.
+- Las deudas se saldan en persona con el barbero; sin saldar, no se dan turnos nuevos (spec 001b).
+
+> [NECESITA ACLARACIÓN] Si el barbero efectivamente cobra el 50 % o lo deja pasar. Si no lo cobra nunca, el agente no debería anunciarlo como regla dura en cada confirmación.
+
+## Ausencias
+El barbero bloquea feriados, vacaciones y días sueltos como eventos en su Google Calendar, y el agente los respeta (spec 003). Si el evento tiene un motivo escrito, el agente se lo comunica al cliente que pida turno en esa fecha.
+
+## Convivencia con Fresha
+Durante el piloto, Fresha queda prendido en paralelo y sincronizado con el mismo Google Calendar. El agente lee ese calendario, así que un turno reservado por Fresha bloquea el horario y no se pisan.
+
+Diferencia a favor del agente, que vale como argumento de venta: Fresha exporta al calendario un bloque genérico ("Ocupado" / "Cita de Fresha") con hora de inicio y fin, sin nombre del cliente, teléfono ni servicio. El agente escribe el evento completo — "Corte + Barba — Carlos Pérez (+54 9 341…)" —, así que el barbero ve su jornada detallada desde el calendario.
+
+## Parámetros de agenda
+- Ventana de reserva: desde 1 hora después del momento actual hasta 14 días adelante.
+- Tiempo que una derivación queda abierta antes de levantarse sola: 12 horas.
+- Turnos futuros activos por cliente: 1.
+
+## Pendientes
+Ver `preguntas-barbero.md`. Ninguno bloquea la spec 001: falta la cuenta de Google (bloquea la 003), si cobra el 50 % en la práctica (afecta un texto, no la lógica) y el volumen de turnos por día.
+
+Dato ya relevado sobre el canal actual: hoy responde los mensajes de WhatsApp con un automático que manda el link de Fresha, y parte de los clientes (mayores, madres que llevan a un hijo) no entra al link por desconfianza o por no entenderlo. Es el argumento de venta más directo del producto.

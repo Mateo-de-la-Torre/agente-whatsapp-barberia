@@ -1,0 +1,265 @@
+import { Prisma, type PrismaClient } from '@prisma/client';
+import { agregarDelAgente, leerHistorial, type MensajeDelHistorial } from './historial';
+import { clasificarRemitente, type BarberiaDelMensaje } from './remitente';
+import { abrirConversacion, type EstadoConversacion } from './state';
+
+/**
+ * El ciclo: de un mensaje entrante a una respuesta (RNF-2, RNF-6).
+ *
+ * Es el único que coordina. Todo lo demás —el historial, el lock, el estado, la
+ * clasificación del remitente, el dominio— son piezas que no se llaman entre
+ * sí; acá se enhebran en el orden que fija el plan: quién escribe, en qué estado
+ * está la conversación, qué decidió el agente, ejecutarlo, contestar.
+ *
+ * Dos reglas gobiernan este archivo:
+ *
+ * 1. **Ningún mensaje del cliente queda sin respuesta** (RNF-2). Si algo explota
+ *    —el modelo, la base, Redis—, el cliente recibe un aviso. Nunca silencio.
+ * 2. **Todo ciclo que llega al agente deja exactamente una fila** en
+ *    `EventoAgente` (RNF-6), haya habido función o no, haya salido bien o mal.
+ *    Es lo único duradero que queda de lo que pasó: el día que el barbero diga
+ *    que el sábado se le dio mal un horario a alguien, eso es lo que se lee.
+ *
+ * Los tres puertos —quién decide, quién ejecuta y quién manda el mensaje— entran
+ * **por parámetro**. Hoy los tres son maniquíes: el agente falso de esta tarea
+ * ocupa el lugar de Claude hasta T40, el ejecutor hasta T35–T39 y el envío hasta
+ * T44. Lo que esta tarea fija no es el relleno sino el contrato, y eso es lo que
+ * hace que reemplazarlos sea una línea y que el ciclo se pueda probar sin red,
+ * sin API key y sin gastar un peso.
+ */
+
+/** Lo único que el ciclo necesita de Prisma. */
+export type BaseDelCiclo = Pick<PrismaClient, 'cliente' | 'conversacion' | 'eventoAgente'>;
+
+/**
+ * Quién tomó la decisión. No hace falta para funcionar: existe para que el
+ * promedio de latencia de RNF-1 no mienta. En un flujo típico la mayoría de los
+ * eventos son atajos de ~50 ms y dos son llamadas al modelo; mezclados, el
+ * promedio parece excelente mientras lo que el cliente espera tarda segundos.
+ *
+ * `falso` no está en el plan y se agregó acá: una fila dejada por el maniquí no
+ * tiene que poder confundirse con una real cuando se mida.
+ */
+export type OrigenDecision = 'claude' | 'atajo' | 'falso';
+
+/** Lo que el agente ve para decidir. */
+export interface ContextoDelAgente {
+  barberia: BarberiaDelMensaje;
+  cliente: { id: string; nombre: string | null };
+  estado: EstadoConversacion;
+  /** El intercambio, del más viejo al más nuevo (T24). */
+  mensajes: MensajeDelHistorial[];
+}
+
+/**
+ * Qué decidió: llamar a una función, o contestar sin llamar a ninguna.
+ *
+ * Unión discriminada y no un objeto con todo opcional: una respuesta directa no
+ * tiene argumentos y una función no tiene texto, y esos estados imposibles no
+ * tienen que poder escribirse. Los atajos de T45 producen esto mismo con
+ * `origen: 'atajo'`, así que el ciclo no se enterará de que existen.
+ */
+export type DecisionDelAgente =
+  | { tipo: 'funcion'; origen: OrigenDecision; funcion: string; argumentos: Prisma.InputJsonObject }
+  | { tipo: 'respuesta'; origen: OrigenDecision; texto: string };
+
+export type Agente = (contexto: ContextoDelAgente) => Promise<DecisionDelAgente>;
+
+export interface ResultadoDeEjecucion {
+  /** `ok`, `SLOT_OCUPADO`, `AGENDA_LLENA`… Va tal cual a `EventoAgente.resultado`. */
+  resultado: string;
+  /** Lo que se le dice al cliente. */
+  texto: string;
+}
+
+export type Ejecutor = (
+  decision: Extract<DecisionDelAgente, { tipo: 'funcion' }>,
+  contexto: ContextoDelAgente,
+) => Promise<ResultadoDeEjecucion>;
+
+/** Mandarle un mensaje al cliente. Lo real llega en T44. */
+export type Enviar = (telefono: string, texto: string) => Promise<void>;
+
+export interface PuertosDelCiclo {
+  db: BaseDelCiclo;
+  agente: Agente;
+  ejecutar: Ejecutor;
+  enviar: Enviar;
+}
+
+export type ResultadoDelCiclo =
+  | { tipo: 'administrador' }
+  | { tipo: 'derivada' }
+  | { tipo: 'respondido'; texto: string; eventoId: string }
+  /** `eventoId` en `null` si falló antes de que hubiera conversación. */
+  | { tipo: 'error'; eventoId: string | null };
+
+/** Lo que se registra cuando Claude contesta sin llamar ninguna función. */
+export const FUNCION_RESPUESTA_DIRECTA = 'respuesta_directa';
+
+/** Lo que se registra cuando el ciclo falló antes de que el agente decidiera. */
+export const FUNCION_SIN_DECISION = 'sin_decision';
+
+export const RESULTADO_ERROR = 'ERROR_INTERNO';
+
+/**
+ * Los dos textos que el ciclo necesita para no quedarse callado. Son
+ * provisorios: los mensajes al cliente son de T41 y el tono lo valida el barbero
+ * en T54. Están acá porque sin ellos RNF-2 y RF-6.12 no se pueden cumplir.
+ */
+export const TEXTO_ERROR =
+  'Uh, se me complicó algo por acá y no pude procesar tu mensaje. ¿Me lo escribís de nuevo en un ratito?';
+
+export const TEXTO_ADMINISTRADOR =
+  'Hola! Por este canal todavía no puedo tomar pedidos tuyos: esa función no está disponible por ahora. La agenda la tenés en tu Google Calendar.';
+
+/**
+ * Corre un ciclo para la conversación de `telefono`.
+ *
+ * `sesionNueva` entra por parámetro porque quien lo sabe es el historial, al dar
+ * de alta el mensaje (T24): para cuando el ciclo lee, la clave ya existe. Cómo
+ * viaja esa señal desde el webhook hasta acá lo resuelve el worker (T30).
+ *
+ * `ahora` también entra por parámetro, como en todo el dominio: es lo que hace
+ * que los plazos se prueben sin esperarlos.
+ */
+export async function ejecutarCiclo(
+  puertos: PuertosDelCiclo,
+  barberia: BarberiaDelMensaje,
+  entrada: { telefono: string; sesionNueva: boolean; ahora: Date },
+): Promise<ResultadoDelCiclo> {
+  const { db, agente, ejecutar, enviar } = puertos;
+  const { telefono, sesionNueva, ahora } = entrada;
+  const arranque = Date.now();
+
+  // Las tres se leen en el catch, que es el que tiene que poder registrar qué se
+  // estaba haciendo cuando se cayó y decidir si al cliente ya se le contestó.
+  let conversacionId: string | null = null;
+  let decision: DecisionDelAgente | null = null;
+  let respondido = false;
+
+  try {
+    const remitente = await clasificarRemitente(db, barberia, telefono);
+
+    // El barbero no entra al circuito del cliente (RF-6.12, T28). No deja
+    // `EventoAgente` y no puede: no hay conversación de la que colgarlo, y
+    // tampoco hubo decisión del agente que registrar.
+    if (remitente.tipo === 'administrador') {
+      await enviar(telefono, TEXTO_ADMINISTRADOR);
+      return { tipo: 'administrador' };
+    }
+
+    const estado = await abrirConversacion(
+      db,
+      { barberiaId: barberia.id, clienteId: remitente.clienteId },
+      { sesionNueva, ahora },
+    );
+    conversacionId = estado.id;
+
+    // Derivada: no se le responde nada (RF-6.5). La derivación vencida ya la
+    // levantó `abrirConversacion` (RF-6.6), así que acá solo quedan las vigentes.
+    // Mandarle la transcripción al barbero y avisarle es de T47.
+    if (estado.derivada) return { tipo: 'derivada' };
+
+    const clave = { barberiaId: barberia.id, telefono };
+    const { mensajes } = await leerHistorial(clave);
+    const contexto: ContextoDelAgente = {
+      barberia,
+      cliente: { id: remitente.clienteId, nombre: remitente.nombre },
+      estado,
+      mensajes,
+    };
+
+    decision = await agente(contexto);
+    const { resultado, texto } =
+      decision.tipo === 'respuesta'
+        ? { resultado: 'ok', texto: decision.texto }
+        : await ejecutar(decision, contexto);
+
+    // Primero se contesta y después se registra: lo que no puede faltar es la
+    // respuesta. Si el registro falla, el catch lo anota como error y el cliente
+    // ya tiene lo suyo.
+    await enviar(telefono, texto);
+    respondido = true;
+
+    await agregarDelAgente(clave, texto);
+
+    const evento = await registrar(db, {
+      barberiaId: barberia.id,
+      conversacionId,
+      decision,
+      resultado,
+      arranque,
+    });
+
+    return { tipo: 'respondido', texto, eventoId: evento.id };
+  } catch (error) {
+    console.error(
+      `[orchestrator] falló el ciclo de la conversación ${conversacionId ?? '(todavía sin abrir)'}`,
+      error,
+    );
+
+    // RNF-2: nunca silencio. Pero si al cliente ya se le contestó, mandarle
+    // además un "hubo un problema" sería mentirle: lo que falló fue de acá para
+    // adentro. Y si el aviso tampoco sale, no hay nada más que podamos hacer:
+    // dejarlo propagar solo haría que el job reintente para siempre.
+    if (!respondido) {
+      try {
+        await enviar(telefono, TEXTO_ERROR);
+      } catch (fallaDelAviso) {
+        console.warn('[orchestrator] tampoco se pudo avisar del error', fallaDelAviso);
+      }
+    }
+
+    if (conversacionId === null) return { tipo: 'error', eventoId: null };
+
+    const evento = await registrar(db, {
+      barberiaId: barberia.id,
+      conversacionId,
+      decision,
+      resultado: RESULTADO_ERROR,
+      arranque,
+    });
+
+    return { tipo: 'error', eventoId: evento.id };
+  }
+}
+
+/**
+ * La fila de `EventoAgente`. Lo que se guarda es **qué decidió el agente**, no
+ * qué se charló: el texto de la conversación vive en Redis y vence a las 48 h
+ * (RNF-6).
+ */
+async function registrar(
+  db: BaseDelCiclo,
+  datos: {
+    barberiaId: string;
+    conversacionId: string;
+    decision: DecisionDelAgente | null;
+    resultado: string;
+    arranque: number;
+  },
+) {
+  const { decision } = datos;
+
+  return db.eventoAgente.create({
+    data: {
+      barberiaId: datos.barberiaId,
+      conversacionId: datos.conversacionId,
+      funcion: nombreDeLaFuncion(decision),
+      argumentos: decision?.tipo === 'funcion' ? decision.argumentos : Prisma.DbNull,
+      resultado: datos.resultado,
+      // Si todavía no había decisión, el origen es el del maniquí que tampoco
+      // llegó a existir: se registra como del modelo, que es quien iba a decidir.
+      origen: decision?.origen ?? 'claude',
+      latenciaMs: Date.now() - datos.arranque,
+    },
+    select: { id: true },
+  });
+}
+
+function nombreDeLaFuncion(decision: DecisionDelAgente | null): string {
+  if (decision === null) return FUNCION_SIN_DECISION;
+
+  return decision.tipo === 'funcion' ? decision.funcion : FUNCION_RESPUESTA_DIRECTA;
+}

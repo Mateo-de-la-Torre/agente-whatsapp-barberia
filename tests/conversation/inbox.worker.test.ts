@@ -1,0 +1,393 @@
+import 'dotenv/config';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { anotarEnBandeja, leerPendientes } from '../../src/conversation/bandeja';
+import {
+  cerrarWorkerBandeja,
+  crearWorkerBandeja,
+  manejarJob,
+  procesarBandeja,
+  type PuertosDeLaBandeja,
+} from '../../src/conversation/inbox.worker';
+import { cerrarColaBandeja, encolar } from '../../src/conversation/inbox.queue';
+import { leerHistorial } from '../../src/conversation/historial';
+import { liberarLock, tomarLock } from '../../src/conversation/lock';
+import { redis } from '../../src/db/redis';
+import type { ClaveConversacion, MensajeEntranteNormalizado } from '../../src/types';
+
+/**
+ * El worker de la bandeja (caso límite de los mensajes seguidos).
+ *
+ * Es el que cierra el circuito: toma el lock de la conversación, junta lo que
+ * quedó pendiente y dispara **un** ciclo. Lo que se prueba acá es justamente lo
+ * que ningún módulo suelto podía probar: que tres mensajes seguidos no produzcan
+ * tres respuestas.
+ *
+ * Contra un Redis de verdad, con el lock y la cola de verdad. El ciclo es un
+ * doble: qué contesta el agente no es asunto de este archivo.
+ */
+let hayRedis = false;
+
+const PREFIJO = 'test-worker-';
+const BARBERIA = `${PREFIJO}brb`;
+const TELEFONO = '543415556001';
+const clave = (telefono = TELEFONO): ClaveConversacion => ({ barberiaId: BARBERIA, telefono });
+
+const base = { phoneNumberId: '111', telefono: TELEFONO };
+
+function texto(waMessageId: string, cuerpo = 'hola'): MensajeEntranteNormalizado {
+  return { ...base, waMessageId, tipo: 'texto', texto: cuerpo } as MensajeEntranteNormalizado;
+}
+
+/** Un ciclo que no hace nada, y anota con qué lo llamaron. */
+function cicloFalso() {
+  return vi.fn<PuertosDeLaBandeja['correrCiclo']>(async () => {});
+}
+
+function puertos(correrCiclo = cicloFalso()): PuertosDeLaBandeja {
+  return { correrCiclo };
+}
+
+async function limpiar() {
+  const claves = await redis.keys(`*${PREFIJO}*`);
+  const mensajes = await redis.keys('msg:wamid.w*');
+  const cola = await redis.keys('bull:bandeja:*');
+  if (claves.length > 0) await redis.del(...claves);
+  if (mensajes.length > 0) await redis.del(...mensajes);
+  if (cola.length > 0) await redis.del(...cola);
+}
+
+beforeAll(async () => {
+  try {
+    await redis.ping();
+    hayRedis = true;
+  } catch {
+    /* sin Redis: cada test se saltea solo */
+  }
+});
+
+beforeEach(async () => {
+  if (hayRedis) await limpiar();
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  if (hayRedis) await cerrarWorkerBandeja();
+});
+
+afterAll(async () => {
+  if (hayRedis) {
+    await cerrarColaBandeja();
+    await limpiar();
+    redis.disconnect();
+  }
+});
+
+function prueba(nombre: string, fn: () => Promise<void>, timeout?: number) {
+  it(
+    nombre,
+    async (ctx) => {
+      if (!hayRedis) ctx.skip('no hay Redis: levantalo con `docker compose up -d`');
+      await fn();
+    },
+    timeout,
+  );
+}
+
+describe('inbox.worker.ts', () => {
+  describe('lo que la tarea pide', () => {
+    prueba(
+      'tres mensajes seguidos producen dos respuestas, no tres, y el tercer job no hace nada',
+      async () => {
+        // La ráfaga: tres mensajes y tres jobs (T26: un job por mensaje, porque
+        // colapsarlos por conversación perdería el que llega con el job activo).
+        // El tercero entra mientras el primer ciclo está contestando, que es el
+        // caso que produce la segunda respuesta.
+        const correrCiclo = vi.fn<PuertosDeLaBandeja['correrCiclo']>(async () => {
+          if (correrCiclo.mock.calls.length === 1)
+            await anotarEnBandeja(clave(), texto('wamid.w3'));
+        });
+
+        await anotarEnBandeja(clave(), texto('wamid.w1'));
+        await anotarEnBandeja(clave(), texto('wamid.w2'));
+
+        const uno = await procesarBandeja(clave(), puertos(correrCiclo));
+        const dos = await procesarBandeja(clave(), puertos(correrCiclo));
+        const tres = await procesarBandeja(clave(), puertos(correrCiclo));
+
+        expect(correrCiclo).toHaveBeenCalledTimes(2);
+        expect(uno).toEqual({ estado: 'procesado', mensajes: 2 });
+        expect(dos).toEqual({ estado: 'procesado', mensajes: 1 });
+        expect(tres).toEqual({ estado: 'sin_pendientes' });
+      },
+    );
+
+    prueba('si los tres llegaron antes del primer job, se contesta una sola vez', async () => {
+      // Es lo que pide la spec para el caso límite: "se procesan en orden y se
+      // responde una sola vez con el contexto completo".
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1', 'hola'));
+      await anotarEnBandeja(clave(), texto('wamid.w2', 'quiero un corte'));
+      await anotarEnBandeja(clave(), texto('wamid.w3', 'el sábado'));
+
+      const uno = await procesarBandeja(clave(), puertos(correrCiclo));
+      const dos = await procesarBandeja(clave(), puertos(correrCiclo));
+      const tres = await procesarBandeja(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo).toHaveBeenCalledTimes(1);
+      expect(uno).toEqual({ estado: 'procesado', mensajes: 3 });
+      expect([dos, tres]).toEqual([{ estado: 'sin_pendientes' }, { estado: 'sin_pendientes' }]);
+      // Y el ciclo tiene los tres mensajes para contestar, en orden.
+      const { mensajes } = await leerHistorial(clave());
+      expect(mensajes.map((m) => m.texto)).toEqual(['hola', 'quiero un corte', 'el sábado']);
+    });
+  });
+
+  describe('procesarBandeja', () => {
+    prueba('un job sin nada pendiente no dispara ciclo', async () => {
+      const correrCiclo = cicloFalso();
+
+      expect(await procesarBandeja(clave(), puertos(correrCiclo))).toEqual({
+        estado: 'sin_pendientes',
+      });
+      expect(correrCiclo).not.toHaveBeenCalled();
+    });
+
+    prueba('el ciclo recibe la conversación del job', async () => {
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+
+      await procesarBandeja(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo).toHaveBeenCalledWith(
+        { barberiaId: BARBERIA, telefono: TELEFONO },
+        expect.objectContaining({ sesionNueva: true, ahora: expect.any(Date) }),
+      );
+    });
+
+    prueba('la sesión es nueva si lo era para alguno de los mensajes juntados', async () => {
+      // El primero de una ráfaga arranca la sesión y los otros no: si el ciclo
+      // mirara solo el último, los contadores no se resetearían nunca.
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+      await anotarEnBandeja(clave(), texto('wamid.w2'));
+
+      await procesarBandeja(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo.mock.calls[0]?.[1].sesionNueva).toBe(true);
+    });
+
+    prueba('la sesión no es nueva si ninguno lo era', async () => {
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+      await procesarBandeja(clave(), puertos(correrCiclo));
+      await anotarEnBandeja(clave(), texto('wamid.w2'));
+
+      await procesarBandeja(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo.mock.calls[1]?.[1].sesionNueva).toBe(false);
+    });
+
+    prueba('mientras otro worker atiende esa conversación, el job vuelve más tarde', async () => {
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+      const token = await tomarLock(clave());
+
+      const resultado = await procesarBandeja(clave(), puertos(correrCiclo));
+
+      expect(resultado).toEqual({ estado: 'ocupado' });
+      expect(correrCiclo).not.toHaveBeenCalled();
+      // Y lo pendiente sigue ahí, esperando al reintento.
+      expect(await leerPendientes(clave())).toHaveLength(1);
+      await liberarLock(clave(), token as string);
+    });
+
+    prueba('dos jobs a la vez: uno atiende y el otro vuelve más tarde', async () => {
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+
+      const [uno, dos] = await Promise.all([
+        procesarBandeja(clave(), puertos(correrCiclo)),
+        procesarBandeja(clave(), puertos(correrCiclo)),
+      ]);
+
+      expect(correrCiclo).toHaveBeenCalledTimes(1);
+      expect([uno.estado, dos.estado].sort()).toEqual(['ocupado', 'procesado']);
+    });
+
+    prueba('dos clientes de la misma barbería se atienden a la vez', async () => {
+      // El lock es por conversación y no global (D9): si no, una barbería con
+      // dos clientes escribiendo se atiende de a uno.
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave('543415556001'), texto('wamid.w1'));
+      await anotarEnBandeja(clave('543415556002'), {
+        ...texto('wamid.w2'),
+        telefono: '543415556002',
+      } as MensajeEntranteNormalizado);
+
+      const [uno, dos] = await Promise.all([
+        procesarBandeja(clave('543415556001'), puertos(correrCiclo)),
+        procesarBandeja(clave('543415556002'), puertos(correrCiclo)),
+      ]);
+
+      expect(correrCiclo).toHaveBeenCalledTimes(2);
+      expect([uno.estado, dos.estado]).toEqual(['procesado', 'procesado']);
+    });
+
+    prueba('el lock se suelta al terminar: el job siguiente puede atender', async () => {
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+      await procesarBandeja(clave(), puertos(correrCiclo));
+      await anotarEnBandeja(clave(), texto('wamid.w2'));
+
+      expect(await procesarBandeja(clave(), puertos(correrCiclo))).toEqual({
+        estado: 'procesado',
+        mensajes: 1,
+      });
+    });
+
+    prueba('si el ciclo explota, lo pendiente queda y el lock se suelta', async () => {
+      // El job se reintenta (T26: cinco intentos con espera creciente), y para
+      // que el reintento sirva el mensaje tiene que seguir estando.
+      const correrCiclo = vi.fn<PuertosDeLaBandeja['correrCiclo']>(async () => {
+        throw new Error('se cayó el ciclo');
+      });
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+
+      await expect(procesarBandeja(clave(), puertos(correrCiclo))).rejects.toThrow(
+        'se cayó el ciclo',
+      );
+
+      expect(await leerPendientes(clave())).toHaveLength(1);
+      // El lock quedó libre: lo prueba que otro job pueda tomarlo enseguida.
+      const token = await tomarLock(clave());
+      expect(token).not.toBeNull();
+      await liberarLock(clave(), token as string);
+    });
+
+    prueba('lo pendiente se da por atendido recién cuando el ciclo terminó', async () => {
+      // Si se borrara antes y el proceso se cayera a mitad del ciclo, ese
+      // mensaje no se contestaría nunca (RNF-2).
+      let habiaAlCorrer = 0;
+      const correrCiclo = vi.fn<PuertosDeLaBandeja['correrCiclo']>(async () => {
+        habiaAlCorrer = (await leerPendientes(clave())).length;
+      });
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+
+      await procesarBandeja(clave(), puertos(correrCiclo));
+
+      expect(habiaAlCorrer).toBe(1);
+      expect(await leerPendientes(clave())).toHaveLength(0);
+    });
+  });
+
+  describe('el job de BullMQ', () => {
+    prueba('un job ocupado se rechaza, para que la cola lo reintente', async () => {
+      // Es lo único que hace que el mensaje del segundo no se pierda: BullMQ
+      // reintenta lo que falla, y para entonces el otro ciclo ya terminó.
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+      const token = await tomarLock(clave());
+
+      await expect(manejarJob(clave(), puertos(correrCiclo))).rejects.toThrow(/ocupada/i);
+
+      await liberarLock(clave(), token as string);
+    });
+
+    prueba('un job sin pendientes termina bien, sin reintentar', async () => {
+      await expect(manejarJob(clave(), puertos())).resolves.toBeUndefined();
+    });
+
+    prueba(
+      'el worker toma lo que el webhook encoló y corre el ciclo',
+      async () => {
+        // El circuito completo: encolar de verdad, un Worker de verdad, y el ciclo
+        // ejecutándose del otro lado.
+        const correrCiclo = cicloFalso();
+        crearWorkerBandeja(puertos(correrCiclo));
+        await anotarEnBandeja(clave(), texto('wamid.w1'));
+
+        await encolar(clave());
+
+        await vi.waitFor(() => expect(correrCiclo).toHaveBeenCalledTimes(1), {
+          timeout: 5000,
+          interval: 50,
+        });
+        expect(correrCiclo).toHaveBeenCalledWith(
+          { barberiaId: BARBERIA, telefono: TELEFONO },
+          expect.objectContaining({ sesionNueva: true }),
+        );
+      },
+      20000,
+    );
+
+    prueba(
+      'dos conversaciones se atienden a la vez: una lenta no tapa a la otra',
+      async () => {
+        // Un ciclo es casi todo espera —Claude, Postgres, la API de Meta—, así
+        // que de a uno una conversación lenta haría esperar a todas las demás.
+        let soltar = () => {};
+        const trabando = new Promise<void>((listo) => {
+          soltar = listo;
+        });
+        const correrCiclo = vi.fn<PuertosDeLaBandeja['correrCiclo']>(async (clave) => {
+          if (clave.telefono === '543415556001') await trabando;
+        });
+        crearWorkerBandeja(puertos(correrCiclo));
+
+        await anotarEnBandeja(clave('543415556001'), texto('wamid.w1'));
+        await anotarEnBandeja(clave('543415556002'), {
+          ...texto('wamid.w2'),
+          telefono: '543415556002',
+        } as MensajeEntranteNormalizado);
+        await encolar(clave('543415556001'));
+        await encolar(clave('543415556002'));
+
+        // El segundo ciclo arranca con el primero todavía trabado.
+        await vi.waitFor(() => expect(correrCiclo).toHaveBeenCalledTimes(2), {
+          timeout: 5000,
+          interval: 50,
+        });
+        soltar();
+      },
+      20000,
+    );
+
+    prueba(
+      'cerrar el worker cierra también su conexión',
+      async () => {
+        // `close()` de BullMQ no cierra la conexión que recibió, porque no es
+        // suya (medido en T26 con la cola). Se cuenta contra Redis y no con el
+        // `status` de ioredis, que pasa a `end` recién cuando el socket cierra.
+        const clientes = async () =>
+          String(await redis.client('LIST'))
+            .trim()
+            .split('\n').length;
+        const base = await clientes();
+        const worker = crearWorkerBandeja(puertos());
+        await worker.waitUntilReady();
+        await vi.waitFor(async () => expect(await clientes()).toBeGreaterThan(base));
+
+        await cerrarWorkerBandeja();
+
+        await vi.waitFor(async () => expect(await clientes()).toBe(base), {
+          timeout: 5000,
+          interval: 50,
+        });
+      },
+      20000,
+    );
+
+    prueba(
+      'cerrar el worker dos veces no revienta, y deja volver a crearlo',
+      async () => {
+        crearWorkerBandeja(puertos());
+
+        await cerrarWorkerBandeja();
+        await cerrarWorkerBandeja();
+
+        expect(() => crearWorkerBandeja(puertos())).not.toThrow();
+      },
+      20000,
+    );
+  });
+});

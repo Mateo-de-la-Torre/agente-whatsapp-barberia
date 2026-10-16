@@ -1,0 +1,50 @@
+# Infraestructura de desarrollo. No es el despliegue: en producción Postgres y
+# Redis los da el hosting (Railway / Render / Fly).
+#
+#   docker compose up -d      levantar
+#   docker compose down       bajar, conservando los datos
+#   docker compose down -v    bajar y BORRAR los datos (resetear la base)
+#
+# La contraseña sale de POSTGRES_PASSWORD en .env, que Compose lee solo. Tiene
+# que ser la misma que figura dentro de DATABASE_URL.
+
+services:
+  postgres:
+    # La 15 y no una más nueva: es la versión del pgAdmin que ya tenés
+    # instalado, y así no aparecen avisos de incompatibilidad de cliente.
+    image: postgres:15-alpine
+    container_name: barberia-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: barberia
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # Sin esto no hay forma de saber si ya acepta conexiones o todavía está
+      # inicializando, y `prisma migrate` falla por correr un segundo antes.
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d barberia']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: barberia-redis
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:
+  redis-data:

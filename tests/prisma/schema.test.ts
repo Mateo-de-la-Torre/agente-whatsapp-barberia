@@ -1,0 +1,323 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * Estas pruebas leen prisma/schema.prisma como texto y verifican que siga
+ * cumpliendo los requisitos de la spec. No reemplazan a `prisma validate`, que
+ * chequea la sintaxis: acá lo que se protege es el contrato.
+ *
+ * Valen la pena por dos motivos concretos: RNF-3 exige que cada regla de negocio
+ * sea un parámetro por barbería, y el día que alguien borre uno para
+ * hardcodearlo, esto falla; y el `@@unique` de Servicio es de lo que depende el
+ * upsert de prisma/seed.ts, que si no se rompe recién al correrlo.
+ */
+
+const schema = readFileSync(join(process.cwd(), 'prisma', 'schema.prisma'), 'utf8');
+
+/** Devuelve el cuerpo de un bloque, para no buscar un campo en todo el archivo. */
+function bloque(tipo: 'model' | 'enum', nombre: string): string {
+  const match = new RegExp(`${tipo}\\s+${nombre}\\s*\\{([\\s\\S]*?)\\n\\}`, 'm').exec(schema);
+  if (!match) throw new Error(`No existe ${tipo} ${nombre} en prisma/schema.prisma`);
+  return match[1];
+}
+
+const modelo = (nombre: string) => bloque('model', nombre);
+const enumeracion = (nombre: string) => bloque('enum', nombre);
+
+describe('Barberia', () => {
+  const barberia = modelo('Barberia');
+
+  it('identifica el negocio y a quién le pertenece', () => {
+    for (const campo of ['nombre', 'telefono', 'telefonoAdmin', 'direccion', 'zonaHoraria']) {
+      expect(barberia, `falta ${campo}`).toMatch(new RegExp(`^\\s*${campo}\\s`, 'm'));
+    }
+  });
+
+  it('enruta el webhook por el identificador del número, que es único', () => {
+    expect(barberia).toMatch(/whatsappPhoneNumberId\s+String\s+@unique/);
+  });
+
+  // RNF-3 y principio 5 de la constitución: ninguna de estas reglas puede
+  // terminar como constante en src/.
+  it.each([
+    ['bloqueMinutos', 40],
+    ['ventanaReservaDias', 14],
+    ['anticipacionMinimaMin', 60],
+    ['horasCancelacionSinCargo', 4],
+    ['pctPenalidadCancelacion', 50],
+    ['pctPenalidadNoShow', 100],
+    ['horasDerivacion', 12],
+    ['maxRepreguntas', 2],
+  ])('%s es configurable por barbería, con %i de valor por defecto', (campo, porDefecto) => {
+    expect(barberia).toMatch(new RegExp(`${campo}\\s+Int\\s+@default\\(${porDefecto}\\)`));
+  });
+
+  it('la zona horaria es un dato del inquilino, no del servidor', () => {
+    expect(barberia).toMatch(/zonaHoraria\s+String\s+@default\("America\/Argentina\/Cordoba"\)/);
+  });
+});
+
+describe('Servicio', () => {
+  const servicio = modelo('Servicio');
+
+  it('separa el nombre real del que entra en una fila de lista de WhatsApp', () => {
+    expect(servicio).toMatch(/^\s*nombre\s+String/m);
+    expect(servicio).toMatch(/^\s*nombreCorto\s+String/m);
+  });
+
+  it('distingue la duración que se le dice al cliente de los bloques que ocupa', () => {
+    expect(servicio).toMatch(/duracionMin\s+Int/);
+    expect(servicio).toMatch(/bloques\s+Int\s+@default\(1\)/);
+  });
+
+  it('se agrupa por categoría y se ordena para la lista', () => {
+    expect(servicio).toMatch(/^\s*categoria\s+String/m);
+    expect(servicio).toMatch(/orden\s+Int\s+@default\(0\)/);
+  });
+
+  it('se desactiva en vez de borrarse, porque hay turnos que lo referencian', () => {
+    expect(servicio).toMatch(/activo\s+Boolean\s+@default\(true\)/);
+  });
+
+  it('tiene la unicidad de la que depende el upsert del seed', () => {
+    expect(servicio).toMatch(/@@unique\(\[barberiaId,\s*nombre\]\)/);
+  });
+
+  it('el precio tiene precisión acotada y no la de 65 dígitos que Prisma pone por defecto', () => {
+    expect(servicio).toMatch(/precio\s+Decimal\s+@db\.Decimal\(/);
+  });
+});
+
+describe('HorarioServicio', () => {
+  const horario = modelo('HorarioServicio');
+
+  // RF-2.5: los horarios de inicio son un dato por servicio y por día, no algo
+  // que se deduzca de una hora de apertura y cierre.
+  it('es un renglón por servicio, día y hora', () => {
+    expect(horario).toMatch(/servicioId\s+String/);
+    expect(horario).toMatch(/diaSemana\s+Int/);
+    expect(horario).toMatch(/hora\s+String/);
+  });
+
+  it('no admite el mismo horario dos veces para un servicio y un día', () => {
+    expect(horario).toMatch(/@@unique\(\[servicioId,\s*diaSemana,\s*hora\]\)/);
+  });
+
+  it('guarda la hora local como texto, no un instante UTC', () => {
+    // El barbero declara "atiendo a las nueve y veinte"; eso no se mueve si
+    // algún día cambia el offset del país.
+    expect(horario).toMatch(/hora\s+String/);
+    expect(horario).not.toMatch(/hora\s+DateTime/);
+  });
+});
+
+describe('EstadoTurno', () => {
+  const estados = enumeracion('EstadoTurno');
+
+  // Con un String libre, un "Confirmado" con mayúscula crea un turno que existe
+  // pero que la consulta de RF-3.5 no encuentra, y el cliente saca un segundo
+  // turno teniendo uno activo. Mismo criterio que D1: el invariante lo garantiza
+  // el motor, no la disciplina de quien escribe la consulta.
+  it('es un enum y no texto libre', () => {
+    expect(schema).toMatch(/enum\s+EstadoTurno/);
+    expect(modelo('Turno')).toMatch(/estado\s+EstadoTurno\s+@default\(confirmado\)/);
+  });
+
+  it.each(['confirmado', 'cancelado', 'completado', 'no_asistido'])(
+    'contempla el estado %s',
+    (estado) => {
+      // \b y no $: un valor puede llevar un comentario al lado.
+      expect(estados).toMatch(new RegExp(String.raw`^\s*${estado}\b`, 'm'));
+    },
+  );
+});
+
+describe('Turno', () => {
+  const turno = modelo('Turno');
+
+  it('guarda el intervalo comprometido', () => {
+    expect(turno).toMatch(/inicio\s+DateTime/);
+    // fin es inicio + duracionMin, no inicio + bloques × 40: el afeitado termina
+    // a los 10 minutos aunque reserve un bloque entero.
+    expect(turno).toMatch(/fin\s+DateTime/);
+  });
+
+  // RF-3.7
+  it('permite agendar para un tercero sin dejar de ser de quien escribe', () => {
+    expect(turno).toMatch(/nombreTercero\s+String\?/);
+  });
+
+  // RF-5.3 y prueba 4 del brief
+  it('registra la penalidad y su monto', () => {
+    expect(turno).toMatch(/penalidadAplicada\s+Boolean\s+@default\(false\)/);
+    expect(turno).toMatch(/montoPenalidad\s+Decimal\?/);
+    expect(turno).toMatch(/canceladoEn\s+DateTime\?/);
+  });
+
+  it('el monto de la penalidad tiene la misma precisión que el precio', () => {
+    expect(turno).toMatch(/montoPenalidad\s+Decimal\?\s+@db\.Decimal\(12,\s*2\)/);
+  });
+
+  // Columnas nullable que hoy nadie escribe: agregarlas ahora a una tabla vacía
+  // es gratis, y hacerlo después sobre turnos reales de un cliente que paga, no.
+  it.each([
+    ['googleEventId', 'spec 003'],
+    ['recordatorioJobId', 'spec 002'],
+    ['recordatorioEnviadoEn', 'spec 002'],
+  ])('deja listo %s para la %s', (campo) => {
+    expect(turno).toMatch(new RegExp(String.raw`${campo}\s+\w+\?`));
+  });
+
+  it('tiene los índices de las dos consultas que corren siempre', () => {
+    // La agenda de un día y, en cada mensaje, el turno futuro activo del cliente.
+    expect(turno).toMatch(/@@index\(\[barberiaId,\s*inicio\]\)/);
+    expect(turno).toMatch(/@@index\(\[clienteId,\s*estado\]\)/);
+  });
+
+  // Se evaluó y se descartó: un evento de Fresha no tiene cliente ni servicio,
+  // así que nunca puede ser un Turno. El campo valdría siempre lo mismo.
+  it('no tiene campo origen', () => {
+    expect(turno).not.toMatch(/^\s*origen\s/m);
+  });
+});
+
+describe('BloqueOcupado', () => {
+  const bloqueOcupado = modelo('BloqueOcupado');
+
+  // RF-2.6: al reservar se ocupan todos los bloques que consume el servicio.
+  it('es un renglón por bloque, anclado a su barbería', () => {
+    expect(bloqueOcupado).toMatch(/barberiaId\s+String/);
+    expect(bloqueOcupado).toMatch(/inicio\s+DateTime/);
+  });
+
+  // RF-2.9 y prueba 2 del brief. Es D1: la doble reserva no la impide una
+  // validación que alguien puede olvidarse de llamar, la impide el motor.
+  it('hace imposible la doble reserva a nivel base', () => {
+    expect(bloqueOcupado).toMatch(/@@unique\(\[barberiaId,\s*inicio\]\)/);
+  });
+
+  it('indexa el borrado por turno, que corre en cada cancelación', () => {
+    expect(bloqueOcupado).toMatch(/@@index\(\[turnoId\]\)/);
+  });
+
+  // La ocupación externa de la spec 003: un turno de Fresha o un feriado que el
+  // barbero bloqueó ocupan bloques sin ser turnos nuestros.
+  it('admite ocupación que no viene de un turno propio', () => {
+    expect(bloqueOcupado).toMatch(/turnoId\s+String\?/);
+    expect(bloqueOcupado).toMatch(/origen\s+String\s+@default\("turno"\)/);
+  });
+
+  it('si se borra el turno se lleva sus bloques, en vez de dejarlos huérfanos', () => {
+    // Con SetNull, que es el default de Prisma para una relación opcional, el
+    // bloque quedaría pareciendo ocupación externa y nadie lo liberaría nunca.
+    expect(bloqueOcupado).toMatch(/onDelete:\s*Cascade/);
+  });
+});
+
+describe('Conversacion', () => {
+  const conversacion = modelo('Conversacion');
+
+  it('es una fila por cliente y barbería, para siempre', () => {
+    expect(conversacion).toMatch(/@@unique\(\[barberiaId,\s*clienteId\]\)/);
+  });
+
+  // RF-6.5 y RF-6.6: con fecha está derivada; vencida, se levanta sola.
+  // Nullable para que "no derivada" sea un estado representable.
+  it('marca la derivación con su propio vencimiento', () => {
+    expect(conversacion).toMatch(/derivadaHasta\s+DateTime\?/);
+  });
+
+  // RF-3.6: nada se agenda sin confirmación. confirmar_turno falla si esto está
+  // vacío, así que el modelo no puede agendar sin haber mostrado el resumen.
+  it('guarda la propuesta pendiente y los horarios que mostró', () => {
+    expect(conversacion).toMatch(/propuesta\s+Json\?/);
+    expect(conversacion).toMatch(/horariosOfrecidos\s+Json\?/);
+  });
+
+  // Los cuatro campos que se resetean al arrancar una sesión nueva necesitan un
+  // valor por defecto para que el reseteo sea trivial. derivadaHasta no está
+  // acá a propósito: tiene su propio reloj y resetearlo rompería RF-6.5.
+  it('repreguntas arranca en cero', () => {
+    expect(conversacion).toMatch(/repreguntas\s+Int\s+@default\(0\)/);
+  });
+
+  // RF-6.10: si el cliente ignoró la oferta, no se vuelve a ofrecer.
+  it('recuerda que ya ofreció el turno tras una consulta de precio', () => {
+    expect(conversacion).toMatch(/turnoOfrecido\s+Boolean\s+@default\(false\)/);
+  });
+
+  it('registra el último mensaje, que abre la ventana de 24 h de Meta', () => {
+    expect(conversacion).toMatch(/ultimoMensajeEn\s+DateTime\?/);
+  });
+});
+
+describe('EventoAgente', () => {
+  const evento = modelo('EventoAgente');
+
+  // RNF-6: lo que queda de forma duradera son las decisiones del agente, no el
+  // texto de las conversaciones. Es lo que vas a leer cuando el barbero diga
+  // que el sábado le diste mal un horario a alguien.
+  it('registra qué función se ejecutó, con qué datos y con qué resultado', () => {
+    expect(evento).toMatch(/funcion\s+String/);
+    expect(evento).toMatch(/resultado\s+String/);
+  });
+
+  // respuesta_directa no lleva argumentos: Claude contestó sin llamar nada.
+  it('los argumentos son opcionales', () => {
+    expect(evento).toMatch(/argumentos\s+Json\?/);
+  });
+
+  // Sin esto el promedio miente: cuatro de seis eventos son atajos de ~50 ms y
+  // dos son llamadas al modelo que el cliente realmente espera.
+  it('distingue si decidió el modelo o lo resolvió un atajo', () => {
+    expect(evento).toMatch(/origen\s+String/);
+  });
+
+  // RNF-1 se mide con esto, así que no puede ser nullable: con la mitad de las
+  // mediciones faltando, el número no dice nada.
+  it('mide la latencia y no admite que falte', () => {
+    expect(evento).toMatch(/latenciaMs\s+Int(?!\?)/);
+  });
+
+  it('indexa las dos consultas de diagnóstico', () => {
+    // Reconstruir una conversación, y la latencia del período por barbería.
+    expect(evento).toMatch(/@@index\(\[conversacionId,\s*creadoEn\]\)/);
+    expect(evento).toMatch(/@@index\(\[barberiaId,\s*creadoEn\]\)/);
+  });
+});
+
+describe('TranscripcionConversacion', () => {
+  const transcripcion = modelo('TranscripcionConversacion');
+
+  // Solo se escribe cuando algo salió mal: derivación o excepción. Una
+  // conversación que terminó en un turno agendado no deja transcripción.
+  it('guarda el intercambio completo y por qué se guardó', () => {
+    expect(transcripcion).toMatch(/motivo\s+String/);
+    expect(transcripcion).toMatch(/mensajes\s+Json/);
+  });
+
+  it('indexa los últimos fallos de una barbería', () => {
+    expect(transcripcion).toMatch(/@@index\(\[barberiaId,\s*creadoEn\]\)/);
+  });
+});
+
+describe('Cliente', () => {
+  const cliente = modelo('Cliente');
+
+  // Venía de T6 y se difirió hasta tener la tabla a la que apunta.
+  it('tiene la relación con sus conversaciones', () => {
+    expect(cliente).toMatch(/conversaciones\s+Conversacion\[\]/);
+  });
+
+  // RF-1.1 y RF-1.3: el nombre se pide después de confirmar y el cliente puede
+  // no contestarlo nunca. Nada puede quedar bloqueado por no tenerlo.
+  it('el nombre es opcional y puede quedar vacío para siempre', () => {
+    expect(cliente).toMatch(/nombre\s+String\?/);
+  });
+
+  // El mismo señor puede ser cliente de dos barberías tuyas sin pisarse.
+  it('la unicidad del teléfono es por barbería', () => {
+    expect(cliente).toMatch(/@@unique\(\[barberiaId,\s*telefono\]\)/);
+  });
+});

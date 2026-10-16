@@ -1,0 +1,551 @@
+import 'dotenv/config';
+import { Prisma, PrismaClient } from '@prisma/client';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  abrirConversacion,
+  contarRepregunta,
+  derivar,
+  guardarHorariosOfrecidos,
+  guardarPropuesta,
+  marcarTurnoOfrecido,
+} from '../../src/conversation/state';
+
+/**
+ * El estado de la conversación en Postgres (RF-6.2, RF-6.5, RF-6.6, RF-6.10).
+ *
+ * Son tres cosas que pasan al abrir cada ciclo y que el plan junta a propósito:
+ * la conversación se crea si no existía, la **derivación vencida se levanta**
+ * (RF-6.6) y, si arranca una sesión nueva, **los contadores vuelven a cero**
+ * (RF-6.10) —menos `derivadaHasta`, que tiene su propio reloj y que borrar ahí
+ * sería volver a hablarle a alguien que pidió un humano (RF-6.5)—.
+ *
+ * Va contra Postgres de verdad y no contra un doble: lo que se prueba es el
+ * `@@unique([barberiaId, clienteId])` que hace que dos ciclos no creen dos
+ * conversaciones, el incremento atómico del contador y qué queda realmente
+ * escrito en una columna `Json`. Un Prisma falso probaría el falso.
+ *
+ * Los datos son propios —una barbería de prueba con su cliente, que se borra al
+ * final— y no se toca la barbería del piloto que carga el seed.
+ */
+const prisma = new PrismaClient();
+let hayBase = false;
+
+const PREFIJO = 'test-state-';
+const marca = `${PREFIJO}${Date.now()}`;
+const ids = { barberia: '', otraBarberia: '', cliente: '', clienteVecino: '' };
+
+/** Un martes de 2027 a las 10:00 de Funes: lejos de cualquier dato real. */
+const AHORA = new Date('2027-05-04T13:00:00.000Z');
+const HORA = 60 * 60 * 1000;
+
+async function borrarBarberias(barberias: string[]) {
+  if (barberias.length === 0) return;
+  const where = { barberiaId: { in: barberias } };
+  await prisma.conversacion.deleteMany({ where });
+  await prisma.cliente.deleteMany({ where });
+  await prisma.barberia.deleteMany({ where: { id: { in: barberias } } });
+}
+
+/** La clave de la conversación del test. */
+function clave(sobre: { barberiaId?: string; clienteId?: string } = {}) {
+  return { barberiaId: ids.barberia, clienteId: ids.cliente, ...sobre };
+}
+
+/** La fila como está en la base, que es lo único que prueba qué se escribió. */
+async function fila(id: string) {
+  return prisma.conversacion.findUniqueOrThrow({ where: { id } });
+}
+
+beforeAll(async () => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    hayBase = true;
+  } catch {
+    return; // Sin base: cada test se saltea solo.
+  }
+
+  // Una corrida anterior interrumpida deja sus filas acá, y el test del seed
+  // cuenta las de la base: se limpian antes de empezar.
+  const viejas = await prisma.barberia.findMany({
+    where: { telefono: { startsWith: PREFIJO } },
+    select: { id: true },
+  });
+  await borrarBarberias(viejas.map((b) => b.id));
+
+  const nueva = (nombre: string) =>
+    prisma.barberia.create({
+      data: {
+        nombre,
+        telefono: `${marca}-${nombre}`,
+        whatsappPhoneNumberId: `${marca}-${nombre}`,
+        telefonoAdmin: `${marca}-admin`,
+        direccion: 'Funes',
+      },
+    });
+
+  ids.barberia = (await nueva('principal')).id;
+  ids.otraBarberia = (await nueva('vecina')).id;
+
+  const cliente = (barberiaId: string, telefono: string) =>
+    prisma.cliente.create({ data: { barberiaId, telefono: `${marca}-${telefono}` } });
+
+  ids.cliente = (await cliente(ids.barberia, 'cliente')).id;
+  ids.clienteVecino = (await cliente(ids.otraBarberia, 'cliente')).id;
+}, 30000);
+
+beforeEach(async () => {
+  // Cada test arranca sin conversaciones: lo que se mira es qué deja el ciclo.
+  if (hayBase) await prisma.conversacion.deleteMany({ where: { barberiaId: ids.barberia } });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+afterAll(async () => {
+  if (hayBase) await borrarBarberias([ids.barberia, ids.otraBarberia]);
+  await prisma.$disconnect();
+});
+
+function pruebaConBase(nombre: string, fn: () => Promise<void>, timeout?: number) {
+  it(
+    nombre,
+    async (ctx) => {
+      if (!hayBase) ctx.skip('no hay Postgres: levantalo con `docker compose up -d`');
+      await fn();
+    },
+    timeout,
+  );
+}
+
+/** Una conversación ya empezada, con todo puesto, para ver qué se toca y qué no. */
+async function conversacionEnCurso(sobre: Prisma.ConversacionUncheckedUpdateInput = {}) {
+  const { id } = await abrirConversacion(prisma, clave(), { sesionNueva: false, ahora: AHORA });
+  await prisma.conversacion.update({
+    where: { id },
+    data: {
+      repreguntas: 2,
+      turnoOfrecido: true,
+      propuesta: {
+        servicioId: 'srv-1',
+        inicio: AHORA.toISOString(),
+        expiraEn: AHORA.toISOString(),
+      },
+      horariosOfrecidos: [AHORA.toISOString()],
+      ...sobre,
+    },
+  });
+  return id;
+}
+
+describe('state.ts', () => {
+  describe('lo que la tarea pide', () => {
+    pruebaConBase('una sesión nueva pone los contadores en cero', async () => {
+      const id = await conversacionEnCurso();
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      expect(estado.id).toBe(id);
+      expect(estado.repreguntas).toBe(0);
+      expect(estado.turnoOfrecido).toBe(false);
+      // Los otros dos del plan: una propuesta de hace dos días no se confirma.
+      expect(estado.propuesta).toBeNull();
+      expect(estado.horariosOfrecidos).toBeNull();
+      // Y lo que vale es lo que quedó en la base, no lo que se devolvió.
+      const guardada = await fila(id);
+      expect(guardada.repreguntas).toBe(0);
+      expect(guardada.turnoOfrecido).toBe(false);
+      expect(guardada.propuesta).toBeNull();
+      expect(guardada.horariosOfrecidos).toBeNull();
+    });
+
+    pruebaConBase('una sesión nueva no toca derivadaHasta', async () => {
+      // El campo que alguien borraría por descuido. Si el reseteo lo limpiara,
+      // un cliente derivado volvería a ser atendido por el agente apenas pase
+      // medio día sin escribir, que es lo que RF-6.5 prohíbe.
+      const hasta = new Date(AHORA.getTime() + 6 * HORA);
+      const id = await conversacionEnCurso({ derivadaHasta: hasta });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      expect(estado.derivada).toBe(true);
+      expect(estado.derivadaHasta).toEqual(hasta);
+      expect((await fila(id)).derivadaHasta).toEqual(hasta);
+    });
+  });
+
+  describe('abrir la conversación', () => {
+    pruebaConBase('la crea si no existía, con todo en cero', async () => {
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      expect(estado).toEqual({
+        id: expect.any(String),
+        derivada: false,
+        derivadaHasta: null,
+        repreguntas: 0,
+        turnoOfrecido: false,
+        propuesta: null,
+        horariosOfrecidos: null,
+      });
+      const guardada = await fila(estado.id);
+      expect(guardada.barberiaId).toBe(ids.barberia);
+      expect(guardada.clienteId).toBe(ids.cliente);
+    });
+
+    pruebaConBase('dos ciclos de la misma conversación no crean dos filas', async () => {
+      // Lo hace el `@@unique([barberiaId, clienteId])`: sin un upsert, el
+      // segundo mensaje de un cliente reventaría contra el índice.
+      const primero = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+      const segundo = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: new Date(AHORA.getTime() + 60_000),
+      });
+
+      expect(segundo.id).toBe(primero.id);
+      expect(await prisma.conversacion.count({ where: { barberiaId: ids.barberia } })).toBe(1);
+    });
+
+    pruebaConBase('una sesión que no es nueva deja los contadores como estaban', async () => {
+      const id = await conversacionEnCurso();
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+
+      expect(estado.repreguntas).toBe(2);
+      expect(estado.turnoOfrecido).toBe(true);
+      expect(estado.propuesta).toEqual({
+        servicioId: 'srv-1',
+        inicio: AHORA,
+        expiraEn: AHORA,
+      });
+      expect(estado.horariosOfrecidos).toEqual([AHORA]);
+      expect((await fila(id)).repreguntas).toBe(2);
+    });
+
+    pruebaConBase('anota cuándo escribió el cliente, que es la ventana de Meta', async () => {
+      // `ultimoMensajeEn` abre las 24 h en las que se puede mandar un mensaje
+      // libre. Lo abre el mensaje del cliente, no el nuestro.
+      const despues = new Date(AHORA.getTime() + 5 * 60_000);
+
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+      expect((await fila(id)).ultimoMensajeEn).toEqual(AHORA);
+
+      await abrirConversacion(prisma, clave(), { sesionNueva: false, ahora: despues });
+      expect((await fila(id)).ultimoMensajeEn).toEqual(despues);
+    });
+
+    pruebaConBase('el mismo cliente en dos barberías son dos conversaciones', async () => {
+      const una = await abrirConversacion(prisma, clave(), { sesionNueva: true, ahora: AHORA });
+      const otra = await abrirConversacion(
+        prisma,
+        clave({ barberiaId: ids.otraBarberia, clienteId: ids.clienteVecino }),
+        { sesionNueva: true, ahora: AHORA },
+      );
+
+      expect(otra.id).not.toBe(una.id);
+      await prisma.conversacion.deleteMany({ where: { barberiaId: ids.otraBarberia } });
+    });
+  });
+
+  describe('la derivación vencida se levanta sola (RF-6.6)', () => {
+    pruebaConBase('vencida: vuelve a responder y la fila queda limpia', async () => {
+      const id = await conversacionEnCurso({
+        derivadaHasta: new Date(AHORA.getTime() - 1000),
+      });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+
+      expect(estado.derivada).toBe(false);
+      expect(estado.derivadaHasta).toBeNull();
+      // Queda en null y no solo en el valor devuelto: si no, el ciclo siguiente
+      // la volvería a levantar y el campo quedaría mintiendo para siempre.
+      expect((await fila(id)).derivadaHasta).toBeNull();
+    });
+
+    pruebaConBase('vigente: no se responde nada (RF-6.5)', async () => {
+      const hasta = new Date(AHORA.getTime() + 1000);
+      const id = await conversacionEnCurso({ derivadaHasta: hasta });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+
+      expect(estado.derivada).toBe(true);
+      expect(estado.derivadaHasta).toEqual(hasta);
+      expect((await fila(id)).derivadaHasta).toEqual(hasta);
+    });
+
+    pruebaConBase('justo en el límite ya se levanta', async () => {
+      // El plazo es "hasta": cumplido, se atiende. Con `<` en vez de `<=` el
+      // cliente tendría que esperar al mensaje siguiente.
+      await conversacionEnCurso({ derivadaHasta: AHORA });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+
+      expect(estado.derivada).toBe(false);
+    });
+
+    pruebaConBase('levantarla no borra los contadores', async () => {
+      // Son dos relojes distintos: el de la derivación venció, pero la sesión
+      // sigue viva y el cliente está en medio de una charla.
+      const id = await conversacionEnCurso({
+        derivadaHasta: new Date(AHORA.getTime() - 1000),
+      });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+
+      expect(estado.repreguntas).toBe(2);
+      expect((await fila(id)).repreguntas).toBe(2);
+    });
+  });
+
+  describe('repreguntas (RF-6.2)', () => {
+    pruebaConBase('cada repregunta suma una y devuelve el total', async () => {
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      expect(await contarRepregunta(prisma, id)).toBe(1);
+      expect(await contarRepregunta(prisma, id)).toBe(2);
+      expect((await fila(id)).repreguntas).toBe(2);
+    });
+
+    pruebaConBase('dos repreguntas a la vez no se pisan', async () => {
+      // El contador se incrementa en la base y no leyendo-sumando-escribiendo:
+      // así dos ciclos encimados no cuentan uno. Con el lock no debería pasar,
+      // pero el que se apoya en eso para contar mal lo descubre el día que el
+      // lock vence a mitad de un ciclo.
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      await Promise.all([contarRepregunta(prisma, id), contarRepregunta(prisma, id)]);
+
+      expect((await fila(id)).repreguntas).toBe(2);
+    });
+
+    pruebaConBase('no toca nada más de la conversación', async () => {
+      // `turnoOfrecido` arranca en false a propósito: si el test lo mirara ya
+      // puesto en true, no podría notar que contar una repregunta lo prende.
+      const hasta = new Date(AHORA.getTime() + HORA);
+      const id = await conversacionEnCurso({ derivadaHasta: hasta, turnoOfrecido: false });
+
+      await contarRepregunta(prisma, id);
+
+      const guardada = await fila(id);
+      expect(guardada.turnoOfrecido).toBe(false);
+      expect(guardada.derivadaHasta).toEqual(hasta);
+      expect(guardada.propuesta).not.toBeNull();
+    });
+  });
+
+  describe('derivar', () => {
+    pruebaConBase('las horas salen de la barbería, no de una constante', async () => {
+      // RNF-3: el tiempo de derivación es configurable por barbería (12 h en el
+      // piloto). Si estuviera hardcodeado acá, cambiarlo en la base no haría
+      // nada.
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      const hasta = await derivar(prisma, id, { horasDerivacion: 3, ahora: AHORA });
+
+      expect(hasta).toEqual(new Date(AHORA.getTime() + 3 * HORA));
+      expect((await fila(id)).derivadaHasta).toEqual(hasta);
+      // Y el ciclo siguiente la ve derivada.
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.derivada).toBe(true);
+    });
+
+    pruebaConBase('con las 12 horas del piloto', async () => {
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      const hasta = await derivar(prisma, id, { horasDerivacion: 12, ahora: AHORA });
+
+      expect(hasta).toEqual(new Date(AHORA.getTime() + 12 * HORA));
+    });
+
+    pruebaConBase('no borra los contadores ni la propuesta', async () => {
+      // Derivar no es empezar de nuevo: si el barbero la levanta, lo que había
+      // sigue ahí. Y si arranca una sesión nueva, el reseteo ya lo hace.
+      const id = await conversacionEnCurso();
+
+      await derivar(prisma, id, { horasDerivacion: 12, ahora: AHORA });
+
+      const guardada = await fila(id);
+      expect(guardada.repreguntas).toBe(2);
+      expect(guardada.propuesta).not.toBeNull();
+    });
+
+    pruebaConBase('un tiempo de derivación de cero o negativo no se acepta', async () => {
+      // Una derivación que nace vencida no deriva nada: el cliente pide un
+      // humano y el agente le sigue contestando. Mejor que falle acá que en
+      // producción sin que nadie lo note.
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      await expect(derivar(prisma, id, { horasDerivacion: 0, ahora: AHORA })).rejects.toThrow(
+        /derivación/i,
+      );
+      await expect(derivar(prisma, id, { horasDerivacion: -1, ahora: AHORA })).rejects.toThrow();
+      expect((await fila(id)).derivadaHasta).toBeNull();
+    });
+  });
+
+  describe('la oferta de turno (RF-6.10)', () => {
+    pruebaConBase('marcarTurnoOfrecido deja dicho que no se insiste', async () => {
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      await marcarTurnoOfrecido(prisma, id);
+
+      expect((await fila(id)).turnoOfrecido).toBe(true);
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.turnoOfrecido).toBe(true);
+    });
+  });
+
+  describe('la propuesta pendiente', () => {
+    pruebaConBase('se guarda y vuelve con fechas, no con cadenas', async () => {
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+      const propuesta = {
+        servicioId: 'srv-corte',
+        inicio: new Date('2027-05-05T13:00:00.000Z'),
+        expiraEn: new Date('2027-05-04T13:10:00.000Z'),
+      };
+
+      await guardarPropuesta(prisma, id, propuesta);
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.propuesta).toEqual(propuesta);
+    });
+
+    pruebaConBase('guardar null la borra', async () => {
+      const id = await conversacionEnCurso();
+
+      await guardarPropuesta(prisma, id, null);
+
+      expect((await fila(id)).propuesta).toBeNull();
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.propuesta).toBeNull();
+    });
+
+    pruebaConBase('una propuesta ilegible se lee como que no hay', async () => {
+      // La columna es `Json`: lo que hay lo escribimos nosotros, pero un
+      // despliegue que cambie el formato se encuentra con lo que dejó el
+      // anterior. Con una propuesta a medio leer, `confirmar_turno` agendaría
+      // cualquier cosa; sin propuesta, pide que se elija de nuevo (D3).
+      const aviso = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const id = await conversacionEnCurso();
+      await prisma.conversacion.update({
+        where: { id },
+        data: { propuesta: { servicioId: 'srv-1', inicio: 'el sábado' } },
+      });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+
+      expect(estado.propuesta).toBeNull();
+      expect(aviso).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('los horarios ofrecidos', () => {
+    pruebaConBase('se guardan y vuelven como fechas', async () => {
+      // Los guarda `buscar_disponibilidad` para que el atajo del botón se pueda
+      // cotejar contra lo que el cliente vio (D6, T45).
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+      const horarios = [new Date('2027-05-05T13:00:00.000Z'), new Date('2027-05-05T15:40:00.000Z')];
+
+      await guardarHorariosOfrecidos(prisma, id, horarios);
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.horariosOfrecidos).toEqual(horarios);
+    });
+
+    pruebaConBase('guardar null los borra', async () => {
+      const id = await conversacionEnCurso();
+
+      await guardarHorariosOfrecidos(prisma, id, null);
+
+      expect((await fila(id)).horariosOfrecidos).toBeNull();
+    });
+
+    pruebaConBase('una lista ilegible se lee como que no hay', async () => {
+      const aviso = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const id = await conversacionEnCurso();
+      await prisma.conversacion.update({
+        where: { id },
+        data: { horariosOfrecidos: ['10:00', '12:00'] },
+      });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+
+      expect(estado.horariosOfrecidos).toBeNull();
+      expect(aviso).toHaveBeenCalledOnce();
+    });
+  });
+});

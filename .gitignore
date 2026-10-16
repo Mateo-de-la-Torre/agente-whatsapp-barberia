@@ -1,0 +1,12 @@
+node_modules
+dist
+*.log
+
+# Credenciales. `.env.*` cubre los que aparecen después —`.env.local`,
+# `.env.production`—, y la excepción deja pasar el único que sí se comparte.
+.env
+.env.*
+!.env.example
+
+# Índice del grafo del código (herramienta local): se regenera solo.
+.codebase-memory/

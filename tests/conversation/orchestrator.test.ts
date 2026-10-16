@@ -1,0 +1,576 @@
+import 'dotenv/config';
+import { PrismaClient } from '@prisma/client';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  TEXTO_ADMINISTRADOR,
+  TEXTO_ERROR,
+  ejecutarCiclo,
+  type Agente,
+  type ContextoDelAgente,
+  type DecisionDelAgente,
+  type Ejecutor,
+  type PuertosDelCiclo,
+} from '../../src/conversation/orchestrator';
+import { agenteFalso, ejecutorFalso, FUNCION_FALSA } from '../../src/agent/agente.falso';
+import { agregarDelCliente, leerHistorial } from '../../src/conversation/historial';
+import { derivar } from '../../src/conversation/state';
+import { redis } from '../../src/db/redis';
+
+/**
+ * El ciclo completo, con un agente falso (RNF-2, RNF-6).
+ *
+ * Lo que se prueba acá no es qué contesta el agente —eso es del modelo, y en
+ * esta tarea el agente es un maniquí— sino la plomería: que las piezas que
+ * venimos escribiendo se enhebren en el orden del plan, que **todo ciclo que
+ * llega al agente deje exactamente una fila** en `EventoAgente` (RNF-6) y que
+ * ningún mensaje quede sin respuesta, ni cuando algo explota (RNF-2).
+ *
+ * Va contra Postgres y contra Redis de verdad, porque lo que hay que ver es qué
+ * filas quedaron y qué quedó en el historial. Los tres puertos del ciclo —quién
+ * decide, quién ejecuta y quién manda el mensaje— son dobles: son justamente lo
+ * que todavía no existe.
+ */
+const prisma = new PrismaClient();
+let hayBase = false;
+let hayRedis = false;
+
+const PREFIJO = 'test-ciclo-';
+const marca = `${PREFIJO}${Date.now()}`;
+const ids = { barberia: '' };
+
+const ADMIN = '543415558001';
+const CLIENTE = '543415558002';
+
+/** Un martes de 2027 a las 10:00 de Funes: lejos de cualquier dato real. */
+const AHORA = new Date('2027-05-04T13:00:00.000Z');
+
+const barberia = () => ({ id: ids.barberia, telefonoAdmin: ADMIN });
+const clave = (telefono = CLIENTE) => ({ barberiaId: ids.barberia, telefono });
+
+/** Los puertos del ciclo, todos dobles salvo la base. */
+function puertos(sobre: Partial<PuertosDelCiclo> = {}): PuertosDelCiclo {
+  return {
+    db: prisma,
+    agente: agenteFalso(),
+    ejecutar: ejecutorFalso(),
+    enviar: vi.fn(async () => {}),
+    ...sobre,
+  };
+}
+
+function correr(
+  sobre: Partial<PuertosDelCiclo> = {},
+  entrada: { telefono?: string; sesionNueva?: boolean } = {},
+) {
+  const puertosDelCiclo = puertos(sobre);
+  return {
+    puertosDelCiclo,
+    resultado: ejecutarCiclo(puertosDelCiclo, barberia(), {
+      telefono: entrada.telefono ?? CLIENTE,
+      sesionNueva: entrada.sesionNueva ?? true,
+      ahora: AHORA,
+    }),
+  };
+}
+
+const eventos = () => prisma.eventoAgente.findMany({ where: { barberiaId: ids.barberia } });
+const contarClientes = () => prisma.cliente.count({ where: { barberiaId: ids.barberia } });
+
+async function borrarBarberias(barberias: string[]) {
+  if (barberias.length === 0) return;
+  const where = { barberiaId: { in: barberias } };
+  await prisma.eventoAgente.deleteMany({ where });
+  await prisma.transcripcionConversacion.deleteMany({ where });
+  await prisma.conversacion.deleteMany({ where });
+  await prisma.cliente.deleteMany({ where });
+  await prisma.barberia.deleteMany({ where: { id: { in: barberias } } });
+}
+
+beforeAll(async () => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    hayBase = true;
+  } catch {
+    /* sin base: cada test se saltea solo */
+  }
+  try {
+    await redis.ping();
+    hayRedis = true;
+  } catch {
+    /* sin Redis: idem */
+  }
+  if (!hayBase) return;
+
+  const viejas = await prisma.barberia.findMany({
+    where: { telefono: { startsWith: PREFIJO } },
+    select: { id: true },
+  });
+  await borrarBarberias(viejas.map((b) => b.id));
+
+  ids.barberia = (
+    await prisma.barberia.create({
+      data: {
+        nombre: 'ciclo',
+        telefono: `${marca}-negocio`,
+        whatsappPhoneNumberId: `${marca}-negocio`,
+        telefonoAdmin: ADMIN,
+        direccion: 'Funes',
+      },
+    })
+  ).id;
+}, 30000);
+
+beforeEach(async () => {
+  if (hayBase) {
+    const where = { barberiaId: ids.barberia };
+    await prisma.eventoAgente.deleteMany({ where });
+    await prisma.conversacion.deleteMany({ where });
+    await prisma.cliente.deleteMany({ where });
+  }
+  if (hayRedis) {
+    const claves = await redis.keys('hist:*');
+    if (claves.length > 0) await redis.del(...claves);
+  }
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+afterAll(async () => {
+  if (hayBase) await borrarBarberias([ids.barberia]);
+  await prisma.$disconnect();
+  if (hayRedis) redis.disconnect();
+});
+
+/** El ciclo necesita las dos cosas: el estado está en Postgres, el historial en Redis. */
+function prueba(nombre: string, fn: () => Promise<void>, timeout?: number) {
+  it(
+    nombre,
+    async (ctx) => {
+      if (!hayBase || !hayRedis) {
+        ctx.skip('faltan Postgres o Redis: levantalos con `docker compose up -d`');
+      }
+      await fn();
+    },
+    timeout,
+  );
+}
+
+/** Lo que el webhook va a dejar antes de encolar (T30): el mensaje del cliente. */
+async function llegaUnMensaje(texto = 'hola', waMessageId = `wamid.${Date.now()}`) {
+  await agregarDelCliente(clave(), { texto, waMessageId });
+}
+
+/** Un agente que decide lo que el test quiera. */
+function agenteQueDecide(decision: DecisionDelAgente): Agente {
+  return vi.fn(async () => decision);
+}
+
+/** Un agente que anota qué contexto recibió, para poder mirarlo después. */
+function agenteQueAnota(): { agente: Agente; visto: () => ContextoDelAgente } {
+  let capturado: ContextoDelAgente | null = null;
+  const agente: Agente = vi.fn(async (contexto): Promise<DecisionDelAgente> => {
+    capturado = contexto;
+    return { tipo: 'respuesta', origen: 'falso', texto: 'ok' };
+  });
+
+  return {
+    agente,
+    visto: () => {
+      if (capturado === null) throw new Error('nunca se llamó al agente');
+      return capturado;
+    },
+  };
+}
+
+describe('orchestrator.ts', () => {
+  describe('lo que la tarea pide', () => {
+    prueba('un mensaje entrante produce exactamente una fila en EventoAgente', async () => {
+      await llegaUnMensaje();
+
+      await correr().resultado;
+
+      const filas = await eventos();
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({
+        // El literal y no `FUNCION_FALSA`: comparar la constante contra sí misma
+        // es una tautología que pasa con cualquier valor.
+        funcion: 'listar_servicios',
+        resultado: 'ok',
+        origen: 'falso',
+      });
+      expect(FUNCION_FALSA).toBe('listar_servicios');
+      // Cuelga de la conversación de este cliente, que es lo que la hace
+      // reconstruible (RNF-6).
+      const conversacion = await prisma.conversacion.findFirstOrThrow({
+        where: { barberiaId: ids.barberia },
+      });
+      expect(filas[0]?.conversacionId).toBe(conversacion.id);
+    });
+
+    prueba('una excepción forzada también produce una, con resultado de error', async () => {
+      await llegaUnMensaje();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const agente: Agente = vi.fn(async () => {
+        throw new Error('se cayó el modelo');
+      });
+
+      await correr({ agente }).resultado;
+
+      const filas = await eventos();
+      expect(filas).toHaveLength(1);
+      expect(filas[0]?.resultado).toBe('ERROR_INTERNO');
+      // Dice la verdad sobre lo que pasó: no llegó a haber decisión.
+      expect(filas[0]?.funcion).toBe('sin_decision');
+      expect(filas[0]?.argumentos).toBeNull();
+    });
+  });
+
+  describe('el ciclo, de punta a punta', () => {
+    prueba('le responde al cliente lo que el ejecutor devolvió', async () => {
+      await llegaUnMensaje();
+      const ejecutar: Ejecutor = vi.fn(async () => ({
+        resultado: 'ok',
+        texto: 'tenemos a las 10',
+      }));
+
+      const { puertosDelCiclo, resultado } = correr({ ejecutar });
+      await resultado;
+
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, 'tenemos a las 10');
+    });
+
+    prueba('la respuesta queda en el historial, para el próximo mensaje', async () => {
+      await llegaUnMensaje('hola');
+      const ejecutar: Ejecutor = vi.fn(async () => ({ resultado: 'ok', texto: 'buenas!' }));
+
+      await correr({ ejecutar }).resultado;
+
+      const { mensajes } = await leerHistorial(clave());
+      expect(mensajes.map((m) => [m.rol, m.texto])).toEqual([
+        ['cliente', 'hola'],
+        ['agente', 'buenas!'],
+      ]);
+    });
+
+    prueba('crea el cliente y la conversación si es la primera vez que escribe', async () => {
+      await llegaUnMensaje();
+
+      await correr().resultado;
+
+      expect(await contarClientes()).toBe(1);
+      expect(await prisma.conversacion.count({ where: { barberiaId: ids.barberia } })).toBe(1);
+    });
+
+    prueba('le pasa al agente el historial y el estado de la conversación', async () => {
+      await llegaUnMensaje('quiero un corte');
+      const { agente, visto } = agenteQueAnota();
+
+      await correr({ agente }).resultado;
+
+      const contexto = visto();
+      expect(contexto.mensajes.map((m) => m.texto)).toEqual(['quiero un corte']);
+      expect(contexto.estado.repreguntas).toBe(0);
+      expect(contexto.estado.derivada).toBe(false);
+      // Y quién es, que es de donde sale el pedido de nombre (RF-1.2).
+      expect(contexto.cliente.nombre).toBeNull();
+      expect(contexto.barberia.id).toBe(ids.barberia);
+    });
+
+    prueba('una respuesta sin función queda como respuesta_directa, sin argumentos', async () => {
+      await llegaUnMensaje();
+      const agente = agenteQueDecide({ tipo: 'respuesta', origen: 'claude', texto: 'hola!' });
+
+      const { puertosDelCiclo, resultado } = correr({ agente });
+      await resultado;
+
+      const [fila] = await eventos();
+      expect(fila?.funcion).toBe('respuesta_directa');
+      expect(fila?.argumentos).toBeNull();
+      expect(fila?.origen).toBe('claude');
+      // El texto sale tal cual: una respuesta directa no pasa por el ejecutor.
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, 'hola!');
+    });
+
+    prueba('registra la función con sus argumentos y el resultado del ejecutor', async () => {
+      await llegaUnMensaje();
+      const agente = agenteQueDecide({
+        tipo: 'funcion',
+        origen: 'atajo',
+        funcion: 'buscar_disponibilidad',
+        argumentos: { servicio_id: 'srv-1', franja: 'tarde' },
+      });
+      const ejecutar: Ejecutor = vi.fn(async () => ({
+        resultado: 'AGENDA_LLENA',
+        texto: 'no me queda nada',
+      }));
+
+      await correr({ agente, ejecutar }).resultado;
+
+      const [fila] = await eventos();
+      expect(fila).toMatchObject({
+        funcion: 'buscar_disponibilidad',
+        resultado: 'AGENDA_LLENA',
+        origen: 'atajo',
+      });
+      expect(fila?.argumentos).toEqual({ servicio_id: 'srv-1', franja: 'tarde' });
+    });
+
+    prueba('el origen lo declara quien decidió, no el ciclo', async () => {
+      // Sin esto el promedio de latencia de RNF-1 mezcla los atajos de 50 ms con
+      // las llamadas al modelo, y ninguno de los dos números dice nada.
+      await llegaUnMensaje();
+      const agente = agenteQueDecide({ tipo: 'respuesta', origen: 'atajo', texto: 'listo' });
+
+      await correr({ agente }).resultado;
+
+      expect((await eventos())[0]?.origen).toBe('atajo');
+    });
+
+    prueba('la señal de sesión nueva llega hasta el estado', async () => {
+      // Quien la sabe es el historial (T24) y quien la usa es `state.ts` (T27):
+      // el ciclo es el que la transporta.
+      await llegaUnMensaje();
+      await correr({}, { sesionNueva: false }).resultado;
+      const conversacion = await prisma.conversacion.findFirstOrThrow({
+        where: { barberiaId: ids.barberia },
+      });
+      await prisma.conversacion.update({
+        where: { id: conversacion.id },
+        data: { repreguntas: 2, turnoOfrecido: true },
+      });
+
+      const { agente, visto } = agenteQueAnota();
+      await correr({ agente }, { sesionNueva: true }).resultado;
+
+      expect(visto().estado.repreguntas).toBe(0);
+      expect(visto().estado.turnoOfrecido).toBe(false);
+    });
+
+    prueba('si la sesión no es nueva, los contadores se conservan', async () => {
+      // El complemento del test de arriba: sin esto, un ciclo que resetea
+      // siempre pasaría las dos pruebas igual, y el cliente perdería a mitad de
+      // la charla el turno que ya se le había ofrecido.
+      await llegaUnMensaje();
+      await correr({}, { sesionNueva: false }).resultado;
+      const conversacion = await prisma.conversacion.findFirstOrThrow({
+        where: { barberiaId: ids.barberia },
+      });
+      await prisma.conversacion.update({
+        where: { id: conversacion.id },
+        data: { repreguntas: 2, turnoOfrecido: true },
+      });
+
+      const { agente, visto } = agenteQueAnota();
+      await correr({ agente }, { sesionNueva: false }).resultado;
+
+      expect(visto().estado.repreguntas).toBe(2);
+      expect(visto().estado.turnoOfrecido).toBe(true);
+    });
+
+    prueba('el agente ve el nombre del cliente que ya lo había dado', async () => {
+      await prisma.cliente.create({
+        data: { barberiaId: ids.barberia, telefono: CLIENTE, nombre: 'Rodrigo' },
+      });
+      await llegaUnMensaje();
+      const { agente, visto } = agenteQueAnota();
+
+      await correr({ agente }).resultado;
+
+      expect(visto().cliente.nombre).toBe('Rodrigo');
+    });
+
+    prueba('la latencia que se registra es el tiempo que tardó el ciclo', async () => {
+      // Es el número que alimenta la medición de RNF-1: un cero fijo pasaría
+      // desapercibido y haría que el sistema parezca instantáneo para siempre.
+      await llegaUnMensaje();
+      const agente: Agente = vi.fn(async (): Promise<DecisionDelAgente> => {
+        await new Promise((listo) => setTimeout(listo, 20));
+        return { tipo: 'respuesta', origen: 'falso', texto: 'ok' };
+      });
+
+      await correr({ agente }).resultado;
+
+      expect((await eventos())[0]?.latenciaMs).toBeGreaterThanOrEqual(20);
+    });
+  });
+
+  describe('los cortes: a quién no se le contesta como a un cliente', () => {
+    prueba('el mensaje del barbero no deja evento ni cliente, y se le avisa', async () => {
+      const { puertosDelCiclo, resultado } = correr({}, { telefono: ADMIN });
+
+      expect(await resultado).toEqual({ tipo: 'administrador' });
+      expect(await eventos()).toHaveLength(0);
+      expect(await contarClientes()).toBe(0);
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(ADMIN, TEXTO_ADMINISTRADOR);
+    });
+
+    prueba('el barbero no llega al agente', async () => {
+      const agente = agenteQueDecide({ tipo: 'respuesta', origen: 'falso', texto: 'hola' });
+
+      await correr({ agente }, { telefono: ADMIN }).resultado;
+
+      expect(agente).not.toHaveBeenCalled();
+    });
+
+    prueba('a una conversación derivada no se le responde nada (RF-6.5)', async () => {
+      await llegaUnMensaje();
+      // Un primer ciclo para que exista la conversación, y se deriva.
+      await correr().resultado;
+      const conversacion = await prisma.conversacion.findFirstOrThrow({
+        where: { barberiaId: ids.barberia },
+      });
+      await derivar(prisma, conversacion.id, { horasDerivacion: 12, ahora: AHORA });
+      await prisma.eventoAgente.deleteMany({ where: { barberiaId: ids.barberia } });
+
+      const agente = agenteQueDecide({ tipo: 'respuesta', origen: 'falso', texto: 'hola' });
+      const { puertosDelCiclo, resultado } = correr({ agente });
+
+      expect(await resultado).toEqual({ tipo: 'derivada' });
+      expect(puertosDelCiclo.enviar).not.toHaveBeenCalled();
+      expect(agente).not.toHaveBeenCalled();
+      // No hubo decisión del agente: no hay nada que registrar.
+      expect(await eventos()).toHaveLength(0);
+    });
+
+    prueba('la derivación vencida no corta: el ciclo vuelve a atender (RF-6.6)', async () => {
+      await llegaUnMensaje();
+      await correr().resultado;
+      const conversacion = await prisma.conversacion.findFirstOrThrow({
+        where: { barberiaId: ids.barberia },
+      });
+      await prisma.conversacion.update({
+        where: { id: conversacion.id },
+        data: { derivadaHasta: new Date(AHORA.getTime() - 1000) },
+      });
+      await prisma.eventoAgente.deleteMany({ where: { barberiaId: ids.barberia } });
+
+      const { puertosDelCiclo, resultado } = correr({}, { sesionNueva: false });
+
+      expect((await resultado).tipo).toBe('respondido');
+      expect(puertosDelCiclo.enviar).toHaveBeenCalled();
+      expect(await eventos()).toHaveLength(1);
+    });
+  });
+
+  describe('RNF-2: ningún mensaje queda sin respuesta', () => {
+    prueba('si el agente explota, se le avisa al cliente', async () => {
+      await llegaUnMensaje();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const agente: Agente = vi.fn(async () => {
+        throw new Error('se cayó el modelo');
+      });
+
+      const { puertosDelCiclo, resultado } = correr({ agente });
+
+      expect((await resultado).tipo).toBe('error');
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, TEXTO_ERROR);
+    });
+
+    prueba('si el ejecutor explota, se le avisa al cliente y queda el evento', async () => {
+      await llegaUnMensaje();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const ejecutar: Ejecutor = vi.fn(async () => {
+        throw new Error('se cayó la base');
+      });
+
+      const { puertosDelCiclo, resultado } = correr({ ejecutar });
+      await resultado;
+
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, TEXTO_ERROR);
+      expect((await eventos())[0]?.resultado).toBe('ERROR_INTERNO');
+    });
+
+    prueba('el evento de error guarda qué se estaba haciendo', async () => {
+      // Para diagnosticar hace falta saber en qué función falló, que es
+      // justamente lo que no se puede reconstruir después (RNF-6).
+      await llegaUnMensaje();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const agente = agenteQueDecide({
+        tipo: 'funcion',
+        origen: 'claude',
+        funcion: 'crear_turno',
+        argumentos: { servicio_id: 'srv-1' },
+      });
+      const ejecutar: Ejecutor = vi.fn(async () => {
+        throw new Error('se cayó la base');
+      });
+
+      await correr({ agente, ejecutar }).resultado;
+
+      const [fila] = await eventos();
+      expect(fila?.funcion).toBe('crear_turno');
+      expect(fila?.argumentos).toEqual({ servicio_id: 'srv-1' });
+      expect(fila?.resultado).toBe('ERROR_INTERNO');
+    });
+
+    prueba('el fallo queda registrado en el log, con la conversación', async () => {
+      await llegaUnMensaje();
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const agente: Agente = vi.fn(async () => {
+        throw new Error('se cayó el modelo');
+      });
+
+      await correr({ agente }).resultado;
+
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(String(error.mock.calls[0]?.[0])).toContain('[orchestrator]');
+    });
+
+    prueba('si falla antes de que haya conversación, igual se le avisa', async () => {
+      // Sin `conversacionId` no hay dónde colgar el evento —lo exige la FK—, y
+      // avisarle al cliente sigue siendo obligatorio.
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const db = {
+        ...prisma,
+        cliente: {
+          upsert: vi.fn(async () => {
+            throw new Error('se cayó la base');
+          }),
+        },
+      } as unknown as PuertosDelCiclo['db'];
+
+      const { puertosDelCiclo, resultado } = correr({ db });
+
+      expect(await resultado).toEqual({ tipo: 'error', eventoId: null });
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, TEXTO_ERROR);
+      expect(await eventos()).toHaveLength(0);
+    });
+
+    prueba('si el envío explota, el ciclo no se cae y el evento queda', async () => {
+      await llegaUnMensaje();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      // El segundo fallo se registra con `warn`, y acá es el esperado.
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const enviar = vi.fn(async () => {
+        throw new Error('se cayó WhatsApp');
+      });
+
+      const { resultado } = correr({ enviar });
+
+      expect((await resultado).tipo).toBe('error');
+      expect((await eventos())[0]?.resultado).toBe('ERROR_INTERNO');
+      // Se intentó el mensaje bueno y después el aviso de error: los dos fallan,
+      // pero el ciclo termina y el job no reintenta para siempre.
+      expect(enviar).toHaveBeenCalledTimes(2);
+    });
+
+    prueba('un fallo después de responder no le manda dos mensajes al cliente', async () => {
+      // El historial se escribe después del envío: si eso falla, el cliente ya
+      // tiene su respuesta y avisarle de un problema sería mentirle.
+      await llegaUnMensaje();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(redis, 'multi').mockImplementation(() => {
+        throw new Error('se cayó Redis');
+      });
+      const enviar = vi.fn(async () => {});
+
+      const { resultado } = correr({ enviar });
+
+      expect((await resultado).tipo).toBe('error');
+      expect(enviar).toHaveBeenCalledTimes(1);
+      expect((await eventos())[0]?.resultado).toBe('ERROR_INTERNO');
+    });
+  });
+});

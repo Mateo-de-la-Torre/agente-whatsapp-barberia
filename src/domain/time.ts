@@ -1,0 +1,150 @@
+import { DateTime } from 'luxon';
+
+/**
+ * Conversión entre la zona horaria de la barbería y UTC. Es el único lugar del
+ * proyecto donde se hace aritmética de fechas con zona nombrada (plan, sección 2):
+ * el resto del código recibe `Date` en UTC o cadenas locales ya convertidas.
+ *
+ * El reparto es el de AGENTS.md: la base guarda UTC, y `HorarioServicio.hora`
+ * guarda hora local porque es lo que declara el barbero y no se tiene que mover
+ * si alguna vez cambia el offset de su zona.
+ *
+ * Funciones puras, sin Prisma ni red adentro. La zona llega siempre por parámetro
+ * —es `Barberia.zonaHoraria`, un dato por inquilino— y nunca se toma del reloj
+ * del servidor, que en producción está en UTC y en desarrollo en cualquier parte.
+ *
+ * Quién interpreta "el sábado tipo 5" es Claude, no este módulo: el modelo
+ * devuelve `fecha_preferida: "2026-10-03"` y acá se convierte. El backend no
+ * parsea lenguaje natural y el modelo no hace aritmética de fechas (RF-2.15).
+ */
+
+/** Fecha local de la barbería, en formato `YYYY-MM-DD`. */
+export type Fecha = string;
+
+/** Hora local de la barbería, en formato `HH:mm`. Es el formato de `HorarioServicio.hora`. */
+export type Hora = string;
+
+export interface InstanteLocal {
+  fecha: Fecha;
+  hora: Hora;
+  /** 0 domingo … 6 sábado, la misma convención que `HorarioServicio.diaSemana`. */
+  diaSemana: number;
+}
+
+const FORMATO_FECHA = /^\d{4}-\d{2}-\d{2}$/;
+const FORMATO_HORA = /^\d{2}:\d{2}$/;
+
+/**
+ * Convierte el día de la semana de luxon (1 lunes … 7 domingo) a la convención
+ * del schema (0 domingo … 6 sábado). El seed carga los horarios con la segunda,
+ * así que mezclarlas haría buscar los horarios del día equivocado.
+ */
+function aDiaSemana(weekday: number): number {
+  return weekday % 7;
+}
+
+function construir(fecha: Fecha, hora: Hora, zona: string): DateTime {
+  // Los formatos se validan a mano antes de llegar a luxon: `fromISO` acepta
+  // variantes como '2026-10-3' o '9:20' y devuelve un instante plausible pero
+  // distinto del que se pidió, y un instante equivocado es peor que un error.
+  if (!FORMATO_FECHA.test(fecha)) {
+    throw new Error(`La fecha "${fecha}" no tiene el formato YYYY-MM-DD.`);
+  }
+  if (!FORMATO_HORA.test(hora)) {
+    throw new Error(`La hora "${hora}" no tiene el formato HH:mm.`);
+  }
+
+  const dt = DateTime.fromISO(`${fecha}T${hora}`, { zone: zona });
+  if (!dt.isValid) {
+    // 'unsupported zone' es el motivo que da luxon para una zona inexistente;
+    // se nombra la zona aparte para que el error diga qué revisar.
+    throw new Error(
+      `No se pudo interpretar ${fecha} ${hora} en la zona "${zona}": ${dt.invalidReason}.`,
+    );
+  }
+
+  // Salto de horario de verano: las 02:30 del día en que el reloj pasa de 02:00 a
+  // 03:00 no existen, y luxon las corre hacia adelante en silencio y las declara
+  // válidas. Aceptarlo agendaría el turno a una hora que el barbero no declaró.
+  if (dt.toFormat('HH:mm') !== hora) {
+    throw new Error(
+      `La hora local ${hora} del ${fecha} no existe en la zona "${zona}": ` +
+        `ese día el reloj salta a ${dt.toFormat('HH:mm')} por el horario de verano.`,
+    );
+  }
+
+  return dt;
+}
+
+/**
+ * Fecha y hora locales de la barbería al instante en UTC que les corresponde.
+ * Es la dirección que se usa al reservar: el barbero declara "sábado 15:20" y la
+ * base guarda el instante.
+ *
+ * Lanza si el formato no es el esperado, si la zona no existe o si esa hora local
+ * no existe ese día. En una hora ambigua —la que ocurre dos veces cuando el reloj
+ * se atrasa— toma la primera de las dos.
+ */
+export function aUtc(fecha: Fecha, hora: Hora, zona: string): Date {
+  return construir(fecha, hora, zona).toUTC().toJSDate();
+}
+
+/**
+ * Un instante en UTC a la fecha, hora y día de la semana locales de la barbería.
+ * Es la dirección que se usa al mostrar: la base tiene el instante y el cliente
+ * lee "Sáb 15:20".
+ */
+export function aLocal(instante: Date, zona: string): InstanteLocal {
+  const dt = DateTime.fromJSDate(instante, { zone: zona });
+  if (!dt.isValid) {
+    throw new Error(
+      `No se pudo interpretar el instante en la zona "${zona}": ${dt.invalidReason}.`,
+    );
+  }
+
+  return {
+    fecha: dt.toFormat('yyyy-MM-dd'),
+    hora: dt.toFormat('HH:mm'),
+    diaSemana: aDiaSemana(dt.weekday),
+  };
+}
+
+/**
+ * Día de la semana de una fecha local, en la convención de `HorarioServicio`.
+ * Es lo que decide qué horarios declarados aplican: el sábado 15:20 del afeitado
+ * se encuentra buscando por `diaSemana = 6`.
+ */
+export function diaSemanaLocal(fecha: Fecha, zona: string): number {
+  // El mediodía como hora de referencia: ninguna zona salta el horario de verano
+  // a esa hora, así que la fecha nunca se corre al día siguiente.
+  return aDiaSemana(construir(fecha, '12:00', zona).weekday);
+}
+
+/**
+ * Las fechas locales que toca un intervalo de instantes, extremos incluidos.
+ * La ventana de reserva se define en instantes —desde una hora después de ahora
+ * hasta 14 días más tarde— pero los horarios se buscan por día local, así que el
+ * recorrido del algoritmo de disponibilidad necesita esta lista.
+ *
+ * Los días se cuentan por la fecha local, no por la de UTC: a las 21:30 de un
+ * sábado en Funes ya es domingo en UTC, y contar por UTC buscaría los horarios de
+ * un día en que la barbería no abre.
+ *
+ * Devuelve vacío si el final es anterior al principio.
+ */
+export function fechasEntre(desde: Date, hasta: Date, zona: string): Fecha[] {
+  const primera = DateTime.fromJSDate(desde, { zone: zona }).startOf('day');
+  const ultima = DateTime.fromJSDate(hasta, { zone: zona }).startOf('day');
+  if (!primera.isValid || !ultima.isValid) {
+    throw new Error(
+      `No se pudo recorrer el intervalo en la zona "${zona}": ` +
+        `${primera.invalidReason ?? ultima.invalidReason}.`,
+    );
+  }
+
+  const fechas: Fecha[] = [];
+  for (let dia = primera; dia <= ultima; dia = dia.plus({ days: 1 })) {
+    fechas.push(dia.toFormat('yyyy-MM-dd'));
+  }
+  return fechas;
+}

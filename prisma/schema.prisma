@@ -1,0 +1,242 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Multi-tenant desde el día uno: todo cuelga de Barberia,
+// aunque hoy solo exista una fila (el barbero piloto).
+//
+// Acá vive toda la configuración del negocio. El principio 5 de la constitución
+// y RNF-3 prohíben hardcodear cualquiera de estos valores: la barbería que
+// vendas la semana que viene tiene otros horarios, otros precios y otra política.
+model Barberia {
+  id                    String @id @default(uuid())
+  nombre                String
+  telefono              String @unique // número del negocio en la Cloud API
+  whatsappPhoneNumberId String @unique // lo manda Meta en cada webhook: enruta a este inquilino
+  telefonoAdmin         String // teléfono personal del barbero
+  direccion             String
+  zonaHoraria           String @default("America/Argentina/Cordoba")
+
+  // Agenda
+  bloqueMinutos         Int @default(40) // el corte es el servicio más pedido y dura 40
+  ventanaReservaDias    Int @default(14)
+  anticipacionMinimaMin Int @default(60)
+
+  // Política de cancelación
+  horasCancelacionSinCargo Int @default(4)
+  pctPenalidadCancelacion  Int @default(50)
+  pctPenalidadNoShow       Int @default(100)
+
+  // Conversación
+  horasDerivacion Int @default(12)
+  maxRepreguntas  Int @default(2)
+
+  createdAt DateTime @default(now())
+
+  clientes        Cliente[]
+  servicios       Servicio[]
+  turnos          Turno[]
+  bloques         BloqueOcupado[]
+  conversaciones  Conversacion[]
+  eventos         EventoAgente[]
+  transcripciones TranscripcionConversacion[]
+}
+
+model Cliente {
+  id         String   @id @default(uuid())
+  barberiaId String
+  telefono   String
+  nombre     String?
+  createdAt  DateTime @default(now())
+
+  barberia       Barberia       @relation(fields: [barberiaId], references: [id])
+  turnos         Turno[]
+  conversaciones Conversacion[] // venía de T6: se difirió hasta tener la tabla
+
+  @@unique([barberiaId, telefono])
+}
+
+model Servicio {
+  id          String  @id @default(uuid())
+  barberiaId  String
+  nombre      String // el nombre real: "Perfilado y arreglo de barba"
+  nombreCorto String // el que entra en una fila de lista de WhatsApp: máximo 24 caracteres
+  categoria   String // agrupa la lista: "Cortes de pelo" | "Emprolijamiento de barba" | "Tintura"
+  precio      Decimal @db.Decimal(12, 2)
+  duracionMin Int // lo que se le dice al cliente
+  bloques     Int     @default(1) // lo que ocupa en la agenda: no es lo mismo
+  orden       Int     @default(0)
+  activo      Boolean @default(true) // se desactiva, no se borra: hay turnos que lo referencian
+
+  barberia Barberia          @relation(fields: [barberiaId], references: [id])
+  turnos   Turno[]
+  horarios HorarioServicio[]
+
+  // De esto depende el upsert de prisma/seed.ts.
+  @@unique([barberiaId, nombre])
+}
+
+// RF-2.5: los horarios en que se puede empezar cada servicio son un dato por
+// servicio y por día, no un cálculo a partir de una hora de apertura y cierre.
+// Así entran sin lógica especial las excepciones del barbero —el afeitado que
+// toma el sábado a las 15:20— y la pausa del mediodía, que es simplemente la
+// ausencia de renglones entre las 12:40 y las 14:00. Domingo y lunes no tienen
+// ningún renglón: así se representa que no trabaja.
+model HorarioServicio {
+  id         String @id @default(uuid())
+  servicioId String
+  diaSemana  Int // 0 domingo … 6 sábado
+  hora       String // "HH:mm" en hora local: es lo que declara el barbero y no se mueve si cambia el offset
+
+  servicio Servicio @relation(fields: [servicioId], references: [id], onDelete: Cascade)
+
+  @@unique([servicioId, diaSemana, hora])
+}
+
+// Enum y no String libre: con texto suelto, un "Confirmado" con mayúscula crea
+// un turno que existe pero que la consulta de RF-3.5 no encuentra, y el cliente
+// termina sacando un segundo turno teniendo uno activo. Sumar un valor exige una
+// migración, que es justo lo que se quiere: la 001b agrega no_asistido a
+// propósito y no por un error de tipeo.
+enum EstadoTurno {
+  confirmado
+  cancelado
+  completado
+  no_asistido // lo escribe la 001b
+}
+
+model Turno {
+  id         String @id @default(uuid())
+  barberiaId String
+  clienteId  String
+  servicioId String
+
+  inicio DateTime // UTC
+  fin    DateTime // inicio + Servicio.duracionMin, no + bloques × 40
+
+  estado EstadoTurno @default(confirmado)
+
+  nombreTercero String? // RF-3.7: el turno sigue siendo de quien escribe
+
+  canceladoEn       DateTime?
+  penalidadAplicada Boolean   @default(false) // prueba 4 del brief
+  montoPenalidad    Decimal?  @db.Decimal(12, 2)
+
+  // Columnas de las specs siguientes. Se agregan ahora, con la tabla vacía,
+  // porque hacerlo después sobre turnos reales de un cliente que paga no es gratis.
+  googleEventId         String? // spec 003
+  recordatorioJobId     String? // spec 002
+  recordatorioEnviadoEn DateTime? // spec 002
+
+  createdAt DateTime @default(now())
+
+  barberia Barberia        @relation(fields: [barberiaId], references: [id])
+  cliente  Cliente         @relation(fields: [clienteId], references: [id])
+  servicio Servicio        @relation(fields: [servicioId], references: [id])
+  bloques  BloqueOcupado[]
+
+  @@index([barberiaId, inicio]) // la agenda de un día
+  @@index([clienteId, estado]) // RF-3.5 y RF-4.1: el turno futuro activo del cliente
+}
+
+// Un renglón por bloque de 40 minutos ocupado. Es lo que hace imposible la doble
+// reserva (RF-2.9, prueba 2 del brief): no una validación en código que alguien
+// puede olvidarse de llamar, sino el índice único de abajo. Dos confirmaciones
+// simultáneas sobre el mismo horario terminan con una violación de unicidad, que
+// el ejecutor traduce a "ese horario se acaba de ocupar".
+model BloqueOcupado {
+  id         String   @id @default(uuid())
+  barberiaId String
+  inicio     DateTime // UTC, inicio del bloque
+  turnoId    String? // null = ocupación externa (Fresha, bloqueo del barbero) — spec 003
+  origen     String   @default("turno") // turno | calendar
+
+  barberia Barberia @relation(fields: [barberiaId], references: [id])
+  // Cascade y no el SetNull que Prisma pone por defecto en una relación
+  // opcional: con SetNull el bloque quedaría pareciendo ocupación externa y
+  // nadie lo liberaría nunca.
+  turno    Turno?   @relation(fields: [turnoId], references: [id], onDelete: Cascade)
+
+  @@unique([barberiaId, inicio])
+  @@index([turnoId]) // el DELETE de cada cancelación
+}
+
+// El estado de corto plazo de una charla. Es una fila por cliente y barbería,
+// para siempre: el texto de los mensajes vive en Redis 48 h, acá queda solo lo
+// que no se puede perder.
+model Conversacion {
+  id         String @id @default(uuid())
+  barberiaId String
+  clienteId  String
+
+  // Con fecha, la conversación está derivada; vencida, se levanta sola (RF-6.6).
+  // NO se resetea al arrancar una sesión nueva: tiene su propio reloj, y
+  // borrarlo haría que el agente le vuelva a hablar a alguien que pidió un
+  // humano, que es justo lo que RF-6.5 prohíbe.
+  derivadaHasta DateTime?
+
+  // Estos cuatro sí se resetean cuando arranca una sesión nueva, es decir
+  // cuando venció el historial de Redis. Sin eso, un contador que llegó a su
+  // tope queda ahí para siempre y el cliente no se recupera nunca.
+  repreguntas       Int     @default(0) // RF-6.2
+  turnoOfrecido     Boolean @default(false) // RF-6.10
+  propuesta         Json? // { servicioId, inicio, expiraEn } — RF-3.1 y RF-3.6
+  horariosOfrecidos Json? // los últimos que se mostraron, para validar el botón
+
+  ultimoMensajeEn DateTime? // abre la ventana de 24 h de Meta
+
+  barberia        Barberia                    @relation(fields: [barberiaId], references: [id])
+  cliente         Cliente                     @relation(fields: [clienteId], references: [id])
+  eventos         EventoAgente[]
+  transcripciones TranscripcionConversacion[]
+
+  @@unique([barberiaId, clienteId])
+}
+
+// Una fila por decisión del agente, no por mensaje. Es lo único que queda de
+// forma duradera (RNF-6): cuando el barbero diga que el sábado le diste mal un
+// horario a alguien, esto es lo que se lee.
+model EventoAgente {
+  id             String @id @default(uuid())
+  barberiaId     String
+  conversacionId String
+
+  funcion    String // buscar_disponibilidad | preparar_turno | … | respuesta_directa
+  argumentos Json? // lo que devolvió Claude; null en respuesta_directa
+  resultado  String // ok | SLOT_OCUPADO | AGENDA_LLENA | …
+  origen     String // claude | atajo — sin esto el promedio de latencia miente
+  latenciaMs Int // alimenta la medición de RNF-1
+
+  creadoEn DateTime @default(now())
+
+  barberia     Barberia     @relation(fields: [barberiaId], references: [id])
+  conversacion Conversacion @relation(fields: [conversacionId], references: [id], onDelete: Cascade)
+
+  @@index([conversacionId, creadoEn]) // reconstruir qué pasó en una conversación
+  @@index([barberiaId, creadoEn]) // latencia del período y purga por barbería
+}
+
+// Solo se escribe cuando algo salió mal: la conversación terminó derivada
+// (RF-6.1, RF-6.2) o hubo una excepción (RNF-2). Las que terminaron en un turno
+// agendado no dejan transcripción: no se acumula el contenido de los chats que
+// salieron bien.
+model TranscripcionConversacion {
+  id             String @id @default(uuid())
+  barberiaId     String
+  conversacionId String
+
+  motivo   String // derivacion | error
+  mensajes Json // el intercambio completo, volcado desde Redis
+
+  creadoEn DateTime @default(now())
+
+  barberia     Barberia     @relation(fields: [barberiaId], references: [id])
+  conversacion Conversacion @relation(fields: [conversacionId], references: [id], onDelete: Cascade)
+
+  @@index([barberiaId, creadoEn])
+}
