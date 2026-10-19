@@ -1,0 +1,413 @@
+import { describe, expect, it } from 'vitest';
+import { NOMBRES_DE_HERRAMIENTAS } from '../../src/agent/tools';
+import {
+  armarSystemPrompt,
+  type BarberiaDelPrompt,
+  type ServicioDelPrompt,
+} from '../../src/agent/systemPrompt';
+
+/**
+ * El system prompt: lo único que le dice al modelo con qué barbería trabaja.
+ *
+ * Es una función y no una constante por dos razones distintas: los datos son
+ * por inquilino y no pueden estar en el código (principio 5, RNF-3), y la fecha
+ * cambia en cada llamada. Lo segundo es lo que hace posible RF-2.15: quien
+ * interpreta "el sábado tipo 5" es Claude, y para eso necesita saber qué día es
+ * hoy en la zona de la barbería.
+ *
+ * Todo lo de acá es puro: entra una barbería, unos servicios y un instante, y
+ * sale texto.
+ */
+
+const FUNES: BarberiaDelPrompt = {
+  nombre: 'Barbería de Funes',
+  direccion: 'San Martín 1234, Funes',
+  zonaHoraria: 'America/Argentina/Cordoba',
+  ventanaReservaDias: 14,
+  anticipacionMinimaMin: 60,
+  horasCancelacionSinCargo: 4,
+  pctPenalidadCancelacion: 50,
+  pctPenalidadNoShow: 100,
+};
+
+/** Los ocho del piloto, con sus precios reales (`docs/datos-barberia.md`). */
+const SERVICIOS: ServicioDelPrompt[] = [
+  {
+    id: 'srv-1',
+    nombre: 'Corte de pelo',
+    categoria: 'Cortes de pelo',
+    precio: 17000,
+    duracionMin: 40,
+  },
+  {
+    id: 'srv-2',
+    nombre: 'Corte de pelo a tijera',
+    categoria: 'Cortes de pelo',
+    precio: 17000,
+    duracionMin: 40,
+  },
+  {
+    id: 'srv-3',
+    nombre: 'Corte de pelo + barba',
+    categoria: 'Cortes de pelo',
+    precio: 19000,
+    duracionMin: 40,
+  },
+  {
+    id: 'srv-4',
+    nombre: 'Perfilado y arreglo de barba',
+    categoria: 'Emprolijamiento de barba',
+    precio: 11000,
+    duracionMin: 30,
+  },
+  {
+    id: 'srv-5',
+    nombre: 'Afeitado de barba',
+    categoria: 'Emprolijamiento de barba',
+    precio: 8000,
+    duracionMin: 10,
+  },
+  { id: 'srv-6', nombre: 'Global', categoria: 'Tintura', precio: 75000, duracionMin: 75 },
+  {
+    id: 'srv-7',
+    nombre: 'Mechas blancas/grises',
+    categoria: 'Tintura',
+    precio: 60000,
+    duracionMin: 75,
+  },
+  { id: 'srv-8', nombre: 'Mechas rubias', categoria: 'Tintura', precio: 60000, duracionMin: 75 },
+];
+
+/** Domingo 18 de octubre de 2026, 14:30 en Funes (17:30 UTC). */
+const AHORA = new Date('2026-10-18T17:30:00Z');
+
+function promptDeFunes(): string {
+  return armarSystemPrompt({ barberia: FUNES, servicios: SERVICIOS, ahora: AHORA });
+}
+
+describe('con qué barbería trabaja', () => {
+  it('la nombra y dice dónde queda', () => {
+    const prompt = promptDeFunes();
+
+    expect(prompt).toContain('Barbería de Funes');
+    expect(prompt).toContain('San Martín 1234, Funes');
+  });
+
+  it('no recibe datos internos del inquilino', () => {
+    // El teléfono del barbero, el id de la barbería y el `phone_number_id` de
+    // Meta no le sirven al modelo y uno de ellos es un dato personal. Que la
+    // entrada sea cerrada es lo que impide que entren por descuido el día que
+    // alguien le pase la fila de Prisma completa.
+    expect(() =>
+      armarSystemPrompt({
+        // @ts-expect-error: `telefonoAdmin` no es parte de lo que el prompt recibe.
+        barberia: { ...FUNES, telefonoAdmin: '543411111111' },
+        servicios: SERVICIOS,
+        ahora: AHORA,
+      }),
+    ).not.toThrow();
+  });
+});
+
+describe('cuándo es ahora (RF-2.15)', () => {
+  it('dice la fecha y la hora locales de la barbería', () => {
+    const prompt = promptDeFunes();
+
+    expect(prompt).toContain('domingo 18 de octubre de 2026');
+    expect(prompt).toContain('14:30');
+  });
+
+  it('la hora es la de la barbería, no la del servidor', () => {
+    const enMadrid = armarSystemPrompt({
+      barberia: { ...FUNES, zonaHoraria: 'Europe/Madrid' },
+      servicios: SERVICIOS,
+      ahora: AHORA,
+    });
+
+    expect(enMadrid).toContain('19:30');
+    expect(enMadrid).not.toContain('14:30');
+  });
+
+  it('a la noche no se adelanta al día siguiente', () => {
+    // 02:00 UTC del 19 son las 23:00 del 18 en Funes. Con la fecha de UTC, el
+    // modelo resolvería "mañana" un día de más y ofrecería turnos del día
+    // equivocado toda la noche.
+    const prompt = armarSystemPrompt({
+      barberia: FUNES,
+      servicios: SERVICIOS,
+      ahora: new Date('2026-10-19T02:00:00Z'),
+    });
+
+    expect(prompt).toContain('domingo 18 de octubre de 2026');
+    expect(prompt).toContain('23:00');
+    expect(prompt).not.toContain('19 de octubre');
+  });
+
+  it('un día de un dígito se escribe sin el cero', () => {
+    // La fecha local viene como `2027-01-05`; "05 de enero" se lee a máquina.
+    const prompt = armarSystemPrompt({
+      barberia: FUNES,
+      servicios: SERVICIOS,
+      ahora: new Date('2027-01-05T15:00:00Z'),
+    });
+
+    expect(prompt).toContain('5 de enero de 2027');
+    expect(prompt).not.toContain('05 de enero');
+  });
+
+  it('le dice que resuelva las fechas relativas contra esa referencia', () => {
+    expect(promptDeFunes()).toMatch(/mañana|el sábado|la semana que viene/i);
+  });
+
+  it('nombra la zona, para que no la adivine', () => {
+    expect(promptDeFunes()).toContain('America/Argentina/Cordoba');
+  });
+
+  it('el instante entra por parámetro: el mismo pedido da el mismo texto', () => {
+    // Si leyera el reloj adentro, dos llamadas del mismo ciclo podrían decir
+    // horas distintas y no habría forma de reproducir un prompt para depurar.
+    expect(promptDeFunes()).toBe(promptDeFunes());
+  });
+});
+
+describe('qué se puede reservar', () => {
+  it('dice la ventana de reserva y la anticipación mínima', () => {
+    const prompt = promptDeFunes();
+
+    expect(prompt).toContain('14 días');
+    expect(prompt).toContain('1 hora');
+  });
+
+  it('las dos salen de la configuración, no del código', () => {
+    const otra = armarSystemPrompt({
+      barberia: { ...FUNES, ventanaReservaDias: 30, anticipacionMinimaMin: 90 },
+      servicios: SERVICIOS,
+      ahora: AHORA,
+    });
+
+    expect(otra).toContain('30 días');
+    expect(otra).toContain('1 hora y 30 minutos');
+    expect(otra).not.toContain('14 días');
+  });
+
+  it('nunca escribe "1 horas"', () => {
+    // El singular no es cosmético: el prompt es lo que fija el registro con el
+    // que el modelo le va a escribir al cliente.
+    expect(promptDeFunes()).not.toContain('1 horas');
+  });
+
+  it('una anticipación en minutos se dice en minutos', () => {
+    const otra = armarSystemPrompt({
+      barberia: { ...FUNES, anticipacionMinimaMin: 45 },
+      servicios: SERVICIOS,
+      ahora: AHORA,
+    });
+
+    expect(otra).toContain('45 minutos');
+  });
+});
+
+describe('los servicios', () => {
+  it('están los ocho, con su precio', () => {
+    const prompt = promptDeFunes();
+
+    for (const servicio of SERVICIOS) {
+      expect(prompt, servicio.nombre).toContain(servicio.nombre);
+    }
+
+    expect(prompt).toContain('$17.000');
+    expect(prompt).toContain('$19.000');
+    expect(prompt).toContain('$11.000');
+    expect(prompt).toContain('$8.000');
+    expect(prompt).toContain('$75.000');
+    expect(prompt).toContain('$60.000');
+  });
+
+  it('cada uno lleva su id', () => {
+    // Sin el id, el modelo no puede pedir disponibilidad de un servicio sin
+    // antes listar el catálogo: una llamada más y unos segundos más en cada
+    // conversación, para saber algo que ya se sabe acá.
+    const prompt = promptDeFunes();
+
+    for (const servicio of SERVICIOS) {
+      expect(prompt, servicio.id).toContain(servicio.id);
+    }
+  });
+
+  it('dice cuánto dura cada uno', () => {
+    const prompt = promptDeFunes();
+
+    expect(prompt).toContain('40 min');
+    expect(prompt).toContain('30 min');
+    expect(prompt).toContain('10 min');
+    expect(prompt).toContain('75 min');
+  });
+
+  it('van agrupados por categoría', () => {
+    const prompt = promptDeFunes();
+
+    for (const categoria of ['Cortes de pelo', 'Emprolijamiento de barba', 'Tintura']) {
+      expect(prompt, categoria).toContain(categoria);
+    }
+  });
+
+  it('cada categoría aparece una sola vez', () => {
+    const prompt = promptDeFunes();
+    const apariciones = prompt.split('Cortes de pelo').length - 1;
+
+    // Tres servicios de la misma categoría, un solo encabezado.
+    expect(apariciones).toBe(1);
+  });
+
+  it('respeta el orden en el que llegan', () => {
+    // El `orden` de cada servicio es configuración de la barbería (RF-2.5):
+    // reordenarlos acá sería decidir por el barbero.
+    const prompt = promptDeFunes();
+
+    expect(prompt.indexOf('Corte de pelo a tijera')).toBeLessThan(prompt.indexOf('Mechas rubias'));
+  });
+
+  it('una barbería sin servicios lo dice, en vez de dejar un hueco', () => {
+    // Es el caso límite de la barbería sin configurar. Un prompt con una lista
+    // vacía es una invitación a inventar un precio (principio 3).
+    const prompt = armarSystemPrompt({ barberia: FUNES, servicios: [], ahora: AHORA });
+
+    expect(prompt).toMatch(/no hay servicios|sin servicios/i);
+    expect(prompt).toMatch(/derivá|derivar/i);
+  });
+});
+
+describe('la política de cancelación (RF-3.3)', () => {
+  it('está la vigente, con sus números', () => {
+    const prompt = promptDeFunes();
+
+    expect(prompt).toContain('4 horas');
+    expect(prompt).toContain('50 %');
+    expect(prompt).toMatch(/turno completo/i);
+  });
+
+  it('cambia con la configuración de la barbería', () => {
+    // El mismo texto que ve el cliente (T12): si una barbería no cobra nada, el
+    // prompt no puede seguir anunciando un plazo que no existe.
+    const sinCargo = armarSystemPrompt({
+      barberia: { ...FUNES, pctPenalidadCancelacion: 0, pctPenalidadNoShow: 0 },
+      servicios: SERVICIOS,
+      ahora: AHORA,
+    });
+
+    expect(sinCargo).toMatch(/sin cargo/i);
+    expect(sinCargo).not.toContain('50 %');
+    expect(sinCargo).not.toContain('4 horas');
+  });
+});
+
+describe('cómo conversa', () => {
+  it('pregunta de a una cosa por mensaje (RF-2.1)', () => {
+    expect(promptDeFunes()).toMatch(/de a una|una sola cosa|una cosa por mensaje/i);
+  });
+
+  it('tiene el tono del proyecto (RNF-4)', () => {
+    const prompt = promptDeFunes();
+
+    expect(prompt).toMatch(/rioplatense/i);
+    expect(prompt).toMatch(/cortas|breve/i);
+  });
+
+  it('prohíbe inventar (principio 3)', () => {
+    expect(promptDeFunes()).toMatch(/no inventes|nunca inventes/i);
+  });
+
+  it('dice cuándo dejar de intentar y derivar', () => {
+    const prompt = promptDeFunes();
+
+    expect(prompt).toMatch(/queja|insulto|hablar con/i);
+    expect(prompt).toMatch(/derivá|derivar/i);
+  });
+});
+
+describe('la forma del texto', () => {
+  it('cada sección arranca en su propio renglón, después de una línea en blanco', () => {
+    // El modelo distingue "esto es la política" de "esto es la lista" por la
+    // separación; todo pegado, las instrucciones se diluyen. Contar líneas en
+    // blanco no alcanza: la lista de servicios ya trae las suyas.
+    const prompt = promptDeFunes();
+
+    for (const titulo of ['AHORA', 'SERVICIOS', 'CANCELACIONES', 'CÓMO TRABAJÁS']) {
+      expect(prompt, titulo).toContain(`\n\n${titulo}\n`);
+    }
+  });
+});
+
+describe('lo que el prompt no dice', () => {
+  it('no nombra ninguna herramienta', () => {
+    // Las ocho viajan en el campo `tools` con su propia descripción (T32), que
+    // es la que dice cuándo usar cada una. Repetir los nombres acá es una
+    // segunda copia del contrato que se desactualiza sola: es exactamente lo
+    // que le pasó al borrador que había en este archivo.
+    const prompt = promptDeFunes();
+
+    for (const nombre of NOMBRES_DE_HERRAMIENTAS) {
+      expect(prompt, nombre).not.toContain(nombre);
+    }
+  });
+
+  it('no nombra las funciones del primer borrador', () => {
+    // `crear_turno` y `buscar_turno_cliente` no existen: el plan las reemplazó
+    // por `preparar_turno` + `confirmar_turno` y por `consultar_turno`. El
+    // prompt que estaba acá se las pedía al modelo.
+    const prompt = promptDeFunes();
+
+    expect(prompt).not.toContain('crear_turno');
+    expect(prompt).not.toContain('buscar_turno_cliente');
+    expect(prompt).not.toContain('mover');
+  });
+
+  it('no quedó ningún hueco del borrador sin completar', () => {
+    const prompt = promptDeFunes();
+
+    expect(prompt).not.toContain('[');
+    expect(prompt).not.toContain('TODO');
+  });
+});
+
+describe('nada queda fijo en el código (principio 5)', () => {
+  it('otra barbería no arrastra ni un dato de la primera', () => {
+    const otra = armarSystemPrompt({
+      barberia: {
+        nombre: 'Peluquería del Centro',
+        direccion: 'Av. Siempreviva 742, Rosario',
+        zonaHoraria: 'Europe/Madrid',
+        ventanaReservaDias: 7,
+        anticipacionMinimaMin: 120,
+        horasCancelacionSinCargo: 24,
+        pctPenalidadCancelacion: 30,
+        pctPenalidadNoShow: 80,
+      },
+      servicios: [
+        { id: 'otro-1', nombre: 'Lavado', categoria: 'Peluquería', precio: 5000, duracionMin: 15 },
+      ],
+      ahora: AHORA,
+    });
+
+    for (const dato of [
+      'Barbería de Funes',
+      'San Martín 1234',
+      'America/Argentina/Cordoba',
+      'Corte de pelo',
+      '$17.000',
+      '14 días',
+      // Con `4 horas` suelto, el `24 horas` de esta barbería lo contiene y el
+      // test fallaría sin que nada esté mal.
+      'hasta 4 horas',
+      '50 %',
+      'srv-1',
+    ]) {
+      expect(otra, dato).not.toContain(dato);
+    }
+
+    expect(otra).toContain('Peluquería del Centro');
+    expect(otra).toContain('$5.000');
+    expect(otra).toContain('24 horas');
+    expect(otra).toContain('30 %');
+  });
+});

@@ -120,7 +120,9 @@ export const HERRAMIENTAS_POR_NOMBRE = {
       'nunca ofrezcas un horario que no haya salido de acá. Si el cliente dio alguna ' +
       'preferencia, pasala; si no, mandá solo el servicio y se reparten.',
     argumentos: z.object({
-      servicio_id: servicioId.describe('El servicio que quiere, de `listar_servicios`.'),
+      servicio_id: servicioId.describe(
+        'El servicio que quiere, con el id de la lista del prompt o de `listar_servicios`.',
+      ),
       fecha_preferida: z.iso
         .date()
         .optional()

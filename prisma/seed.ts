@@ -46,7 +46,7 @@ const prisma = new PrismaClient();
 // ---------------------------------------------------------------------------
 
 const BARBERIA = {
-  nombre: 'Barbería de Funes',
+  nombre: "Suncho's BarberStudio",
   direccion: 'Guayacán 2271, S2132 Funes, Santa Fe',
   zonaHoraria: 'America/Argentina/Cordoba',
 

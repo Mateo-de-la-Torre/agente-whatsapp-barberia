@@ -1,13 +1,168 @@
-// Primer borrador del guion del agente (definido en el brief).
-// TODO: falta cerrar con el barbero cuántas horas de anticipación exige
-// para cancelar sin cobrar el 50%, y agregarlo acá explícitamente.
-export const SYSTEM_PROMPT = `Sos el agente de WhatsApp de [Nombre Barbería]. Hablás en español rioplatense, tono cordial y directo, sin sonar a robot ni a call center. Frases cortas.
+import { type Politica, textoPolitica } from '../domain/policy';
+import { aLocal, type InstanteLocal } from '../domain/time';
 
-Tu trabajo:
-1. Si el cliente quiere agendar: preguntá qué servicio quiere (corte, barba, corte+barba) y su día/horario preferido. Con eso, llamá a la función buscar_disponibilidad. Ofrecé 2-3 horarios reales, nunca inventes uno.
-2. Confirmado el turno, llamá a crear_turno y mandá un resumen corto (servicio, día, hora, dirección).
-3. Si quiere cancelar o cambiar un turno, llamá a buscar_turno_cliente y después cancelar_turno o mover el turno según lo que pida.
-4. Si preguntan precio, respondé solo con la lista de precios que tenés cargada. Si no está el servicio en la lista, decí que no tenés ese precio y ofrecé escalar a [nombre del barbero].
-5. Si el cliente se queja, insulta, o pide hablar con una persona, no intentes resolverlo: avisá que un humano le va a responder y marcá la conversación para [nombre del barbero].
+/**
+ * El system prompt: lo único que le dice al modelo con qué barbería trabaja.
+ *
+ * Es una **función** y no una constante por dos razones distintas. Los datos
+ * —servicios, precios, dirección, zona, política— son de cada inquilino y viven
+ * en Postgres: una constante los congelaría en el código, que es lo que el
+ * principio 5 y RNF-3 prohíben. Y la fecha cambia en cada llamada.
+ *
+ * Lo segundo es lo que hace posible **RF-2.15**. Quien interpreta "mañana a la
+ * tarde" o "el sábado tipo 5" es Claude, no el backend, y para eso necesita
+ * saber qué día y hora es **en la zona de la barbería**: el modelo devuelve
+ * `fecha_preferida` y `franja` ya resueltos, y el backend no parsea lenguaje
+ * natural. La conversión la hace `domain/time.ts`, que es el único lugar del
+ * proyecto donde se pasa de UTC a la hora local y al revés (D8).
+ *
+ * Lo que este prompt **no** hace es nombrar las herramientas. Las ocho viajan en
+ * el campo `tools` de la llamada, cada una con su descripción (T32), y esa es la
+ * que dice cuándo usarla. Repetir los nombres acá sería una segunda copia del
+ * contrato, que se desactualiza sola: el borrador que había en este archivo le
+ * pedía al modelo `crear_turno` y `buscar_turno_cliente`, que el plan reemplazó
+ * hace rato.
+ *
+ * El texto no queda cerrado con esta tarea: es lo que determina el 90 % de
+ * mapeo de RF-6.7, que se mide con el simulador en modo lote (T51), y el tono lo
+ * valida el barbero en T54.
+ */
 
-Nunca inventes disponibilidad, precios o políticas que no tengas cargadas. Ante la duda, preguntá o escalá — no asumas.`;
+/** Lo que el prompt necesita de la barbería, y nada más. */
+export interface BarberiaDelPrompt extends Politica {
+  nombre: string;
+  direccion: string;
+  zonaHoraria: string;
+  ventanaReservaDias: number;
+  anticipacionMinimaMin: number;
+}
+
+/**
+ * Un servicio como lo ve el modelo. El `id` va incluido a propósito: sin él,
+ * pedir disponibilidad de un servicio obligaría a listar antes el catálogo, una
+ * llamada más y unos segundos más por conversación para saber algo que ya se
+ * sabe acá.
+ *
+ * Llegan **ya filtrados y ordenados** por quien los leyó de la base: qué
+ * servicio está activo y en qué orden se muestran es configuración de la
+ * barbería (RF-2.5), no una decisión de este archivo.
+ */
+export interface ServicioDelPrompt {
+  id: string;
+  nombre: string;
+  categoria: string;
+  precio: number;
+  duracionMin: number;
+}
+
+const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+
+const MESES = [
+  'enero',
+  'febrero',
+  'marzo',
+  'abril',
+  'mayo',
+  'junio',
+  'julio',
+  'agosto',
+  'septiembre',
+  'octubre',
+  'noviembre',
+  'diciembre',
+];
+
+export function armarSystemPrompt(datos: {
+  barberia: BarberiaDelPrompt;
+  servicios: ServicioDelPrompt[];
+  ahora: Date;
+}): string {
+  const { barberia, servicios, ahora } = datos;
+  const local = aLocal(ahora, barberia.zonaHoraria);
+
+  return [
+    `Sos el asistente de WhatsApp de ${barberia.nombre}, en ${barberia.direccion}. Los clientes ` +
+      'te escriben para sacar, consultar o cancelar un turno.',
+
+    'AHORA\n' +
+      `Son las ${local.hora} del ${fechaEnPalabras(local)} en la barbería ` +
+      `(zona ${barberia.zonaHoraria}).\n` +
+      'Todo lo que el cliente diga en relativo —"mañana a la tarde", "el sábado tipo 5", "la ' +
+      'semana que viene"— resolvelo contra esa referencia y pasá el día concreto a las ' +
+      'herramientas. No le pidas al cliente que te lo diga en números: esa cuenta es tuya.\n' +
+      `Se pueden reservar turnos desde ${enTiempo(barberia.anticipacionMinimaMin)} para adelante ` +
+      `y hasta ${barberia.ventanaReservaDias} días.`,
+
+    servicios.length === 0 ? SIN_SERVICIOS : listaDeServicios(servicios),
+
+    `CANCELACIONES\n${textoPolitica(barberia)}\n` +
+      'Decile esto cuando le confirmes un turno y cuando pregunte por cancelar. Es la política ' +
+      'de esta barbería: no la redondees ni la cambies.',
+
+    'CÓMO TRABAJÁS\n' +
+      '- Español rioplatense, cordial y directo. Frases cortas, de vos, sin tono de call ' +
+      'center y sin pedirle que memorice comandos.\n' +
+      '- Preguntá solo lo que falte y de a una cosa por mensaje. Un mensaje con tres preguntas ' +
+      'juntas hace que el cliente abandone.\n' +
+      '- No inventes nunca un horario, un precio ni una política. Los horarios salen de las ' +
+      'herramientas y los precios de la lista de arriba; si algo no está, no lo supongas.\n' +
+      '- Si el cliente se queja, insulta, pide hablar con una persona o pide algo que no está ' +
+      'en la lista, no improvises una solución: derivá.\n' +
+      '- Si no entendés qué quiere, repreguntá una vez. Si sigue sin quedar claro, derivá en ' +
+      'vez de adivinar.',
+  ].join('\n\n');
+}
+
+const SIN_SERVICIOS =
+  'SERVICIOS\n' +
+  // El caso de la barbería sin configurar. Una sección vacía sería una
+  // invitación a inventar un precio (principio 3).
+  'No hay servicios cargados en esta barbería, así que no podés ofrecer ninguno ni decir ' +
+  'ningún precio. Si el cliente quiere un turno, derivá.';
+
+function listaDeServicios(servicios: ServicioDelPrompt[]): string {
+  // Un encabezado por categoría, en el orden en que aparece la primera de cada
+  // una: así la lista sigue el `orden` configurado y ninguna categoría se
+  // repite aunque los servicios vengan intercalados.
+  const porCategoria = new Map<string, ServicioDelPrompt[]>();
+  for (const servicio of servicios) {
+    const juntados = porCategoria.get(servicio.categoria) ?? [];
+    juntados.push(servicio);
+    porCategoria.set(servicio.categoria, juntados);
+  }
+
+  const bloques = [...porCategoria].map(
+    ([categoria, deLaCategoria]) =>
+      `${categoria}\n${deLaCategoria.map((servicio) => linea(servicio)).join('\n')}`,
+  );
+
+  return [
+    'SERVICIOS',
+    'Cuando una herramienta te pida `servicio_id`, usá el id de esta lista.',
+    ...bloques,
+  ].join('\n\n');
+}
+
+function linea(servicio: ServicioDelPrompt): string {
+  return (
+    `- ${servicio.nombre} — $${servicio.precio.toLocaleString('es-AR')} · ` +
+    `${servicio.duracionMin} min · id: ${servicio.id}`
+  );
+}
+
+function fechaEnPalabras(local: InstanteLocal): string {
+  const [anio, mes, dia] = local.fecha.split('-');
+
+  return `${DIAS[local.diaSemana]} ${Number(dia)} de ${MESES[Number(mes) - 1]} de ${anio}`;
+}
+
+/** `60` → "1 hora"; `90` → "1 hora y 30 minutos"; `45` → "45 minutos". */
+function enTiempo(minutos: number): string {
+  if (minutos < 60) return `${minutos} minutos`;
+
+  const horas = Math.floor(minutos / 60);
+  const resto = minutos % 60;
+  const enHoras = horas === 1 ? '1 hora' : `${horas} horas`;
+
+  return resto === 0 ? enHoras : `${enHoras} y ${resto} minutos`;
+}
