@@ -1,11 +1,252 @@
-// Definición de las funciones que Claude puede llamar (function calling):
-// buscar_disponibilidad, crear_turno, cancelar_turno, consultar_turno.
-// Cada una acá adentro llama a Prisma (db/prisma.ts) para leer/escribir turnos
-// y a calendar/google.client.ts para reflejar el cambio en Google Calendar.
-//
-// Casos límite a cubrir acá (ver Entregable 3 del brief):
-// - horario fuera del horario de atención configurado
-// - agenda llena / sin horarios disponibles
-// - tabla de servicios vacía (barbería sin configurar)
+import { z } from 'zod';
 
-export {};
+/**
+ * Las ocho herramientas que ve Claude (sección 4 del plan).
+ *
+ * Este archivo es **solo definición**: el menú de funciones que el modelo puede
+ * pedir y qué datos lleva cada una. No ejecuta nada, no toca la base y no llama
+ * a la API —eso es T34 y los ejecutores de T35 a T39—. Claude devuelve nombre
+ * de función y argumentos; el backend valida y ejecuta (principio 2).
+ *
+ * Tres reglas gobiernan lo que hay acá:
+ *
+ * 1. **Ninguna herramienta recibe `barberiaId` ni `clienteId`.** Los inyecta el
+ *    backend desde la conversación. Si estuvieran entre los parámetros, un
+ *    cliente podría pedirle al modelo el turno de otro y el aislamiento
+ *    multi-tenant quedaría colgado de que el modelo se porte bien. No estando
+ *    en el esquema, no hay dónde escribirlo. Lo mismo vale para el id del
+ *    turno: el turno se busca por el cliente de la conversación.
+ * 2. **Un solo esquema por herramienta.** El mismo objeto zod es el que se le
+ *    muestra al modelo —convertido a JSON Schema— y el que valida lo que el
+ *    modelo devolvió antes de ejecutarlo (D15). Escritos por separado
+ *    divergirían: el día que una franja acepte un valor nuevo, el modelo lo
+ *    vería y el validador lo rechazaría.
+ * 3. **Lo que no se puede expresar en el esquema no se finge.** Que el servicio
+ *    pertenezca a la barbería, que el horario siga libre, que la fecha caiga en
+ *    la ventana de reserva: nada de eso se sabe sin la base. Son validaciones
+ *    de los ejecutores, y acá solo se declara la forma.
+ */
+
+/** Lo que la API de Anthropic llama una *tool*. El SDK entra en T34. */
+export interface HerramientaDeClaude {
+  name: string;
+  description: string;
+  input_schema: EsquemaDeEntrada;
+}
+
+export interface EsquemaDeEntrada {
+  type: 'object';
+  properties: Record<string, Record<string, unknown>>;
+  /** Ausente cuando no hay ninguno obligatorio, como lo emite zod. */
+  required?: string[];
+  /**
+   * Le dice al modelo que no agregue nada más. El parseo, en cambio, descarta
+   * en silencio lo que igual venga: un campo de más es inofensivo —el ejecutor
+   * nunca lee de acá su barbería ni su cliente— y volverlo
+   * `ARGUMENTOS_INVALIDOS` le costaría una repregunta al cliente.
+   */
+  additionalProperties: false;
+}
+
+/**
+ * Un nombre de persona: el del cliente (RF-1.2) o el del tercero para el que
+ * saca el turno (RF-3.5).
+ *
+ * El recorte va acá y no en el ejecutor para que lo haga una sola vez quien
+ * recibe el dato. Lo de los dígitos es el caso real de RF-1.4: a "¿cómo te
+ * anotamos?" hay quien contesta su teléfono.
+ */
+const nombreDePersona = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .refine((valor) => !/^\d+$/.test(valor), 'un nombre no puede ser solo números');
+
+const servicioId = z.string().trim().min(1);
+
+/**
+ * Un horario, con huso obligatorio y segundos opcionales.
+ *
+ * El valor no lo compone el modelo: lo copia de lo que devolvió
+ * `buscar_disponibilidad`, así que lo que importa es tolerar que lo copie sin
+ * los segundos y no que el patrón sepa cuántos días tiene febrero —el patrón
+ * que genera zod para eso son cientos de caracteres que viajan en cada llamada—.
+ * Lo que de verdad decide es la revalidación contra los horarios ofrecidos
+ * (`SLOT_NO_VALIDO`, T37).
+ *
+ * El huso sí es obligatorio: sin él no se sabe si son las 10 de la barbería o
+ * las 10 en UTC, que son tres horas de diferencia y otro turno.
+ */
+const HORARIO =
+  /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
+
+/** `HH:mm` en 24 horas. */
+const HORA_DEL_DIA = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Las ocho, con la descripción que el modelo lee para elegir y el esquema de
+ * sus argumentos.
+ *
+ * Las descripciones son el único insumo de la elección, así que dicen *cuándo*
+ * usar cada una y no solo qué hace. Se ajustan junto con el prompt (T33) y se
+ * miden en la suite de evaluación (T51).
+ */
+export const HERRAMIENTAS_POR_NOMBRE = {
+  registrar_nombre: {
+    descripcion:
+      'Guarda cómo se llama el cliente. Usala cuando te dice su nombre, o cuando pide ' +
+      'cambiarlo. No la uses para el nombre de otra persona: eso va en `preparar_turno`.',
+    argumentos: z.object({
+      nombre: nombreDePersona.describe('Cómo se llama, sin apellido si no lo dio.'),
+    }),
+  },
+
+  listar_servicios: {
+    descripcion:
+      'Los servicios de la barbería con su precio y su duración. Sin argumentos devuelve ' +
+      'todos; con `servicio_id`, solo ese, para responder un precio puntual sin mostrarle ' +
+      'la lista entera. Es la única fuente de precios: no los recuerdes de otra conversación.',
+    argumentos: z.object({
+      servicio_id: servicioId
+        .optional()
+        .describe('El id de un servicio que ya salió en esta conversación.'),
+    }),
+  },
+
+  buscar_disponibilidad: {
+    descripcion:
+      'Los horarios libres de un servicio. Es la única manera de saber qué hay disponible: ' +
+      'nunca ofrezcas un horario que no haya salido de acá. Si el cliente dio alguna ' +
+      'preferencia, pasala; si no, mandá solo el servicio y se reparten.',
+    argumentos: z.object({
+      servicio_id: servicioId.describe('El servicio que quiere, de `listar_servicios`.'),
+      fecha_preferida: z.iso
+        .date()
+        .optional()
+        .describe('El día que pidió, como 2026-10-24. Resolvé vos "el sábado" a una fecha.'),
+      franja: z
+        .enum(['mañana', 'tarde'])
+        .optional()
+        .describe('Si pidió una parte del día en vez de una hora.'),
+      hora_preferida: z
+        .string()
+        .regex(HORA_DEL_DIA)
+        .optional()
+        .describe('Si pidió una hora concreta, como 15:20. Se buscan los más cercanos.'),
+    }),
+  },
+
+  preparar_turno: {
+    descripcion:
+      'Deja un turno listo para confirmar y devuelve el resumen con precio, duración, ' +
+      'dirección y la política de cancelación. **No agenda nada todavía**: después de ' +
+      'mostrarle el resumen y que el cliente diga que sí, llamá a `confirmar_turno`.',
+    argumentos: z.object({
+      servicio_id: servicioId.describe('El servicio que quiere.'),
+      inicio: z
+        .string()
+        .regex(HORARIO)
+        .describe('Uno de los horarios que te devolvió `buscar_disponibilidad`, tal cual.'),
+      nombre_tercero: nombreDePersona
+        .optional()
+        .describe('Solo si el turno es para otra persona: su nombre.'),
+    }),
+  },
+
+  confirmar_turno: {
+    descripcion:
+      'Agenda el turno que ya le mostraste. No lleva argumentos: toma la propuesta que ' +
+      'dejó `preparar_turno` en esta conversación, así que sin haber mostrado el resumen ' +
+      'antes esto falla. Usala solo cuando el cliente confirmó explícitamente.',
+    // Sin parámetros a propósito: es lo que vuelve estructural a RF-3.6. Con un
+    // `inicio` acá, que nada se agende sin confirmación dependería de que el
+    // modelo no se saltee el paso del resumen.
+    argumentos: z.object({}),
+  },
+
+  consultar_turno: {
+    descripcion:
+      'El turno que el cliente tiene reservado, si tiene alguno. No lleva argumentos: ' +
+      'devuelve el turno activo de quien está escribiendo.',
+    argumentos: z.object({}),
+  },
+
+  cancelar_turno: {
+    descripcion:
+      'Cancela el turno del cliente. Llamala primero con `confirmado: false` para ver si ' +
+      'hay cargo por cancelar tarde y cuánto es, decíselo, y recién con el sí explícito ' +
+      'volvé a llamarla con `confirmado: true`.',
+    argumentos: z.object({
+      confirmado: z
+        .boolean()
+        .describe('`false` para consultar el cargo, `true` para cancelar de verdad.'),
+    }),
+  },
+
+  derivar_a_humano: {
+    descripcion:
+      'Pasa la conversación al barbero y deja de responder. Usala ante una queja, un ' +
+      'insulto, un pedido de hablar con una persona, un servicio que no está en la lista, ' +
+      'o cualquier cosa que no mapee con certeza a las otras herramientas. Nunca inventes ' +
+      'una respuesta en lugar de derivar.',
+    argumentos: z.object({
+      motivo: z
+        .string()
+        .trim()
+        .min(1)
+        .max(300)
+        .describe('En una línea, qué pasó. Lo lee el barbero en el aviso.'),
+    }),
+  },
+} satisfies Record<string, { descripcion: string; argumentos: z.ZodObject }>;
+
+export type NombreDeHerramienta = keyof typeof HERRAMIENTAS_POR_NOMBRE;
+
+export const NOMBRES_DE_HERRAMIENTAS = Object.keys(
+  HERRAMIENTAS_POR_NOMBRE,
+  // `Object.keys` pierde el tipo de las claves y acá se conoce exacto.
+) as NombreDeHerramienta[];
+
+/** Lo que se le manda a la API en cada llamada. */
+export const HERRAMIENTAS: HerramientaDeClaude[] = NOMBRES_DE_HERRAMIENTAS.map((nombre) => ({
+  name: nombre,
+  description: HERRAMIENTAS_POR_NOMBRE[nombre].descripcion,
+  input_schema: aEsquemaDeEntrada(HERRAMIENTAS_POR_NOMBRE[nombre].argumentos),
+}));
+
+/**
+ * Si un nombre que devolvió el modelo es una herramienta que existe.
+ *
+ * Con `Object.hasOwn` y no con `in`: `in` recorre la cadena de prototipos, así
+ * que `toString` pasaría por herramienta y el ciclo intentaría ejecutarla.
+ */
+export function esNombreDeHerramienta(valor: unknown): valor is NombreDeHerramienta {
+  return typeof valor === 'string' && Object.hasOwn(HERRAMIENTAS_POR_NOMBRE, valor);
+}
+
+function aEsquemaDeEntrada(argumentos: z.ZodObject): EsquemaDeEntrada {
+  // zod tipa su salida como JSON Schema genérico; lo que se usa de ahí es esto.
+  const generado = z.toJSONSchema(argumentos, { io: 'input' }) as {
+    properties?: Record<string, Record<string, unknown>>;
+    required?: string[];
+  };
+
+  const properties: Record<string, Record<string, unknown>> = {};
+  for (const [clave, propiedad] of Object.entries(generado.properties ?? {})) {
+    const copia = { ...propiedad };
+    // Con `format` presente, el patrón que zod agrega al lado es la misma cosa
+    // dicha en cientos de caracteres, y viajan en cada llamada. Lo que valida
+    // de verdad es el esquema de este lado, no lo que lee el modelo.
+    if (copia.format !== undefined) delete copia.pattern;
+    properties[clave] = copia;
+  }
+
+  return {
+    type: 'object',
+    properties,
+    // El `$schema` que agrega zod queda afuera por lo mismo: la API no lo usa.
+    ...(generado.required === undefined ? {} : { required: generado.required }),
+    additionalProperties: false,
+  };
+}
