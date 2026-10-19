@@ -25,7 +25,7 @@ Documentos de referencia en `docs/`: `constitution.md` (principios innegociables
 - Build / start producción: `npm run build` → `npm start`
 - Ejecutar servidor (dev, con recarga): `npm run dev`
 - Prisma: `npm run prisma:generate` (cliente) · `npm run prisma:migrate` (migración en dev) · `npm run prisma:seed` (datos del piloto)
-- Simulador de conversaciones: `npm run simular` — *llega en T31; sirve para probar el agente sin número de WhatsApp.*
+- Simulador de conversaciones: `npm run simular` — conversar con el agente desde la consola, sin número de WhatsApp. Opciones: `--telefono <número>` (con quién se escribe; por omisión un número de prueba) y `--barberia <id>` (hace falta solo si hay más de una). Adentro, `/ayuda` lista los comandos. Necesita Postgres y Redis, y **escribe en la base de verdad**.
 - Worker de recordatorios: `npm run worker` — *spec 002, todavía vacío.*
 
 Los cinco primeros corren sin nada más instalado. `dev`, `start`, los de Prisma y el simulador necesitan configuración: sin ella no arrancan y el error dice exactamente qué falta (ver `src/config/env.ts`).

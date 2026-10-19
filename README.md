@@ -80,7 +80,7 @@ Los tests que necesitan Postgres o Redis **se saltean solos** si no están levan
 npm run typecheck     # tipos de src/ y tests/
 npm run lint          # eslint
 npm run format        # prettier
-npm run simular       # conversar con el agente sin número de WhatsApp (llega en T31)
+npm run simular       # conversar con el agente sin número de WhatsApp
 ```
 
 ## Dónde está escrito el por qué

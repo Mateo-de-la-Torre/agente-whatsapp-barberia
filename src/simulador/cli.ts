@@ -1,0 +1,152 @@
+// Este archivo es un punto de entrada, como `src/index.ts`, y el único de los
+// dos que no importa `src/config/env.ts` —el simulador no necesita la clave de
+// Claude ni el token de la Graph API—. Sin esta línea, el `.env` se cargaría de
+// rebote por el primer módulo de configuración que alguien importe, y el día que
+// ese import se reordene Prisma se quedaría sin `DATABASE_URL`.
+import 'dotenv/config';
+import { createInterface } from 'node:readline';
+import { agenteFalso, ejecutorFalso } from '../agent/agente.falso';
+import { ejecutarCiclo } from '../conversation/orchestrator';
+import { esAdministrador } from '../conversation/remitente';
+import { prisma } from '../db/prisma';
+import { redis } from '../db/redis';
+import type { ClaveConversacion } from '../types';
+import {
+  elegirBarberia,
+  generadorDeIds,
+  interpretarArgumentos,
+  interpretarLinea,
+  lectorDeLineas,
+  TEXTO_AYUDA,
+} from './entrada';
+import { formatearBienvenida, formatearEnviado, formatearResultado } from './salida';
+import { procesarMensaje } from './sesion';
+
+/**
+ * El simulador: conversar con el agente desde la consola, sin número de
+ * WhatsApp, sin túnel y sin credenciales de Meta (D16).
+ *
+ * Resuelve tres cosas de una: deja construir el sistema entero sin esperar el
+ * número de prueba, hace medible RF-6.7 —la suite de evaluación por WhatsApp
+ * real sería lenta, cara y dependería de que alguien conteste— y muestra la
+ * salida exacta de cada mensaje con su largo en caracteres, que en el teléfono
+ * no se puede inspeccionar.
+ *
+ * Este archivo es **cableado**, como `src/index.ts`: lee los argumentos, abre la
+ * consola, arma los puertos y nada más. Lo que se puede probar vive al lado y
+ * tiene tests: `entrada.ts` (de lo tecleado a un mensaje), `sesion.ts` (el
+ * borde) y `salida.ts` (lo que se imprime).
+ *
+ * Necesita Postgres y Redis, nada más. Lo que falta —Claude, la Graph API— son
+ * los maniquíes de T29: el agente decide siempre lo mismo hasta T40 y el envío
+ * se imprime hasta T44.
+ *
+ * Importante: **escribe de verdad**. Usa la misma base y la misma Redis que el
+ * servidor, y deja filas en `Cliente`, `Conversacion` y `EventoAgente`. Es lo
+ * que se quiere para probar, y es el motivo por el que se apunta a la base local
+ * de `docker compose`, no a una con clientes.
+ */
+
+const PROMPT = 'vos> ';
+
+async function main(): Promise<void> {
+  try {
+    await conversar();
+  } finally {
+    await prisma.$disconnect();
+    // Si no se mandó ningún mensaje, la conexión perezosa nunca se abrió y
+    // `quit` se queja de cerrar algo que no está abierto. No es un problema.
+    await redis.quit().catch(() => undefined);
+  }
+}
+
+async function conversar(): Promise<void> {
+  const leido = interpretarArgumentos(process.argv.slice(2));
+  if (!leido.ok) return fallar(leido.error);
+
+  const { barberiaId, telefono } = leido.opciones;
+
+  const elegida = elegirBarberia(
+    await prisma.barberia.findMany({
+      select: { id: true, nombre: true, telefonoAdmin: true },
+      orderBy: { nombre: 'asc' },
+    }),
+    barberiaId,
+  );
+  if (!elegida.ok) return fallar(elegida.error);
+  const barberia = elegida.barberia;
+
+  console.log(
+    formatearBienvenida({
+      barberia,
+      telefono,
+      esAdministrador: esAdministrador(barberia, telefono),
+    }),
+  );
+
+  /** Los tres maniquíes de T29, más el envío que imprime en vez de salir. */
+  const correrCiclo = (clave: ClaveConversacion, ciclo: { sesionNueva: boolean; ahora: Date }) =>
+    ejecutarCiclo(
+      {
+        db: prisma,
+        agente: agenteFalso(),
+        ejecutar: ejecutorFalso(),
+        enviar: async (destino, texto) => {
+          console.log(formatearEnviado(destino, texto));
+        },
+      },
+      barberia,
+      { telefono: clave.telefono, ...ciclo },
+    );
+
+  const nuevoId = generadorDeIds();
+  const consola = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+    prompt: PROMPT,
+  });
+
+  // Ctrl+C cierra la consola en vez de voltear el proceso, así las conexiones se
+  // sueltan igual que con `/salir` y con Ctrl+D.
+  consola.once('SIGINT', () => consola.close());
+  const proximaLinea = lectorDeLineas(consola);
+
+  try {
+    for (;;) {
+      consola.prompt();
+      const linea = await proximaLinea();
+      if (linea === null) break;
+
+      const accion = interpretarLinea(linea, { telefono, waMessageId: nuevoId() });
+
+      if (accion.tipo === 'salir') break;
+      if (accion.tipo === 'nada') continue;
+      if (accion.tipo === 'ayuda') {
+        console.log(TEXTO_AYUDA);
+        continue;
+      }
+      if (accion.tipo === 'error') {
+        console.error(accion.texto);
+        continue;
+      }
+
+      // Un fallo del ciclo sale a la vista y no corta la sesión: lo que se está
+      // haciendo acá es justamente probar, y la conversación sigue sirviendo.
+      try {
+        const resultado = await procesarMensaje(barberia.id, accion.mensaje, { correrCiclo });
+        console.log(formatearResultado(resultado));
+      } catch (error) {
+        console.error('· el mensaje no se pudo procesar', error);
+      }
+    }
+  } finally {
+    consola.close();
+  }
+}
+
+function fallar(error: string): void {
+  console.error(error);
+  process.exitCode = 1;
+}
+
+void main();
