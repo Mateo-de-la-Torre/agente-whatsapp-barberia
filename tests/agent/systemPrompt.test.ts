@@ -323,6 +323,36 @@ describe('cómo conversa', () => {
     expect(prompt).toMatch(/queja|insulto|hablar con/i);
     expect(prompt).toMatch(/derivá|derivar/i);
   });
+
+  it('al derivar, le pide las palabras del cliente y no su interpretación', () => {
+    // El motivo lo lee el barbero, y a veces para resolver un problema de
+    // plata. En la primera prueba real, ante "te di 20 lucas y no me diste el
+    // vuelto", el modelo escribió "en su último turno" y "al llegar a su
+    // casa": dos cosas que el cliente nunca dijo. Un detalle inventado en un
+    // reclamo de dinero lo paga alguien.
+    const prompt = promptDeFunes();
+
+    expect(prompt).toMatch(/palabras del cliente|lo que dijo|no agregues|sin agregar/i);
+  });
+});
+
+describe('cómo escribe, que es para WhatsApp (RNF-4)', () => {
+  it('le dice que WhatsApp no entiende Markdown, con los asteriscos a la vista', () => {
+    // Sin esto el modelo escribe `**Global**`, que en el teléfono se lee con
+    // los cuatro asteriscos: no es una suposición, pasó en la primera prueba
+    // real. Los `**` van literales en el prompt porque describir el error en
+    // palabras —"no uses negrita doble"— deja lugar a interpretarlo.
+    const prompt = promptDeFunes();
+
+    expect(prompt).toMatch(/markdown/i);
+    expect(prompt).toContain('**');
+  });
+
+  it('dice cuál es la negrita que WhatsApp sí entiende', () => {
+    // Prohibir sin dar el reemplazo haría que deje de resaltar, y el precio y
+    // la hora son justo lo que conviene que se destaque en un mensaje.
+    expect(promptDeFunes()).toMatch(/un solo asterisco|un asterisco de cada lado/i);
+  });
 });
 
 describe('la forma del texto', () => {

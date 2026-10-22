@@ -80,14 +80,25 @@ export function formatearBienvenida(datos: {
   barberia: { id: string; nombre: string };
   telefono: string;
   esAdministrador?: boolean;
+  /**
+   * Con qué modelo se va a hablar, o `null` si es el maniquí. Que esté a la
+   * vista no es decoración: a partir de ahí cada mensaje que se escriba es una
+   * llamada a la API y cuesta plata.
+   */
+  modelo?: string | null;
 }): string {
-  const { barberia, telefono, esAdministrador = false } = datos;
+  const { barberia, telefono, esAdministrador = false, modelo = null } = datos;
 
   const lineas = [
     `Simulador del agente — ${barberia.nombre} (${barberia.id})`,
     `Escribís como ${telefono}.`,
-    'El agente todavía es el maniquí de T29: decide siempre lo mismo y no pasa por Claude, que ' +
-      'entra en T40. Nada sale por WhatsApp: lo que habría salido se imprime acá (T44).',
+    modelo === null
+      ? 'El agente es el maniquí de T29: decide siempre lo mismo y no pasa por el modelo. Con ' +
+        '`--claude` habla con el de verdad (T34), que cuesta tokens. Nada sale por WhatsApp: lo ' +
+        'que habría salido se imprime acá (T44).'
+      : `El agente habla con ${modelo}: cada mensaje es una llamada a la API (T34). Los ` +
+        'ejecutores todavía son los maniquíes, así que una función devuelve una respuesta de ' +
+        'prueba (T35-T39). Nada sale por WhatsApp: se imprime acá (T44).',
   ];
 
   if (esAdministrador) {

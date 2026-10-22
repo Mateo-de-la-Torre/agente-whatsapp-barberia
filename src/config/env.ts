@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { campoAnthropicApiKey, campoAnthropicModel } from './env.claude';
 import { campoRedisUrl } from './env.redis';
 import { validarEntorno } from './validar';
 
@@ -16,8 +17,10 @@ const esquema = z.object({
   REDIS_URL: campoRedisUrl,
   PORT: z.coerce.number().int().positive().default(3000),
 
-  // Motor de IA
-  ANTHROPIC_API_KEY: z.string({ error: 'falta la clave de la API de Claude' }).min(1),
+  // Motor de IA. Los dos campos se definen en ./env.claude.ts, que es el que
+  // usa el simulador: así el nombre del modelo por omisión es uno solo.
+  ANTHROPIC_API_KEY: campoAnthropicApiKey,
+  ANTHROPIC_MODEL: campoAnthropicModel,
 
   // WhatsApp Cloud API. El identificador del número NO está acá: vive en la
   // tabla Barberia, porque es lo que enruta cada webhook a su barbería.
@@ -42,6 +45,7 @@ export const env = {
   databaseUrl: vars.DATABASE_URL,
   redisUrl: vars.REDIS_URL,
   anthropicApiKey: vars.ANTHROPIC_API_KEY,
+  anthropicModel: vars.ANTHROPIC_MODEL,
   whatsapp: {
     accessToken: vars.WHATSAPP_ACCESS_TOKEN,
     verifyToken: vars.WHATSAPP_VERIFY_TOKEN,

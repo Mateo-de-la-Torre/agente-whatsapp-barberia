@@ -64,6 +64,15 @@ export interface OpcionesDelSimulador {
   barberiaId: string | null;
   /** El cliente con el que se conversa, en forma canónica. */
   telefono: string;
+  /**
+   * Hablar con el modelo de verdad en vez de con el maniquí de T29.
+   *
+   * Apagado por omisión, y es la decisión importante de esta opción: cada
+   * mensaje con el modelo real cuesta tokens y segundos, así que gastar tiene
+   * que ser algo que se pide, no lo que pasa por distraerse. Encendido, el
+   * simulador necesita `ANTHROPIC_API_KEY`.
+   */
+  claude: boolean;
 }
 
 export type LecturaDeArgumentos =
@@ -86,9 +95,15 @@ export type AccionDelSimulador =
 export function interpretarArgumentos(argv: string[]): LecturaDeArgumentos {
   let barberiaId: string | null = null;
   let telefono = TELEFONO_POR_DEFECTO;
+  let claude = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const opcion = argv[i];
+
+    if (opcion === '--claude') {
+      claude = true;
+      continue;
+    }
 
     if (opcion === '--barberia' || opcion === '-b') {
       const valor = valorDe(argv, i);
@@ -117,11 +132,12 @@ export function interpretarArgumentos(argv: string[]): LecturaDeArgumentos {
       ok: false,
       error:
         `No entiendo el argumento \`${opcion}\`. Las opciones son ` +
-        '`--telefono <número>` (con quién escribís) y `--barberia <id>`.',
+        '`--telefono <número>` (con quién escribís), `--barberia <id>` y ' +
+        '`--claude` (hablar con el modelo de verdad, que cuesta tokens).',
     };
   }
 
-  return { ok: true, opciones: { barberiaId, telefono } };
+  return { ok: true, opciones: { barberiaId, telefono, claude } };
 }
 
 /**

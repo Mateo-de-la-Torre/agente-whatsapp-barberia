@@ -30,7 +30,7 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: null, telefono: TELEFONO_POR_DEFECTO },
+      opciones: { barberiaId: null, telefono: TELEFONO_POR_DEFECTO, claude: false },
     });
   });
 
@@ -45,7 +45,7 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: null, telefono: '543415551234' },
+      opciones: { barberiaId: null, telefono: '543415551234', claude: false },
     });
   });
 
@@ -54,7 +54,7 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: 'brb-1', telefono: '543415551234' },
+      opciones: { barberiaId: 'brb-1', telefono: '543415551234', claude: false },
     });
   });
 
@@ -63,7 +63,23 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: 'brb-1', telefono: TELEFONO_POR_DEFECTO },
+      opciones: { barberiaId: 'brb-1', telefono: TELEFONO_POR_DEFECTO, claude: false },
+    });
+  });
+
+  it('el modelo real hay que pedirlo: por omisión se usa el maniquí', () => {
+    // Es la decisión de T34: una corrida distraída no gasta tokens. Si el valor
+    // por omisión fuera `true`, cada `npm run simular` sería plata.
+    expect(interpretarArgumentos([])).toMatchObject({ opciones: { claude: false } });
+    expect(interpretarArgumentos(['--claude'])).toMatchObject({ opciones: { claude: true } });
+  });
+
+  it('`--claude` no se come el argumento que viene después', () => {
+    const leido = interpretarArgumentos(['--claude', '--telefono', '543415551234']);
+
+    expect(leido).toEqual({
+      ok: true,
+      opciones: { barberiaId: null, telefono: '543415551234', claude: true },
     });
   });
 

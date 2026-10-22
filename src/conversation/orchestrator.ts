@@ -49,6 +49,14 @@ export interface ContextoDelAgente {
   estado: EstadoConversacion;
   /** El intercambio, del más viejo al más nuevo (T24). */
   mensajes: MensajeDelHistorial[];
+  /**
+   * El instante del ciclo. Lo necesita el system prompt para decirle al modelo
+   * qué día y hora es en la barbería, que es con lo que el modelo resuelve
+   * "mañana a la tarde" (RF-2.15, T33). Viaja hasta acá en vez de salir de un
+   * `new Date()` adentro del agente por lo mismo que en todo el dominio: un
+   * reloj por parámetro se puede fijar en un test.
+   */
+  ahora: Date;
 }
 
 /**
@@ -168,6 +176,7 @@ export async function ejecutarCiclo(
       cliente: { id: remitente.clienteId, nombre: remitente.nombre },
       estado,
       mensajes,
+      ahora,
     };
 
     decision = await agente(contexto);

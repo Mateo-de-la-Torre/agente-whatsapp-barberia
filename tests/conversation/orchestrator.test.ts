@@ -369,6 +369,18 @@ describe('orchestrator.ts', () => {
       expect(visto().estado.turnoOfrecido).toBe(true);
     });
 
+    prueba('el agente ve el instante del ciclo, no el reloj de la máquina', async () => {
+      // Es lo que el system prompt necesita para decirle al modelo qué día es
+      // en la barbería (RF-2.15, T33 y T34). Si saliera de un `new Date()`
+      // adentro del agente, ningún test podría fijar una fecha.
+      await llegaUnMensaje();
+      const { agente, visto } = agenteQueAnota();
+
+      await correr({ agente }).resultado;
+
+      expect(visto().ahora).toEqual(AHORA);
+    });
+
     prueba('el agente ve el nombre del cliente que ya lo había dado', async () => {
       await prisma.cliente.create({
         data: { barberiaId: ids.barberia, telefono: CLIENTE, nombre: 'Rodrigo' },

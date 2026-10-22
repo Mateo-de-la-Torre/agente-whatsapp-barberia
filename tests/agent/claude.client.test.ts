@@ -1,0 +1,670 @@
+import type Anthropic from '@anthropic-ai/sdk';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  aMensajesDeClaude,
+  crearAgenteDeClaude,
+  ErrorDeClaude,
+  interpretarRespuesta,
+  MODELO_POR_OMISION,
+  MOTIVO_RECHAZO,
+  type DatosDeLaBarberia,
+  type MensajesDeClaude,
+} from '../../src/agent/claude.client';
+import { HERRAMIENTAS, HERRAMIENTAS_POR_NOMBRE } from '../../src/agent/tools';
+import type { ContextoDelAgente } from '../../src/conversation/orchestrator';
+
+/**
+ * La llamada al modelo (T34): la única parte del proyecto que habla con la API.
+ *
+ * Ningún test de acá llama a la API de verdad, y no es por disciplina sino
+ * porque no puede: el cliente del SDK entra **por parámetro**, así que no hay
+ * camino desde un test hasta la red. `npm test` cuesta cero tokens y corre sin
+ * `ANTHROPIC_API_KEY`.
+ *
+ * Lo que se prueba son los dos bordes:
+ *
+ * 1. **Lo que se le manda.** Que el prompt lleve los datos de *esta* barbería y
+ *    la hora de *este* instante, que viajen las ocho herramientas, y que no se
+ *    cuele nada que la API rechace o que el modelo no tenga por qué ver.
+ * 2. **Lo que vuelve, que no se confía.** La respuesta es un array de bloques
+ *    escritos por un modelo: puede traer una función inventada, argumentos que
+ *    no validan, texto y función a la vez, o un rechazo. Cada uno de esos casos
+ *    tiene acá su test, porque en producción aparecen sin avisar.
+ */
+
+const MODELO = 'claude-haiku-5-5';
+
+const DATOS: DatosDeLaBarberia = {
+  barberia: {
+    nombre: 'Barbería de prueba',
+    direccion: 'San Martín 1234, Funes',
+    zonaHoraria: 'America/Argentina/Cordoba',
+    ventanaReservaDias: 14,
+    anticipacionMinimaMin: 60,
+    horasCancelacionSinCargo: 4,
+    pctPenalidadCancelacion: 50,
+    pctPenalidadNoShow: 100,
+  },
+  servicios: [
+    {
+      id: 'srv-corte',
+      nombre: 'Corte de pelo',
+      categoria: 'Cortes de pelo',
+      precio: 17000,
+      duracionMin: 40,
+    },
+  ],
+};
+
+const CONTEXTO: ContextoDelAgente = {
+  barberia: { id: 'barb-1', telefonoAdmin: '543415550000' },
+  cliente: { id: 'cli-1', nombre: null },
+  estado: {
+    id: 'conv-1',
+    derivada: false,
+    derivadaHasta: null,
+    repreguntas: 0,
+    turnoOfrecido: false,
+    propuesta: null,
+    horariosOfrecidos: null,
+  },
+  mensajes: [{ rol: 'cliente', texto: 'hola', en: 1_760_000_000_000, waMessageId: 'wamid.1' }],
+  // 14:30 en Córdoba. Es el mismo instante que fija los tests de T33, así que
+  // si la hora del prompt cambia, cambia en los dos lados o en ninguno.
+  ahora: new Date('2026-10-18T17:30:00Z'),
+};
+
+/**
+ * Una respuesta de la API, armada a mano.
+ *
+ * El `as` es un borde con un tercero: `Anthropic.Message` trae una docena de
+ * campos de medición y metadatos que este módulo no lee, y completarlos sería
+ * inventar datos en un test. Lo que sí está escrito es todo lo que el módulo
+ * mira: los bloques y el `stop_reason`.
+ */
+function respuesta(partes: {
+  content: unknown[];
+  stop_reason?: string;
+  stop_details?: unknown;
+}): Anthropic.Message {
+  return {
+    id: 'msg_de_prueba',
+    type: 'message',
+    role: 'assistant',
+    model: MODELO,
+    content: partes.content,
+    stop_reason: partes.stop_reason ?? 'end_turn',
+    stop_sequence: null,
+    stop_details: partes.stop_details ?? null,
+    usage: { input_tokens: 1800, output_tokens: 40 },
+  } as unknown as Anthropic.Message;
+}
+
+const bloqueDeTexto = (texto: string) => ({ type: 'text', text: texto, citations: null });
+
+const bloqueDeFuncion = (name: string, input: unknown) => ({
+  type: 'tool_use',
+  id: 'toolu_1',
+  name,
+  input,
+});
+
+/** Un modelo falso que contesta siempre lo mismo, más lo que se le pidió. */
+function modeloQueContesta(mensaje: Anthropic.Message) {
+  const create = vi.fn(async (_parametros: Anthropic.MessageCreateParamsNonStreaming) => mensaje);
+
+  return {
+    mensajes: { create } as unknown as MensajesDeClaude,
+    pedido: () => create.mock.calls[0][0],
+    llamadas: () => create.mock.calls.length,
+  };
+}
+
+function agenteCon(
+  mensaje: Anthropic.Message,
+  opciones: { datos?: DatosDeLaBarberia; modelo?: string } = {},
+) {
+  const modelo = modeloQueContesta(mensaje);
+  const leerDatos = vi.fn(async () => opciones.datos ?? DATOS);
+
+  return {
+    ...modelo,
+    leerDatos,
+    agente: crearAgenteDeClaude({
+      mensajes: modelo.mensajes,
+      leerDatos,
+      modelo: opciones.modelo ?? MODELO,
+    }),
+  };
+}
+
+describe('lo que se le manda al modelo', () => {
+  it('usa el modelo que se le configuró, sin elegirlo por su cuenta', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }), {
+      modelo: 'claude-sonnet-5-5',
+    });
+
+    await agente(CONTEXTO);
+
+    expect(pedido().model).toBe('claude-sonnet-5-5');
+  });
+
+  it('el modelo por omisión es un id exacto de la familia, sin sufijo de fecha', () => {
+    // Un id inventado o con fecha pegada es un 404 en la primera llamada real,
+    // que es justo la que no corre en los tests.
+    expect(MODELO_POR_OMISION).toBe('claude-haiku-5-5');
+  });
+
+  it('el prompt lleva los datos de esa barbería y no otros', async () => {
+    const { agente, pedido, leerDatos } = agenteCon(
+      respuesta({ content: [bloqueDeTexto('hola!')] }),
+    );
+
+    await agente(CONTEXTO);
+
+    expect(leerDatos).toHaveBeenCalledWith('barb-1');
+    const prompt = String(pedido().system);
+    expect(prompt).toContain('Barbería de prueba');
+    expect(prompt).toContain('$17.000');
+    expect(prompt).toContain('srv-corte');
+  });
+
+  it('el prompt lleva la hora local del instante del ciclo, no la del reloj de la máquina', async () => {
+    // Es lo que hace posible RF-2.15: sin esto el modelo no puede resolver
+    // "mañana a la tarde", y con un `new Date()` adentro los tests no podrían
+    // fijar ninguna fecha.
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    const prompt = String(pedido().system);
+    expect(prompt).toContain('14:30');
+    expect(prompt).toContain('domingo 18 de octubre de 2026');
+  });
+
+  it('manda las ocho herramientas con el nombre y el esquema de tools.ts', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    const herramientas = pedido().tools ?? [];
+    expect(
+      herramientas.map((herramienta) => ('name' in herramienta ? herramienta.name : '?')),
+    ).toEqual([
+      'registrar_nombre',
+      'listar_servicios',
+      'buscar_disponibilidad',
+      'preparar_turno',
+      'confirmar_turno',
+      'consultar_turno',
+      'cancelar_turno',
+      'derivar_a_humano',
+    ]);
+  });
+
+  it('cada herramienta viaja con su descripción y su esquema, no solo con el nombre', async () => {
+    // Sin la descripción el modelo no sabe cuándo usarla, y sin el esquema no
+    // sabe qué mandarle: en los dos casos la función existe y no se usa nunca,
+    // que es un modo de fallo silencioso. Lo que se compara es **el traslado**,
+    // no el contenido: que cada descripción y cada esquema digan lo que tienen
+    // que decir ya lo fijan, literal, los tests de T32.
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    expect(pedido().tools).toEqual(
+      HERRAMIENTAS.map((herramienta) => ({
+        name: herramienta.name,
+        description: herramienta.description,
+        input_schema: herramienta.input_schema,
+      })),
+    );
+    for (const herramienta of pedido().tools ?? []) {
+      expect('description' in herramienta ? herramienta.description : '').not.toBe('');
+    }
+  });
+
+  it('el esfuerzo es el bajo: cada nivel de más son segundos que el cliente espera', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    expect(pedido().output_config).toEqual({ effort: 'low' });
+  });
+
+  it('no manda `temperature`: en Haiku 5.5 un valor distinto del normal es un 400', async () => {
+    // Está escrito como test y no como comentario porque es lo contrario de lo
+    // que uno haría por costumbre para que el mapeo sea estable, y porque el
+    // error aparecería recién en la primera llamada real.
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    expect(pedido()).not.toHaveProperty('temperature');
+    expect(pedido()).not.toHaveProperty('top_p');
+    expect(pedido()).not.toHaveProperty('top_k');
+  });
+
+  it('pide una función a la vez: el ciclo ejecuta una por mensaje', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    expect(pedido().tool_choice).toEqual({ type: 'auto', disable_parallel_tool_use: true });
+  });
+
+  it('deja techo de tokens y no lo deja en un número que corte la respuesta', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    expect(pedido().max_tokens).toBeGreaterThanOrEqual(4096);
+  });
+
+  it('el historial viaja como user y assistant, en orden', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('dale')] }));
+
+    await agente({
+      ...CONTEXTO,
+      mensajes: [
+        { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
+        { rol: 'agente', texto: '¿cómo te llamás?', en: 2 },
+        { rol: 'cliente', texto: 'Mateo', en: 3, waMessageId: 'wamid.2' },
+      ],
+    });
+
+    expect(pedido().messages).toEqual([
+      { role: 'user', content: 'hola' },
+      { role: 'assistant', content: '¿cómo te llamás?' },
+      { role: 'user', content: 'Mateo' },
+    ]);
+  });
+
+  it('no manda el teléfono, ni el id del cliente, ni el de la barbería', async () => {
+    // La regla de aislamiento de la sección 4 del plan: el modelo no los
+    // necesita y uno de ellos es un dato personal que terminaría en cada
+    // llamada. Lo que no se manda, no se puede filtrar.
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    const todo = JSON.stringify(pedido());
+    expect(todo).not.toContain('543415550000');
+    expect(todo).not.toContain('cli-1');
+    expect(todo).not.toContain('barb-1');
+    expect(todo).not.toContain('conv-1');
+  });
+
+  it('no manda la contabilidad interna del historial', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    const todo = JSON.stringify(pedido());
+    expect(todo).not.toContain('wamid.1');
+    expect(todo).not.toContain('1760000000000');
+  });
+
+  it('llama una sola vez por ciclo', async () => {
+    // El ciclo registra un `EventoAgente` con una latencia; dos llamadas
+    // adentro serían el doble de espera y de gasto sin que se note en la fila.
+    const { agente, llamadas } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    expect(llamadas()).toBe(1);
+  });
+});
+
+describe('el historial que la API no acepta', () => {
+  it('el primer mensaje tiene que ser del cliente: los del agente de arriba se descartan', () => {
+    // Pasa en cuanto existan los recordatorios (spec 002): el agente escribe
+    // primero y el cliente contesta. Sin esto, la llamada entera falla con un
+    // 400 y el cliente se queda sin respuesta.
+    expect(
+      aMensajesDeClaude([
+        { rol: 'agente', texto: 'te recuerdo tu turno de mañana', en: 1 },
+        { rol: 'cliente', texto: 'no puedo ir', en: 2, waMessageId: 'wamid.1' },
+      ]),
+    ).toEqual([{ role: 'user', content: 'no puedo ir' }]);
+  });
+
+  it('dos mensajes seguidos del mismo lado se mandan igual', () => {
+    // La API los junta en un turno. Es el caso de los mensajes seguidos que
+    // junta el worker (T30).
+    expect(
+      aMensajesDeClaude([
+        { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
+        { rol: 'cliente', texto: 'quiero un corte', en: 2, waMessageId: 'wamid.2' },
+      ]),
+    ).toEqual([
+      { role: 'user', content: 'hola' },
+      { role: 'user', content: 'quiero un corte' },
+    ]);
+  });
+
+  it('un mensaje en blanco no viaja: la API lo rechaza', () => {
+    expect(
+      aMensajesDeClaude([
+        { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
+        { rol: 'agente', texto: '   ', en: 2 },
+        { rol: 'cliente', texto: 'quiero un corte', en: 3, waMessageId: 'wamid.2' },
+      ]),
+    ).toEqual([
+      { role: 'user', content: 'hola' },
+      { role: 'user', content: 'quiero un corte' },
+    ]);
+  });
+
+  it('un historial que no tiene ni un mensaje del cliente no se puede mandar', () => {
+    expect(() => aMensajesDeClaude([{ rol: 'agente', texto: 'hola', en: 1 }])).toThrow(
+      ErrorDeClaude,
+    );
+  });
+
+  it('un historial vacío tampoco', () => {
+    expect(() => aMensajesDeClaude([])).toThrow(ErrorDeClaude);
+  });
+});
+
+describe('lo que vuelve: una función', () => {
+  it('un tool_use se convierte en una decisión de función, con origen claude', () => {
+    const decision = interpretarRespuesta(
+      respuesta({
+        content: [bloqueDeFuncion('registrar_nombre', { nombre: 'Mateo' })],
+        stop_reason: 'tool_use',
+      }),
+    );
+
+    expect(decision).toEqual({
+      tipo: 'funcion',
+      origen: 'claude',
+      funcion: 'registrar_nombre',
+      argumentos: { nombre: 'Mateo' },
+    });
+  });
+
+  it('los argumentos pasan por el esquema de T32: se normalizan', () => {
+    const decision = interpretarRespuesta(
+      respuesta({
+        content: [bloqueDeFuncion('registrar_nombre', { nombre: '  Mateo  ' })],
+        stop_reason: 'tool_use',
+      }),
+    );
+
+    expect(decision).toEqual({
+      tipo: 'funcion',
+      origen: 'claude',
+      funcion: 'registrar_nombre',
+      argumentos: { nombre: 'Mateo' },
+    });
+  });
+
+  it('una clave que el esquema no declara no llega al ejecutor', () => {
+    // El candado de la sección 4 del plan: el modelo no puede inyectar un
+    // `cliente_id` ni un `barberia_id` aunque los escriba.
+    const decision = interpretarRespuesta(
+      respuesta({
+        content: [
+          bloqueDeFuncion('consultar_turno', { cliente_id: 'otro-cliente', barberiaId: 'otra' }),
+        ],
+        stop_reason: 'tool_use',
+      }),
+    );
+
+    expect(decision).toEqual({
+      tipo: 'funcion',
+      origen: 'claude',
+      funcion: 'consultar_turno',
+      argumentos: {},
+    });
+  });
+
+  it('si viene texto y función, manda la función', () => {
+    // Es lo que hace el modelo cuando avisa antes de actuar ("te busco un
+    // horario"). Contestar ese texto y no ejecutar nada dejaría al cliente
+    // esperando un turno que nunca se buscó.
+    const decision = interpretarRespuesta(
+      respuesta({
+        content: [
+          bloqueDeTexto('dale, te busco un horario'),
+          bloqueDeFuncion('buscar_disponibilidad', { servicio_id: 'srv-corte' }),
+        ],
+        stop_reason: 'tool_use',
+      }),
+    );
+
+    expect(decision).toMatchObject({ tipo: 'funcion', funcion: 'buscar_disponibilidad' });
+  });
+
+  it('si vienen varias funciones, se ejecuta la primera', () => {
+    const decision = interpretarRespuesta(
+      respuesta({
+        content: [
+          bloqueDeFuncion('listar_servicios', {}),
+          bloqueDeFuncion('buscar_disponibilidad', { servicio_id: 'srv-corte' }),
+        ],
+        stop_reason: 'tool_use',
+      }),
+    );
+
+    expect(decision).toMatchObject({ tipo: 'funcion', funcion: 'listar_servicios' });
+  });
+
+  it('los bloques de razonamiento no se confunden con una respuesta', () => {
+    const decision = interpretarRespuesta(
+      respuesta({
+        content: [
+          { type: 'thinking', thinking: '', signature: 'abc' },
+          bloqueDeFuncion('consultar_turno', {}),
+        ],
+        stop_reason: 'tool_use',
+      }),
+    );
+
+    expect(decision).toMatchObject({ tipo: 'funcion', funcion: 'consultar_turno' });
+  });
+});
+
+describe('lo que vuelve: texto', () => {
+  it('sin función, el texto es una respuesta directa', () => {
+    const decision = interpretarRespuesta(
+      respuesta({ content: [bloqueDeTexto('¡Hola! ¿Cómo te llamás?')] }),
+    );
+
+    expect(decision).toEqual({
+      tipo: 'respuesta',
+      origen: 'claude',
+      texto: '¡Hola! ¿Cómo te llamás?',
+    });
+  });
+
+  it('varios bloques de texto se juntan en un mensaje', () => {
+    const decision = interpretarRespuesta(
+      respuesta({ content: [bloqueDeTexto('Hola.'), bloqueDeTexto('¿Cómo te llamás?')] }),
+    );
+
+    expect(decision).toMatchObject({ tipo: 'respuesta', texto: 'Hola.\n¿Cómo te llamás?' });
+  });
+
+  it('el texto se recorta', () => {
+    const decision = interpretarRespuesta(respuesta({ content: [bloqueDeTexto('  Hola.  ')] }));
+
+    expect(decision).toMatchObject({ tipo: 'respuesta', texto: 'Hola.' });
+  });
+});
+
+describe('lo que vuelve y no sirve', () => {
+  it('una función que no existe no se ejecuta', () => {
+    // `crear_turno` es la del borrador que el plan reemplazó por
+    // preparar + confirmar. Si el modelo la pide, no hay nada que ejecutar.
+    expect(() =>
+      interpretarRespuesta(
+        respuesta({
+          content: [bloqueDeFuncion('crear_turno', { servicio_id: 'srv-corte' })],
+          stop_reason: 'tool_use',
+        }),
+      ),
+    ).toThrow(/crear_turno/);
+  });
+
+  it('argumentos que no validan no llegan al ejecutor', () => {
+    expect(() =>
+      interpretarRespuesta(
+        respuesta({
+          content: [bloqueDeFuncion('cancelar_turno', { confirmado: 'sí' })],
+          stop_reason: 'tool_use',
+        }),
+      ),
+    ).toThrow(ErrorDeClaude);
+  });
+
+  it('el error de argumentos dice qué función y qué clave, y no el valor', () => {
+    // Un log que copia los argumentos termina guardando el nombre de una
+    // persona cada vez que el modelo se equivoca. Alcanza con saber dónde.
+    let mensaje = '';
+    try {
+      interpretarRespuesta(
+        respuesta({
+          content: [bloqueDeFuncion('registrar_nombre', { nombre: '12345' })],
+          stop_reason: 'tool_use',
+        }),
+      );
+    } catch (error) {
+      mensaje = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(mensaje).toContain('registrar_nombre');
+    expect(mensaje).toContain('nombre');
+    expect(mensaje).not.toContain('12345');
+  });
+
+  it('una fecha en palabras es un argumento inválido, no una fecha', () => {
+    // El modelo tiene que resolver "mañana" contra la referencia del prompt
+    // (RF-2.15, D7). Si devuelve la palabra, el backend no la interpreta.
+    expect(() =>
+      interpretarRespuesta(
+        respuesta({
+          content: [
+            bloqueDeFuncion('buscar_disponibilidad', {
+              servicio_id: 'srv-corte',
+              fecha_preferida: 'mañana',
+            }),
+          ],
+          stop_reason: 'tool_use',
+        }),
+      ),
+    ).toThrow(ErrorDeClaude);
+  });
+
+  it('un bloque de razonamiento no es una respuesta para el cliente', () => {
+    // Con el esfuerzo bajo el razonamiento viene vacío, y contarlo como texto
+    // le mandaría al cliente un mensaje en blanco o el razonamiento crudo.
+    expect(() =>
+      interpretarRespuesta(
+        respuesta({ content: [{ type: 'thinking', thinking: 'a ver...', signature: 'abc' }] }),
+      ),
+    ).toThrow(ErrorDeClaude);
+  });
+
+  it('una respuesta sin nada utilizable no se inventa', () => {
+    expect(() => interpretarRespuesta(respuesta({ content: [] }))).toThrow(ErrorDeClaude);
+  });
+
+  it('un texto vacío tampoco se le manda al cliente', () => {
+    expect(() => interpretarRespuesta(respuesta({ content: [bloqueDeTexto('   ')] }))).toThrow(
+      ErrorDeClaude,
+    );
+  });
+
+  it('si se cortó por el techo de tokens y no hay función, no se contesta a medias', () => {
+    expect(() =>
+      interpretarRespuesta(
+        respuesta({
+          content: [bloqueDeTexto('Te paso los horarios: 9, 9:4')],
+          stop_reason: 'max_tokens',
+        }),
+      ),
+    ).toThrow(/max_tokens/);
+  });
+
+  it('pero una función completa se ejecuta igual aunque se haya cortado después', () => {
+    const decision = interpretarRespuesta(
+      respuesta({
+        content: [bloqueDeFuncion('consultar_turno', {})],
+        stop_reason: 'max_tokens',
+      }),
+    );
+
+    expect(decision).toMatchObject({ tipo: 'funcion', funcion: 'consultar_turno' });
+  });
+});
+
+describe('cuando el modelo se niega', () => {
+  it('un rechazo deriva a una persona en vez de dar error', () => {
+    // Un rechazo no se arregla reintentando: el mismo mensaje vuelve a ser
+    // rechazado. Pedirle al cliente que escriba de nuevo sería un bucle, así
+    // que lo mira una persona (RF-6.1).
+    const decision = interpretarRespuesta(
+      respuesta({
+        content: [],
+        stop_reason: 'refusal',
+        stop_details: { type: 'refusal', category: 'general_harms', explanation: 'no' },
+      }),
+    );
+
+    expect(decision).toEqual({
+      tipo: 'funcion',
+      origen: 'claude',
+      funcion: 'derivar_a_humano',
+      argumentos: { motivo: MOTIVO_RECHAZO },
+    });
+  });
+
+  it('el motivo del rechazo pasa el esquema de la herramienta', () => {
+    // Si no lo pasara, la derivación moriría en la validación justo en el caso
+    // en el que hace falta.
+    expect(() =>
+      HERRAMIENTAS_POR_NOMBRE.derivar_a_humano.argumentos.parse({
+        motivo: MOTIVO_RECHAZO,
+      }),
+    ).not.toThrow();
+  });
+});
+
+describe('el contrato con el ciclo', () => {
+  it('lo que falla en la API sale para arriba, para que el ciclo lo registre', async () => {
+    // RNF-2 y RNF-6 son del ciclo: él avisa al cliente y deja la fila con
+    // ERROR_INTERNO. Tragarse el error acá sería dejarlo sin las dos cosas.
+    const create = vi.fn(async (_parametros: Anthropic.MessageCreateParamsNonStreaming) => {
+      throw new Error('529 overloaded');
+    });
+    const agente = crearAgenteDeClaude({
+      mensajes: { create } as unknown as MensajesDeClaude,
+      leerDatos: async () => DATOS,
+      modelo: MODELO,
+    });
+
+    await expect(agente(CONTEXTO)).rejects.toThrow('529 overloaded');
+  });
+
+  it('no recibe la base: lo único que lee es el puerto de los datos del prompt', async () => {
+    // El plan dice que este módulo nunca toca Postgres. Quien los lee es quien
+    // lo arma, y acá entra por parámetro.
+    const { agente, leerDatos } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    expect(leerDatos).toHaveBeenCalledTimes(1);
+  });
+
+  it('una barbería sin servicios no rompe la llamada', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }), {
+      datos: { barberia: DATOS.barberia, servicios: [] },
+    });
+
+    await agente(CONTEXTO);
+
+    expect(String(pedido().system)).toContain('No hay servicios cargados');
+  });
+});

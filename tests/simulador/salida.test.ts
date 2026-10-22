@@ -175,12 +175,27 @@ describe('formatearBienvenida', () => {
     expect(salida).toContain('543415551234');
   });
 
-  it('avisa que el agente todavía es un maniquí', () => {
+  it('avisa que el agente es un maniquí, y cómo pedir el de verdad', () => {
     // Si no lo dijera, la primera respuesta siempre igual parecería un bug.
     const salida = formatearBienvenida({ barberia, telefono: '543415551234' });
 
-    expect(salida).toMatch(/prueba|maniquí|todavía/i);
-    expect(salida).toContain('T40');
+    expect(salida).toMatch(/prueba|maniquí/i);
+    expect(salida).toContain('--claude');
+  });
+
+  it('con el modelo real dice cuál es, porque a partir de ahí cuesta plata', () => {
+    const salida = formatearBienvenida({
+      barberia,
+      telefono: '543415551234',
+      modelo: 'claude-haiku-5-5',
+    });
+
+    expect(salida).toContain('claude-haiku-5-5');
+    expect(salida).toContain('llamada a la API');
+    // Y que lo que viene después de la decisión sigue siendo de prueba: si no,
+    // la respuesta fija del ejecutor parecería del modelo.
+    expect(salida).toMatch(/maniqu|prueba/i);
+    expect(salida).not.toContain('--claude');
   });
 
   it('nombra cómo pedir ayuda y cómo salir', () => {

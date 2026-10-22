@@ -6,6 +6,10 @@
 import 'dotenv/config';
 import { createInterface } from 'node:readline';
 import { agenteFalso, ejecutorFalso } from '../agent/agente.falso';
+import { crearAgenteDeClaude, crearClienteDelSdk } from '../agent/claude.client';
+import { leerDatosDeLaBarberia } from '../agent/datos';
+import { leerEnvClaude } from '../config/env.claude';
+import type { Agente } from '../conversation/orchestrator';
 import { ejecutarCiclo } from '../conversation/orchestrator';
 import { esAdministrador } from '../conversation/remitente';
 import { prisma } from '../db/prisma';
@@ -37,9 +41,11 @@ import { procesarMensaje } from './sesion';
  * tiene tests: `entrada.ts` (de lo tecleado a un mensaje), `sesion.ts` (el
  * borde) y `salida.ts` (lo que se imprime).
  *
- * Necesita Postgres y Redis, nada más. Lo que falta —Claude, la Graph API— son
- * los maniquíes de T29: el agente decide siempre lo mismo hasta T40 y el envío
- * se imprime hasta T44.
+ * Necesita Postgres y Redis, nada más: por omisión el agente es el maniquí de
+ * T29 y el envío se imprime hasta T44. Con `--claude` habla con el modelo de
+ * verdad (T34), y entonces también necesita `ANTHROPIC_API_KEY`. Ese es el
+ * reparto a propósito: el maniquí es gratis e instantáneo y sirve para probar
+ * la plomería, y gastar tokens es algo que se pide explícitamente.
  *
  * Importante: **escribe de verdad**. Usa la misma base y la misma Redis que el
  * servidor, y deja filas en `Cliente`, `Conversacion` y `EventoAgente`. Es lo
@@ -64,7 +70,19 @@ async function conversar(): Promise<void> {
   const leido = interpretarArgumentos(process.argv.slice(2));
   if (!leido.ok) return fallar(leido.error);
 
-  const { barberiaId, telefono } = leido.opciones;
+  const { barberiaId, telefono, claude } = leido.opciones;
+
+  // Antes de tocar la base: si se pidió el modelo real y falta la clave, que
+  // corte acá con el mensaje de qué falta y no después de haber escrito. Sale
+  // por `fallar` como los demás errores de arranque: lo que hay que leer es qué
+  // variable falta, no treinta líneas de pila.
+  let armado;
+  try {
+    armado = claude ? agenteDeClaude() : { agente: agenteFalso(), modelo: null };
+  } catch (error) {
+    return fallar(error instanceof Error ? error.message : String(error));
+  }
+  const { agente, modelo } = armado;
 
   const elegida = elegirBarberia(
     await prisma.barberia.findMany({
@@ -81,15 +99,16 @@ async function conversar(): Promise<void> {
       barberia,
       telefono,
       esAdministrador: esAdministrador(barberia, telefono),
+      modelo,
     }),
   );
 
-  /** Los tres maniquíes de T29, más el envío que imprime en vez de salir. */
+  /** El agente —maniquí o real—, el ejecutor de T35-T39 y el envío de T44. */
   const correrCiclo = (clave: ClaveConversacion, ciclo: { sesionNueva: boolean; ahora: Date }) =>
     ejecutarCiclo(
       {
         db: prisma,
-        agente: agenteFalso(),
+        agente,
         ejecutar: ejecutorFalso(),
         enviar: async (destino, texto) => {
           console.log(formatearEnviado(destino, texto));
@@ -142,6 +161,24 @@ async function conversar(): Promise<void> {
   } finally {
     consola.close();
   }
+}
+
+/**
+ * El agente de verdad (T34). Devuelve también con qué modelo, para que lo diga
+ * la bienvenida: a partir de acá cada mensaje que se escriba es una llamada a
+ * la API, y eso tiene que estar a la vista.
+ */
+function agenteDeClaude(): { agente: Agente; modelo: string } {
+  const { apiKey, modelo } = leerEnvClaude();
+
+  return {
+    modelo,
+    agente: crearAgenteDeClaude({
+      mensajes: crearClienteDelSdk({ apiKey }),
+      leerDatos: leerDatosDeLaBarberia(prisma),
+      modelo,
+    }),
+  };
 }
 
 function fallar(error: string): void {
