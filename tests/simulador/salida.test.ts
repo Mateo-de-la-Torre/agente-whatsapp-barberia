@@ -192,9 +192,11 @@ describe('formatearBienvenida', () => {
 
     expect(salida).toContain('claude-haiku-5-5');
     expect(salida).toContain('llamada a la API');
-    // Y que lo que viene después de la decisión sigue siendo de prueba: si no,
-    // la respuesta fija del ejecutor parecería del modelo.
-    expect(salida).toMatch(/maniqu|prueba/i);
+    // Y hasta dónde llega lo que está conectado: desde T35 una parte se
+    // ejecuta de verdad contra la base y otra todavía no, y sin decirlo las
+    // dos respuestas se parecen demasiado.
+    expect(salida).toContain('T35');
+    expect(salida).toContain('T36-T39');
     expect(salida).not.toContain('--claude');
   });
 

@@ -5,8 +5,9 @@
 // ese import se reordene Prisma se quedaría sin `DATABASE_URL`.
 import 'dotenv/config';
 import { createInterface } from 'node:readline';
-import { agenteFalso, ejecutorFalso } from '../agent/agente.falso';
+import { agenteFalso } from '../agent/agente.falso';
 import { crearAgenteDeClaude, crearClienteDelSdk } from '../agent/claude.client';
+import { crearEjecutor } from '../agent/executors';
 import { leerDatosDeLaBarberia } from '../agent/datos';
 import { leerEnvClaude } from '../config/env.claude';
 import type { Agente } from '../conversation/orchestrator';
@@ -103,13 +104,20 @@ async function conversar(): Promise<void> {
     }),
   );
 
-  /** El agente —maniquí o real—, el ejecutor de T35-T39 y el envío de T44. */
+  /**
+   * El agente —maniquí o real—, los ejecutores y el envío de T44.
+   *
+   * El ejecutor es el de verdad desde T35: `registrar_nombre` y
+   * `listar_servicios` escriben y leen Postgres, y las otras seis contestan que
+   * todavía no están. `ejecutorFalso` sigue vivo para los tests del ciclo, que
+   * no quieren una base para probar la plomería.
+   */
   const correrCiclo = (clave: ClaveConversacion, ciclo: { sesionNueva: boolean; ahora: Date }) =>
     ejecutarCiclo(
       {
         db: prisma,
         agente,
-        ejecutar: ejecutorFalso(),
+        ejecutar: crearEjecutor(prisma),
         enviar: async (destino, texto) => {
           console.log(formatearEnviado(destino, texto));
         },

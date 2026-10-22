@@ -251,6 +251,18 @@ describe('listar_servicios: lo que se acepta antes de ejecutar', () => {
   it('un id vacío no se ejecuta', () => {
     expect(argumentos.safeParse({ servicio_id: '' }).success).toBe(false);
   });
+
+  it('la descripción le dice que la use aunque ya tenga los servicios (T35)', () => {
+    // Sin esta frase, el modelo contesta los ocho de memoria del system
+    // prompt, que también los lleva (T33): se verificó contra la API real, y
+    // el evento quedaba como `respuesta_directa`. Los datos salían bien, pero
+    // sin pasar por el ejecutor no hay lista interactiva que mostrar (RF-2.2,
+    // T42) y el precio deja de venir de una consulta.
+    const { descripcion } = HERRAMIENTAS_POR_NOMBRE.listar_servicios;
+
+    expect(descripcion).toMatch(/también|aunque|igual/i);
+    expect(descripcion).toMatch(/instrucciones|contexto|arriba/i);
+  });
 });
 
 describe('buscar_disponibilidad: lo que se acepta antes de ejecutar', () => {

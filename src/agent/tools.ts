@@ -106,7 +106,9 @@ export const HERRAMIENTAS_POR_NOMBRE = {
     descripcion:
       'Los servicios de la barbería con su precio y su duración. Sin argumentos devuelve ' +
       'todos; con `servicio_id`, solo ese, para responder un precio puntual sin mostrarle ' +
-      'la lista entera. Es la única fuente de precios: no los recuerdes de otra conversación.',
+      'la lista entera. Es la única fuente de precios: no los recuerdes de otra conversación. ' +
+      'Usala **también cuando los servicios ya estén más arriba en estas instrucciones**: no ' +
+      'los copies vos: es esta herramienta la que arma la lista que el cliente ve y toca.',
     argumentos: z.object({
       servicio_id: servicioId
         .optional()
