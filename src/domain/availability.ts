@@ -23,8 +23,9 @@
  * traer de la base, que es lo que devuelve `rangoDeOcupacion`.
  *
  * Qué horarios de todos los libres se eligen depende de lo que pidió el cliente:
- * con una hora pedida, los más cercanos a esa hora; sin hora, repartidos a lo
- * largo del día (RF-2.16). Eso último entró con D18, que saca los botones y pone
+ * con una hora pedida —o con una franja, que T36 convierte en una hora—, los
+ * más cercanos a esa hora; sin ninguna de las dos, repartidos a lo largo del
+ * día (RF-2.16). Eso último entró con D18, que saca los botones y pone
  * los horarios en texto: la oferta pasó a ser parte de una conversación, y "te
  * puedo ofrecer 09:20, 14:00 o 19:20" le sirve al cliente para contestar algo,
  * mientras que los tres primeros de la mañana solo le sirven si madruga.
@@ -441,9 +442,10 @@ export function horariosOfrecibles(args: ArgumentosDisponibilidad): Date[] {
  *
  * La fecha pedida no cambia la política, cambia el día: dice *qué* día hay que
  * ofrecer, y la hora dice *en qué parte* de ese día. La `franja`
- * (`mañana`/`tarde`) del contrato de `buscar_disponibilidad` todavía no llega
- * hasta acá: se cierra en T36, y cuando llegue va a entrar por este mismo
- * camino, porque fija una parte del día igual que una hora.
+ * (`mañana`/`tarde`) del contrato de `buscar_disponibilidad` entra por este
+ * mismo camino y no agregó ningún parámetro: T36 la traduce al centro de su
+ * tramo —deducido de los horarios declarados, en `domain/franja.ts`— y la pasa
+ * como `preferencia.hora`, porque fija una parte del día igual que una hora.
  *
  * El diagnóstico se calcula en la misma pasada que los horarios, no en una
  * función aparte: si no, las dos respuestas podrían contradecirse.

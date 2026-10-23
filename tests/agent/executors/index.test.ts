@@ -23,10 +23,11 @@ let hayBase = false;
 
 const PREFIJO = 'test-despacho-';
 const marca = `${PREFIJO}${Date.now()}`;
-const ids = { barberia: '', cliente: '', corte: '' };
+const ids = { barberia: '', cliente: '', conversacion: '', corte: '' };
 
 async function borrarBarberias(barberias: string[]) {
   if (barberias.length === 0) return;
+  await prisma.conversacion.deleteMany({ where: { barberiaId: { in: barberias } } });
   await prisma.servicio.deleteMany({ where: { barberiaId: { in: barberias } } });
   await prisma.cliente.deleteMany({ where: { barberiaId: { in: barberias } } });
   await prisma.barberia.deleteMany({ where: { id: { in: barberias } } });
@@ -65,6 +66,15 @@ beforeAll(async () => {
     })
   ).id;
 
+  // Una conversacion de verdad y no un id inventado: el ejecutor de
+  // buscar_disponibilidad deja guardado lo que ofrecio (RF-2.4), asi que el
+  // despachador necesita una fila donde escribirlo.
+  ids.conversacion = (
+    await prisma.conversacion.create({
+      data: { barberiaId: ids.barberia, clienteId: ids.cliente },
+    })
+  ).id;
+
   ids.corte = (
     await prisma.servicio.create({
       data: {
@@ -76,6 +86,13 @@ beforeAll(async () => {
         duracionMin: 40,
         bloques: 1,
         orden: 1,
+        // Los siete dias, para que el test no dependa de en que dia de la
+        // semana cae el 'ahora' fijo del contexto.
+        horarios: {
+          create: [0, 1, 2, 3, 4, 5, 6].flatMap((diaSemana) =>
+            ['09:20', '14:00', '18:40'].map((hora) => ({ diaSemana, hora })),
+          ),
+        },
       },
     })
   ).id;
@@ -98,7 +115,7 @@ function contexto(): ContextoDelAgente {
     barberia: { id: ids.barberia, telefonoAdmin: '543415559301' },
     cliente: { id: ids.cliente, nombre: null },
     estado: {
-      id: 'conversacion-de-prueba',
+      id: ids.conversacion,
       derivada: false,
       derivadaHasta: null,
       repreguntas: 0,
@@ -139,6 +156,30 @@ describe('lo que llega bien se ejecuta', () => {
     expect(salida.texto).toContain('Corte de pelo');
   });
 
+  prueba('buscar_disponibilidad ofrece horarios de la grilla declarada', async () => {
+    const salida = await despachar('buscar_disponibilidad', { servicio_id: ids.corte });
+
+    expect(salida.resultado).toBe('ok');
+    expect(salida.texto).toContain('09:20');
+  });
+
+  prueba('buscar_disponibilidad deja guardado lo que ofrecio (RF-2.4)', async () => {
+    // Lo que se ofrecio es lo que despues hay que poder cotejar cuando el
+    // cliente conteste 'las 10' o 'la primera' (D6, T45).
+    await prisma.conversacion.update({
+      where: { id: ids.conversacion },
+      data: { horariosOfrecidos: [] },
+    });
+
+    await despachar('buscar_disponibilidad', { servicio_id: ids.corte });
+
+    const conversacion = await prisma.conversacion.findUnique({
+      where: { id: ids.conversacion },
+      select: { horariosOfrecidos: true },
+    });
+    expect(conversacion?.horariosOfrecidos).toHaveLength(3);
+  });
+
   prueba('registrar_nombre escribe en la base', async () => {
     const salida = await despachar('registrar_nombre', { nombre: 'Mateo' });
 
@@ -173,6 +214,24 @@ describe('lo que llega mal no se ejecuta', () => {
     expect(salida.resultado).toBe(RESULTADO_ARGUMENTOS_INVALIDOS);
   });
 
+  prueba('buscar_disponibilidad sin servicio_id no consulta nada', async () => {
+    // servicio_id es el unico argumento obligatorio de la herramienta.
+    const salida = await despachar('buscar_disponibilidad', { franja: 'tarde' });
+
+    expect(salida.resultado).toBe(RESULTADO_ARGUMENTOS_INVALIDOS);
+  });
+
+  prueba('buscar_disponibilidad con una franja que no es del enum tampoco', async () => {
+    // El enum de tools.ts exige la enie. El ejecutor igual normaliza por su
+    // cuenta, porque por ahi van a entrar los atajos de T45.
+    const salida = await despachar('buscar_disponibilidad', {
+      servicio_id: ids.corte,
+      franja: 'manana',
+    });
+
+    expect(salida.resultado).toBe(RESULTADO_ARGUMENTOS_INVALIDOS);
+  });
+
   prueba('un argumento obligatorio que falta no se inventa', async () => {
     const salida = await despachar('registrar_nombre', {});
 
@@ -199,7 +258,6 @@ describe('lo que llega mal no se ejecuta', () => {
 
 describe('lo que todavía no existe lo dice', () => {
   for (const funcion of [
-    'buscar_disponibilidad',
     'preparar_turno',
     'confirmar_turno',
     'consultar_turno',

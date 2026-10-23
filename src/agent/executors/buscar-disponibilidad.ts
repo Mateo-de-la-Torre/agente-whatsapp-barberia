@@ -1,0 +1,305 @@
+import type { PrismaClient } from '@prisma/client';
+import {
+  evaluarDisponibilidad,
+  rangoDeOcupacion,
+  type HorarioDeclarado,
+  type ParametrosAgenda,
+  type PreferenciaHorario,
+  type ServicioAgenda,
+} from '../../domain/availability';
+import { normalizarFranja, tramoDeLaFranja } from '../../domain/franja';
+import { aLocal, diaSemanaLocal, type Fecha, type Hora } from '../../domain/time';
+import { guardarHorariosOfrecidos } from '../../conversation/state';
+
+/**
+ * Qué horarios hay libres: el ejecutor que conecta el dominio con la base
+ * (RF-2.3 a RF-2.16).
+ *
+ * El algoritmo no está acá —está en `domain/availability.ts`, que es una función
+ * pura y se prueba sin levantar nada—. Lo de este archivo es lo que esa función
+ * no puede hacer: leer los parámetros de agenda de `Barberia`, la grilla que el
+ * barbero declaró en `HorarioServicio`, los bloques tomados en el rango exacto
+ * que el descarte necesita, y traducir el diagnóstico a los resultados del
+ * contrato. **Ninguno de esos valores está en el código** (principio 5): la
+ * zona, el tamaño de bloque, la ventana y la anticipación son de cada inquilino.
+ *
+ * Es el único lugar del sistema que sabe qué se le puede ofrecer a un cliente, y
+ * por eso es también el que deja los horarios guardados en la conversación: lo
+ * que se ofreció es lo que después hay que poder cotejar cuando el cliente
+ * conteste "las 10" o "la primera" (RF-2.4, D6, T45).
+ *
+ * Como todos los ejecutores, devuelve un resultado **tipado y discriminado** y
+ * nunca texto listo para enviar: el mensaje con los días en forma relativa
+ * ("hoy", "mañana", "el jueves") lo arma `compose.ts` en T41-T43. Por eso un
+ * horario sale como instante **y** como hora local, y no como una etiqueta ya
+ * escrita: el instante es lo que viaja a `preparar_turno`, la hora local es lo
+ * que el cliente lee, y quien decide cómo se escribe es el compositor.
+ */
+
+/** Lo único que este ejecutor necesita de Prisma. */
+export type BaseDeDisponibilidad = Pick<
+  PrismaClient,
+  'barberia' | 'servicio' | 'bloqueOcupado' | 'conversacion'
+>;
+
+/**
+ * Cuántos horarios se ofrecen. RF-2.3 pide entre 3 y 5, y son 3 porque es lo
+ * que RF-2.16 describe —uno temprano, uno del mediodía y uno de la tarde— y lo
+ * que se lee de un vistazo en un mensaje de WhatsApp.
+ *
+ * No sale de `Barberia` y no es una excepción al principio 5: no es
+ * configuración del negocio sino cuántos entran en un mensaje legible, que es
+ * una decisión de presentación. Vive acá hasta que exista el compositor; T43 es
+ * el que puede moverlo a 5 con los mensajes reales a la vista.
+ */
+export const MAX_HORARIOS_OFRECIDOS = 3;
+
+const DIA_MS = 24 * 60 * 60 * 1000;
+
+/** Un horario ofrecible, en las dos formas que hacen falta más adelante. */
+export interface HorarioOfrecido {
+  /** El instante UTC. Es lo que viaja a `preparar_turno` y lo que se guarda. */
+  inicio: Date;
+  /** La fecha local, `YYYY-MM-DD`. */
+  fecha: Fecha;
+  /** La hora local, `HH:mm`: lo que el cliente lee. */
+  hora: Hora;
+}
+
+/** De qué servicio se está hablando. Sin el precio: eso es `listar_servicios`. */
+export interface ServicioBuscado {
+  id: string;
+  nombre: string;
+}
+
+export type SalidaBuscarDisponibilidad =
+  | { resultado: 'ok'; servicio: ServicioBuscado; horarios: HorarioOfrecido[] }
+  /**
+   * Pidió un día en que ese servicio no se atiende (RF-2.10). Trae alternativas
+   * igual, porque el requisito pide responder con el horario vigente **y**
+   * ofrecer algo adentro de él.
+   */
+  | {
+    resultado: 'DIA_SIN_ATENCION';
+    servicio: ServicioBuscado;
+    horarios: HorarioOfrecido[];
+    /** Los días que sí, de 0 (domingo) a 6: el horario vigente del requisito. */
+    diasQueAtiende: number[];
+  }
+  /** No quedó nada en toda la ventana (RF-2.13). El compositor además deriva. */
+  | { resultado: 'AGENDA_LLENA'; servicio: ServicioBuscado }
+  /** La barbería no tiene servicios, o este no tiene horarios cargados (RF-2.14). */
+  | { resultado: 'NEGOCIO_SIN_CONFIGURAR' }
+  | { resultado: 'SERVICIO_INEXISTENTE' }
+  /**
+   * El día que pidió no está en la ventana de reserva. Son dos mensajes
+   * distintos —"eso ya pasó" y "todavía no tomo turnos para tan lejos"— y el
+   * compositor necesita saber cuál.
+   */
+  | {
+    resultado: 'FECHA_FUERA_DE_VENTANA';
+    cuando: 'pasada' | 'muy_lejana';
+    /** El último día que sí se puede pedir, en fecha local. */
+    ultimaFecha: Fecha;
+  };
+
+export interface ContextoDisponibilidad {
+  barberiaId: string;
+  conversacionId: string;
+  /** El instante del ciclo, que viaja desde el orquestador para poder fijarlo. */
+  ahora: Date;
+}
+
+/**
+ * Lo que manda el modelo. Los tipos son los del esquema de `tools.ts`, ya
+ * validados por el despachador; `franja` llega como `string` porque este
+ * ejecutor la normaliza por su cuenta (ver `normalizarFranja`).
+ */
+export interface ArgumentosBuscarDisponibilidad {
+  servicio_id: string;
+  fecha_preferida?: string;
+  franja?: string;
+  hora_preferida?: string;
+}
+
+/**
+ * La hora a la que se acercan los horarios, de lo que pidió el cliente.
+ *
+ * Una hora concreta le gana a la franja: es más específica, y el modelo manda
+ * las dos cuando el cliente dice "a la tarde, tipo 5". Una franja se traduce al
+ * centro de su tramo, deducido de los horarios declarados —del día pedido si lo
+ * hay, y si no de todos—, que es la decisión que esta tarea vino a cerrar.
+ *
+ * Una franja que no se puede resolver se ignora y el pedido queda como si no
+ * hubiera traído ninguna: pasa con un día que no tiene horarios en esa parte del
+ * día, y la respuesta correcta es ofrecerle lo que hay y no rechazarlo.
+ */
+function horaPedida(
+  argumentos: ArgumentosBuscarDisponibilidad,
+  horarios: HorarioDeclarado[],
+  diaPedido: number | null,
+): Hora | undefined {
+  if (argumentos.hora_preferida !== undefined) {
+    return argumentos.hora_preferida;
+  }
+  if (argumentos.franja === undefined) {
+    return undefined;
+  }
+
+  const franja = normalizarFranja(argumentos.franja);
+  if (franja === null) {
+    return undefined;
+  }
+
+  const delDia = diaPedido === null ? horarios : horarios.filter((h) => h.diaSemana === diaPedido);
+
+  return tramoDeLaFranja(
+    delDia.map((h) => h.hora),
+    franja,
+  )?.centro;
+}
+
+export async function buscarDisponibilidad(
+  db: BaseDeDisponibilidad,
+  contexto: ContextoDisponibilidad,
+  argumentos: ArgumentosBuscarDisponibilidad,
+): Promise<SalidaBuscarDisponibilidad> {
+  // Primero la barbería, y `findUniqueOrThrow`: llegar acá con un id que no
+  // existe sería un bug nuestro —lo resolvió el webhook por
+  // `whatsappPhoneNumberId`—, y lo correcto es que el ciclo lo registre como
+  // ERROR_INTERNO y no que devuelva un código de negocio que nadie va a mirar.
+  const barberia = await db.barberia.findUniqueOrThrow({
+    where: { id: contexto.barberiaId },
+    select: {
+      zonaHoraria: true,
+      bloqueMinutos: true,
+      ventanaReservaDias: true,
+      anticipacionMinimaMin: true,
+    },
+  });
+
+  const parametros: ParametrosAgenda = { ...barberia, maxOfrecidos: MAX_HORARIOS_OFRECIDOS };
+  const zona = barberia.zonaHoraria;
+
+  // El `where` lleva la barbería además del id: un `servicio_id` de otro
+  // inquilino —inventado o arrastrado de otra conversación— no se puede leer ni
+  // con el id exacto. El aislamiento no depende de que el modelo se porte bien.
+  const servicio = await db.servicio.findFirst({
+    where: { id: argumentos.servicio_id, barberiaId: contexto.barberiaId, activo: true },
+    select: {
+      id: true,
+      nombre: true,
+      bloques: true,
+      horarios: { select: { diaSemana: true, hora: true } },
+    },
+  });
+
+  if (servicio === null) {
+    // Dos consultas solo en el camino de error, y la segunda distingue "ese
+    // servicio no existe" de "este negocio no tiene nada cargado": son dos
+    // mensajes distintos y el segundo además avisa al barbero (RF-2.14).
+    const activos = await db.servicio.count({
+      where: { barberiaId: contexto.barberiaId, activo: true },
+    });
+
+    return { resultado: activos === 0 ? 'NEGOCIO_SIN_CONFIGURAR' : 'SERVICIO_INEXISTENTE' };
+  }
+
+  const buscado: ServicioBuscado = { id: servicio.id, nombre: servicio.nombre };
+
+  // Sin un solo renglón declarado no hay nada que ofrecer ningún día, y el
+  // problema es de configuración y no de la agenda. `evaluarDisponibilidad`
+  // también lo detecta, pero cortar acá evita consultar bloques al vacío.
+  if (servicio.horarios.length === 0) {
+    return { resultado: 'NEGOCIO_SIN_CONFIGURAR' };
+  }
+
+  // La ventana se mide en días locales y no en instantes: el cliente pide "el
+  // martes", no "dentro de 336 horas". El último día pedible es el que cae
+  // cuando se agota la ventana, aunque ese día ya no queden horas ofrecibles.
+  const hoy = aLocal(contexto.ahora, zona).fecha;
+  const ultimaFecha = aLocal(
+    new Date(contexto.ahora.getTime() + barberia.ventanaReservaDias * DIA_MS),
+    zona,
+  ).fecha;
+
+  if (argumentos.fecha_preferida !== undefined) {
+    // Se chequea antes que si el día se atiende: a quien pide un día que ya
+    // pasó, "eso ya pasó" le dice más que "los lunes no abro".
+    if (argumentos.fecha_preferida < hoy) {
+      return { resultado: 'FECHA_FUERA_DE_VENTANA', cuando: 'pasada', ultimaFecha };
+    }
+    if (argumentos.fecha_preferida > ultimaFecha) {
+      return { resultado: 'FECHA_FUERA_DE_VENTANA', cuando: 'muy_lejana', ultimaFecha };
+    }
+  }
+
+  const agenda: ServicioAgenda = { bloques: servicio.bloques, horarios: servicio.horarios };
+
+  // El rango lo decide el dominio y no este archivo: tiene un margen asimétrico
+  // —`bloques - 1` por arriba— sin el cual se ofrecería un horario con el bloque
+  // de al lado tomado. Que lo que se consulta y lo que se ofrece salgan de la
+  // misma función es lo que evita que se separen.
+  const rango = rangoDeOcupacion({ servicio: agenda, parametros, ahora: contexto.ahora });
+
+  const bloques = await db.bloqueOcupado.findMany({
+    // Acotado a la barbería: sin eso, el turno de un inquilino taparía el
+    // horario de otro. El índice único `(barberiaId, inicio)` sirve la consulta.
+    where: { barberiaId: contexto.barberiaId, inicio: { gte: rango.desde, lte: rango.hasta } },
+    select: { inicio: true },
+  });
+
+  // Por `diaSemanaLocal` y no a mano: la aritmética de fechas con zona vive en
+  // `domain/time.ts` y en ningún otro archivo (D8).
+  const diaPedido =
+    argumentos.fecha_preferida === undefined
+      ? null
+      : diaSemanaLocal(argumentos.fecha_preferida, zona);
+
+  const preferencia: PreferenciaHorario = {
+    fecha: argumentos.fecha_preferida,
+    hora: horaPedida(argumentos, servicio.horarios, diaPedido),
+  };
+
+  const evaluado = evaluarDisponibilidad({
+    servicio: agenda,
+    ocupados: bloques.map((bloque) => bloque.inicio),
+    parametros,
+    ahora: contexto.ahora,
+    preferencia,
+  });
+
+  // `fecha` y `hora` y no el `InstanteLocal` entero: el `diaSemana` que trae
+  // `aLocal` es de la grilla y no le sirve a nadie de este lado.
+  const horarios = evaluado.horarios.map((inicio) => {
+    const local = aLocal(inicio, zona);
+    return { inicio, fecha: local.fecha, hora: local.hora };
+  });
+
+  if (horarios.length > 0) {
+    // Lo que se ofreció queda guardado para poder cotejar la respuesta del
+    // cliente (RF-2.4). Cuando no hay nada que ofrecer **no se toca**: un pedido
+    // que no encontró horarios no invalida la oferta que el cliente tiene a la
+    // vista en el mensaje anterior.
+    await guardarHorariosOfrecidos(db, contexto.conversacionId, evaluado.horarios);
+  }
+
+  // El orden importa: sin ningún horario en toda la ventana, lo que corresponde
+  // es AGENDA_LLENA, que es el caso que deriva (RF-2.13). Decirle "los domingos
+  // no abro" y no ofrecerle nada lo deja sin salida.
+  if (horarios.length === 0) {
+    return evaluado.motivo === 'SIN_HORARIOS_DECLARADOS'
+      ? { resultado: 'NEGOCIO_SIN_CONFIGURAR' }
+      : { resultado: 'AGENDA_LLENA', servicio: buscado };
+  }
+
+  if (evaluado.diaPedidoSinAtencion) {
+    const diasQueAtiende = [...new Set(servicio.horarios.map((h) => h.diaSemana))].sort(
+      (a, b) => a - b,
+    );
+
+    return { resultado: 'DIA_SIN_ATENCION', servicio: buscado, horarios, diasQueAtiende };
+  }
+
+  return { resultado: 'ok', servicio: buscado, horarios };
+}

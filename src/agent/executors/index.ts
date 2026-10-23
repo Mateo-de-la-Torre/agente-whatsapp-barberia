@@ -11,6 +11,12 @@ import {
   type BaseDeClientes,
   type SalidaRegistrarNombre,
 } from './registrar-nombre';
+import {
+  buscarDisponibilidad,
+  type BaseDeDisponibilidad,
+  type HorarioOfrecido,
+  type SalidaBuscarDisponibilidad,
+} from './buscar-disponibilidad';
 import { resultadoNoImplementada, TEXTO_NO_IMPLEMENTADA } from './pendientes';
 
 /**
@@ -32,7 +38,7 @@ import { resultadoNoImplementada, TEXTO_NO_IMPLEMENTADA } from './pendientes';
  * Este es el último borde antes de escribir en Postgres (principio 2).
  */
 
-export type BaseDeLosEjecutores = BaseDeServicios & BaseDeClientes;
+export type BaseDeLosEjecutores = BaseDeServicios & BaseDeClientes & BaseDeDisponibilidad;
 
 /** Lo que va a `EventoAgente.resultado` cuando los argumentos no validan. */
 export const RESULTADO_ARGUMENTOS_INVALIDOS = 'ARGUMENTOS_INVALIDOS';
@@ -74,6 +80,28 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
         return aTexto(await listarServicios(db, donde, leido.data));
       }
 
+      case 'buscar_disponibilidad': {
+        const leido = HERRAMIENTAS_POR_NOMBRE.buscar_disponibilidad.argumentos.safeParse(
+          decision.argumentos,
+        );
+        if (!leido.success) return invalidos();
+
+        // La conversación y el reloj además de la barbería: este ejecutor deja
+        // guardado lo que ofreció (RF-2.4) y el "ahora" viaja por parámetro
+        // para poder fijarlo en un test, como en todo el dominio.
+        return aTexto(
+          await buscarDisponibilidad(
+            db,
+            {
+              barberiaId: contexto.barberia.id,
+              conversacionId: contexto.estado.id,
+              ahora: contexto.ahora,
+            },
+            leido.data,
+          ),
+        );
+      }
+
       default:
         return { resultado: resultadoNoImplementada(funcion), texto: TEXTO_NO_IMPLEMENTADA };
     }
@@ -99,11 +127,14 @@ function invalidos(): ResultadoDeEjecucion {
  * `**texto**` le llega al cliente con los cuatro asteriscos a la vista.
  * ------------------------------------------------------------------------ */
 
-function aTexto(salida: SalidaRegistrarNombre | SalidaListarServicios): ResultadoDeEjecucion {
+type SalidaDeUnEjecutor =
+  SalidaRegistrarNombre | SalidaListarServicios | SalidaBuscarDisponibilidad;
+
+function aTexto(salida: SalidaDeUnEjecutor): ResultadoDeEjecucion {
   if (salida.resultado === 'NEGOCIO_SIN_CONFIGURAR') {
     return {
       resultado: salida.resultado,
-      texto: 'Todavía no tengo los servicios cargados acá. Te paso con el barbero.',
+      texto: 'Todavía no tengo los horarios cargados acá. Te paso con el barbero.',
     };
   }
 
@@ -121,11 +152,50 @@ function aTexto(salida: SalidaRegistrarNombre | SalidaListarServicios): Resultad
     };
   }
 
+  if (salida.resultado === 'AGENDA_LLENA') {
+    return {
+      resultado: salida.resultado,
+      texto: `No me queda nada libre para ${salida.servicio.nombre} en los próximos días.`,
+    };
+  }
+
+  if (salida.resultado === 'FECHA_FUERA_DE_VENTANA') {
+    return {
+      resultado: salida.resultado,
+      texto:
+        salida.cuando === 'pasada'
+          ? 'Ese día ya pasó. ¿Para cuándo lo querés?'
+          : `Todavía no tomo turnos para tan lejos: por ahora hasta el ${salida.ultimaFecha}.`,
+    };
+  }
+
+  if (salida.resultado === 'DIA_SIN_ATENCION') {
+    return {
+      resultado: salida.resultado,
+      texto: `Ese día no atiendo. Lo que tengo: ${enHorarios(salida.horarios)}`,
+    };
+  }
+
   if ('nombre' in salida) {
     return { resultado: salida.resultado, texto: `Listo, te anoto como ${salida.nombre}.` };
   }
 
+  if ('horarios' in salida) {
+    return {
+      resultado: salida.resultado,
+      texto: `Para ${salida.servicio.nombre} tengo ${enHorarios(salida.horarios)}`,
+    };
+  }
+
   return { resultado: salida.resultado, texto: enTexto(salida.servicios) };
+}
+
+/**
+ * Los horarios con la fecha cruda y todo: nombrar el día en forma relativa
+ * —"hoy", "mañana", "el jueves"— es parte de RF-2.3 y lo hace el compositor.
+ */
+function enHorarios(horarios: HorarioOfrecido[]): string {
+  return horarios.map((horario) => `${horario.fecha} ${horario.hora}`).join(' · ');
 }
 
 function enTexto(servicios: ServicioDelCatalogo[]): string {

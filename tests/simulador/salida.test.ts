@@ -195,8 +195,8 @@ describe('formatearBienvenida', () => {
     // Y hasta dónde llega lo que está conectado: desde T35 una parte se
     // ejecuta de verdad contra la base y otra todavía no, y sin decirlo las
     // dos respuestas se parecen demasiado.
-    expect(salida).toContain('T35');
-    expect(salida).toContain('T36-T39');
+    expect(salida).toContain('T36');
+    expect(salida).toContain('T37-T39');
     expect(salida).not.toContain('--claude');
   });
 

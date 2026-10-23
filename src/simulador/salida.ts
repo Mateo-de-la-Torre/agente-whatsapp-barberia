@@ -97,9 +97,10 @@ export function formatearBienvenida(datos: {
         '`--claude` habla con el de verdad (T34), que cuesta tokens. Nada sale por WhatsApp: lo ' +
         'que habría salido se imprime acá (T44).'
       : `El agente habla con ${modelo}: cada mensaje es una llamada a la API (T34). Anotar tu ` +
-        'nombre y listar los servicios ya se ejecutan de verdad contra la base (T35); buscar ' +
-        'turno, agendar, consultar y cancelar contestan que todavía no están (T36-T39). Nada ' +
-        'sale por WhatsApp: se imprime acá (T44).',
+        'nombre y listar los servicios se ejecutan de verdad contra la base (T35), y los ' +
+        'horarios libres salen de la grilla y de los turnos tomados (T36); agendar, consultar ' +
+        'y cancelar contestan que todavía no están (T37-T39). Nada sale por WhatsApp: se ' +
+        'imprime acá (T44).',
   ];
 
   if (esAdministrador) {

@@ -1,5 +1,5 @@
 /**
- * Las seis herramientas que todavía no tienen ejecutor.
+ * Las cinco herramientas que todavía no tienen ejecutor.
  *
  * El modelo ya las ve: las ocho viajan en cada llamada desde T32, y recortar el
  * catálogo para que solo estén las implementadas sería peor —el modelo
@@ -8,13 +8,12 @@
  * `EventoAgente` que dice cuál y el cliente recibe una respuesta en vez de
  * silencio (RNF-2).
  *
- * Esto se vacía solo: cada tarea de T36 a T39 saca una línea de acá y agrega su
+ * Esto se vacía solo: cada tarea de T37 a T39 saca una línea de acá y agrega su
  * `case` en el despachador. Cuando el mapa quede vacío, el archivo se borra.
  */
 
 /** Qué tarea trae cada una, para que el pendiente se lea sin abrir `tasks.md`. */
 export const PENDIENTES_POR_FUNCION: Record<string, string> = {
-  buscar_disponibilidad: 'T36',
   preparar_turno: 'T37',
   confirmar_turno: 'T37',
   consultar_turno: 'T38',
