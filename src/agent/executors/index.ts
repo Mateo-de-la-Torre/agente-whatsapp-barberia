@@ -24,6 +24,16 @@ import {
   type BaseDeConfirmacion,
   type SalidaConfirmarTurno,
 } from './confirmar-turno';
+import {
+  consultarTurno,
+  type BaseDeTurnoDelCliente,
+  type SalidaConsultarTurno,
+} from './consultar-turno';
+import {
+  cancelarTurnoDelCliente,
+  type BaseDeCancelacion,
+  type SalidaCancelarTurno,
+} from './cancelar-turno';
 import { resultadoNoImplementada, TEXTO_NO_IMPLEMENTADA } from './pendientes';
 
 /**
@@ -49,7 +59,9 @@ export type BaseDeLosEjecutores = BaseDeServicios &
   BaseDeClientes &
   BaseDeDisponibilidad &
   BaseDePreparacion &
-  BaseDeConfirmacion;
+  BaseDeConfirmacion &
+  BaseDeTurnoDelCliente &
+  BaseDeCancelacion;
 
 /** Lo que va a `EventoAgente.resultado` cuando los argumentos no validan. */
 export const RESULTADO_ARGUMENTOS_INVALIDOS = 'ARGUMENTOS_INVALIDOS';
@@ -68,6 +80,9 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
     }
 
     const donde = { barberiaId: contexto.barberia.id, clienteId: contexto.cliente.id };
+
+    /** Lo que las dos funciones sobre un turno que ya existe necesitan. */
+    const sobreSuTurno = { ...donde, ahora: contexto.ahora };
 
     /** Lo que las dos mitades del turno necesitan del ciclo. */
     const delTurno = {
@@ -145,6 +160,26 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
         );
       }
 
+      case 'consultar_turno': {
+        const leido = HERRAMIENTAS_POR_NOMBRE.consultar_turno.argumentos.safeParse(
+          decision.argumentos,
+        );
+        if (!leido.success) return invalidos();
+
+        // Sin argumentos, como `confirmar_turno`: el cliente sale de la
+        // conversación, así que nadie puede preguntar por el turno de otro.
+        return aTexto(await consultarTurno(db, sobreSuTurno));
+      }
+
+      case 'cancelar_turno': {
+        const leido = HERRAMIENTAS_POR_NOMBRE.cancelar_turno.argumentos.safeParse(
+          decision.argumentos,
+        );
+        if (!leido.success) return invalidos();
+
+        return aTexto(await cancelarTurnoDelCliente(db, sobreSuTurno, leido.data));
+      }
+
       default:
         return { resultado: resultadoNoImplementada(funcion), texto: TEXTO_NO_IMPLEMENTADA };
     }
@@ -175,7 +210,9 @@ type SalidaDeUnEjecutor =
   | SalidaListarServicios
   | SalidaBuscarDisponibilidad
   | SalidaPrepararTurno
-  | SalidaConfirmarTurno;
+  | SalidaConfirmarTurno
+  | SalidaConsultarTurno
+  | SalidaCancelarTurno;
 
 function aTexto(salida: SalidaDeUnEjecutor): ResultadoDeEjecucion {
   if (salida.resultado === 'NEGOCIO_SIN_CONFIGURAR') {
@@ -259,6 +296,68 @@ function aTexto(salida: SalidaDeUnEjecutor): ResultadoDeEjecucion {
     return {
       resultado: salida.resultado,
       texto: `Ese horario ya quedó viejo. ${conLoQueHay(salida.horarios)}`,
+    };
+  }
+
+  if (salida.resultado === 'SIN_TURNO') {
+    // Sirve igual para el que pregunta por su turno (RF-4.2) y para el que
+    // quiere cancelar uno que no tiene: en los dos casos lo que falta es el
+    // turno, y ofrecerle sacarlo es la salida.
+    return {
+      resultado: salida.resultado,
+      texto: 'No te encuentro ningún turno reservado. ¿Querés que te busque uno?',
+    };
+  }
+
+  if (salida.resultado === 'TURNO_YA_PASO') {
+    return {
+      resultado: salida.resultado,
+      texto: 'Ese turno ya empezó, así que no puedo cancelarlo por acá.',
+    };
+  }
+
+  if (salida.resultado === 'TURNO_ACTIVO') {
+    const { turno } = salida;
+
+    return {
+      resultado: salida.resultado,
+      texto: [
+        `Tenés ${turno.servicio.nombre} el ${turno.fecha} a las ${turno.hora}.`,
+        `${turno.servicio.duracionMin} min, ${enPesos(turno.servicio.precio)}. ${turno.direccion}.`,
+        turno.nombreTercero === null ? null : `El turno es para ${turno.nombreTercero}.`,
+      ]
+        .filter((linea): linea is string => linea !== null)
+        .join('\n'),
+    };
+  }
+
+  if (salida.resultado === 'AVISO_DE_CANCELACION') {
+    const { turno, penalidad } = salida;
+    // **No se canceló nada todavía.** La pregunta va al final y el cargo antes,
+    // para que no diga que sí sin haber leído cuánto sale (RF-5.2).
+    const cargo = penalidad.hayPenalidad
+      ? `Cancelarlo ahora tiene un cargo de ${enPesos(penalidad.monto)}, el ` +
+        `${penalidad.porcentaje} % del servicio.`
+      : 'Estás a tiempo de cancelarlo sin cargo.';
+
+    return {
+      resultado: salida.resultado,
+      texto:
+        `${turno.servicio.nombre} el ${turno.fecha} a las ${turno.hora}.\n` +
+        `${cargo}\n` +
+        '¿Te lo cancelo?',
+    };
+  }
+
+  if (salida.resultado === 'CANCELADO') {
+    const { turno, penalidad } = salida;
+    const cargo = penalidad.hayPenalidad
+      ? `\nQueda un cargo de ${enPesos(penalidad.monto)}, el ${penalidad.porcentaje} % del servicio.`
+      : '';
+
+    return {
+      resultado: salida.resultado,
+      texto: `Listo, cancelé el turno del ${turno.fecha} a las ${turno.hora}.${cargo}`,
     };
   }
 

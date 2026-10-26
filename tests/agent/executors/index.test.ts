@@ -267,7 +267,7 @@ describe('lo que llega mal no se ejecuta', () => {
 });
 
 describe('lo que todavía no existe lo dice', () => {
-  for (const funcion of ['consultar_turno', 'cancelar_turno', 'derivar_a_humano']) {
+  for (const funcion of ['derivar_a_humano']) {
     prueba(`${funcion} contesta que falta, sin tocar la base`, async () => {
       const salida = await despachar(funcion, { servicio_id: ids.corte, confirmado: false });
 
@@ -279,9 +279,9 @@ describe('lo que todavía no existe lo dice', () => {
   prueba('el resultado dice cuál falta, para que se vea en EventoAgente', async () => {
     // Las filas de estas corridas se van a mezclar con las reales cuando se
     // mida T51. Un resultado genérico las volvería indistinguibles de un ok.
-    const salida = await despachar('consultar_turno');
+    const salida = await despachar('derivar_a_humano');
 
-    expect(salida.resultado).toContain('consultar_turno');
+    expect(salida.resultado).toContain('derivar_a_humano');
   });
 });
 
@@ -471,6 +471,101 @@ describe('las dos mitades del turno (T37)', () => {
 
     expect(salida.resultado).toBe(RESULTADO_ARGUMENTOS_INVALIDOS);
     expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(0);
+  });
+});
+
+describe('el turno que ya existe (T38)', () => {
+  const INICIO_T38 = new Date('2027-05-04T17:00:00.000Z'); // martes 14:00 en Funes
+
+  async function limpiar() {
+    await prisma.bloqueOcupado.deleteMany({ where: { barberiaId: ids.barberia } });
+    await prisma.turno.deleteMany({ where: { barberiaId: ids.barberia } });
+  }
+
+  /** Un turno confirmado del cliente del contexto, con su bloque. */
+  async function agendar() {
+    await limpiar();
+    const turno = await prisma.turno.create({
+      data: {
+        barberiaId: ids.barberia,
+        clienteId: ids.cliente,
+        servicioId: ids.corte,
+        inicio: INICIO_T38,
+        fin: new Date(INICIO_T38.getTime() + 40 * 60 * 1000),
+        estado: 'confirmado',
+      },
+    });
+    await prisma.bloqueOcupado.create({
+      data: { barberiaId: ids.barberia, inicio: INICIO_T38, turnoId: turno.id },
+    });
+
+    return turno;
+  }
+
+  prueba('consultar_turno cuenta el que tiene, con dia y hora local (RF-4.1)', async () => {
+    await agendar();
+
+    const salida = await despachar('consultar_turno');
+
+    expect(salida.resultado).toBe('TURNO_ACTIVO');
+    expect(salida.texto).toContain('Corte de pelo');
+    expect(salida.texto).toContain('14:00');
+  });
+
+  prueba('y sin turno lo dice y ofrece sacar uno (RF-4.2)', async () => {
+    await limpiar();
+
+    const salida = await despachar('consultar_turno');
+
+    expect(salida.resultado).toBe('SIN_TURNO');
+    expect(salida.texto).toMatch(/busque uno/i);
+  });
+
+  prueba('cancelar_turno con confirmado false avisa y NO cancela (RF-5.1)', async () => {
+    const turno = await agendar();
+
+    const salida = await despachar('cancelar_turno', { confirmado: false });
+
+    expect(salida.resultado).toBe('AVISO_DE_CANCELACION');
+    // El turno sigue en pie: preguntar cuanto sale no puede costar el turno.
+    const guardado = await prisma.turno.findUniqueOrThrow({ where: { id: turno.id } });
+    expect(guardado.estado).toBe('confirmado');
+    expect(await prisma.bloqueOcupado.count({ where: { barberiaId: ids.barberia } })).toBe(1);
+  });
+
+  prueba('y con confirmado true cancela y libera el bloque', async () => {
+    const turno = await agendar();
+
+    const salida = await despachar('cancelar_turno', { confirmado: true });
+
+    expect(salida.resultado).toBe('CANCELADO');
+    const guardado = await prisma.turno.findUniqueOrThrow({ where: { id: turno.id } });
+    expect(guardado.estado).toBe('cancelado');
+    expect(await prisma.bloqueOcupado.count({ where: { barberiaId: ids.barberia } })).toBe(0);
+  });
+
+  prueba('cancelar_turno sin el confirmado no valida y no toca nada', async () => {
+    const turno = await agendar();
+
+    const salida = await despachar('cancelar_turno', {});
+
+    expect(salida.resultado).toBe(RESULTADO_ARGUMENTOS_INVALIDOS);
+    const guardado = await prisma.turno.findUniqueOrThrow({ where: { id: turno.id } });
+    expect(guardado.estado).toBe('confirmado');
+  });
+
+  prueba('un cliente_id colado no deja cancelar el turno de otro', async () => {
+    // El aislamiento sale del contexto del ciclo, nunca de los argumentos.
+    const turno = await agendar();
+
+    const salida = await despachar('cancelar_turno', {
+      confirmado: true,
+      cliente_id: 'otro-cliente',
+    });
+
+    expect(salida.resultado).toBe('CANCELADO');
+    const guardado = await prisma.turno.findUniqueOrThrow({ where: { id: turno.id } });
+    expect(guardado.estado).toBe('cancelado');
   });
 });
 

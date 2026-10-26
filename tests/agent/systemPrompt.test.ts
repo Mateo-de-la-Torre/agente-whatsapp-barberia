@@ -441,3 +441,17 @@ describe('nada queda fijo en el código (principio 5)', () => {
     expect(otra).toContain('30 %');
   });
 });
+
+describe('el orden para cambiar un turno de día (RF-5.4, T38)', () => {
+  it('dice que primero se mira el horario nuevo y después se cancela', () => {
+    // Cancelar primero lo dejaría sin turno si el horario nuevo no estaba, y al
+    // revés no se puede: mientras el viejo viva, preparar frena con
+    // YA_TIENE_TURNO (RF-3.5). El orden no es de ninguna herramienta en
+    // particular, así que ninguna descripción puede contarlo sola.
+    const prompt = promptDeFunes();
+
+    expect(prompt).toMatch(/cambiar el día o la hora/i);
+    expect(prompt).toMatch(/primero fijate que el horario nuevo exista/i);
+    expect(prompt).toMatch(/recién ahí preparale el nuevo/i);
+  });
+});

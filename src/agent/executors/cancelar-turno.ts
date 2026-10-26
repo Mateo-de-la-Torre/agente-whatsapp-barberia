@@ -1,0 +1,106 @@
+import type { PrismaClient } from '@prisma/client';
+import { cancelarTurno } from '../../domain/booking';
+import { calcularPenalidad, type Penalidad } from '../../domain/policy';
+import {
+  turnoQueViene,
+  type BaseDeTurnoDelCliente,
+  type ContextoConsultarTurno,
+  type TurnoActivo,
+} from './consultar-turno';
+
+/**
+ * `cancelar_turno` (RF-5.1 a RF-5.4): el aviso primero, la cancelación después.
+ *
+ * **Son dos llamadas y no una.** Con `confirmado: false` no se escribe nada:
+ * se calcula cuánto costaría cancelar y se devuelve para que el cliente lo lea.
+ * Con `confirmado: true` —y solo después de un sí explícito— se cancela de
+ * verdad. RF-5.1 pide esa confirmación **aunque no haya cargo**, así que el
+ * paso existe siempre: nadie pierde un turno por escribir "cancelar" de más.
+ *
+ * El aviso y el cobro usan **la misma función pura**, `calcularPenalidad`: el
+ * aviso la llama desde acá y la cancelación la llama adentro de la transacción
+ * del dominio, con el precio y la política leídos de la base. Así el criterio no
+ * puede divergir entre lo que se avisa y lo que se cobra.
+ *
+ * **Si el cargo cambió entre el aviso y el sí, se cancela igual y se informa el
+ * monto real** (decisión del builder, 2026-10-26). El caso es el cliente que
+ * pregunta a cuatro horas justas del turno —"no tiene cargo"—, se toma unos
+ * minutos para contestar y dice que sí cuando ya entró en las cuatro. No se le
+ * vuelve a preguntar: `cancelarTurno` devuelve la penalidad que de verdad
+ * aplicó y eso es lo que sale en el mensaje. La alternativa —avisar de nuevo y
+ * pedir otro sí— obligaba a guardar el aviso en la conversación, y el borde es
+ * de minutos; además **el sistema no cobra nada**: marca `penalidadAplicada` y
+ * `montoPenalidad` para que el barbero los vea. Si alguna vez el cobro se
+ * automatiza, esta decisión se vuelve a mirar.
+ *
+ * Cambiar día u hora (RF-5.4) no tiene función propia: es cancelar y volver a
+ * reservar, en ese orden y con el horario nuevo mirado antes. Eso lo encadena
+ * el modelo, y el orden está en el system prompt.
+ */
+
+export type BaseDeCancelacion = BaseDeTurnoDelCliente & Pick<PrismaClient, '$transaction'>;
+
+export type SalidaCancelarTurno =
+  /** Lo que costaría. **No se canceló nada todavía** (RF-5.1, RF-5.2). */
+  | { resultado: 'AVISO_DE_CANCELACION'; turno: TurnoActivo; penalidad: Penalidad }
+  /** Cancelado, con la penalidad que quedó aplicada (RF-5.3). */
+  | { resultado: 'CANCELADO'; turno: TurnoActivo; penalidad: Penalidad }
+  /** No tiene ningún turno por delante. El mismo texto que RF-4.2. */
+  | { resultado: 'SIN_TURNO' }
+  /** Arrancó entre que se leyó y se iba a cancelar. No se cancela lo que ya pasó. */
+  | { resultado: 'TURNO_YA_PASO' };
+
+export interface ArgumentosCancelarTurno {
+  /** `false` para avisar el cargo, `true` para cancelar de verdad. */
+  confirmado: boolean;
+}
+
+/**
+ * Se llama así y no `cancelarTurno` porque esa es la del dominio, que es la que
+ * escribe. Importarlas con el mismo nombre en el despachador sería una fuente
+ * de confusión en el único lugar donde se cancela un turno de verdad.
+ */
+export async function cancelarTurnoDelCliente(
+  db: BaseDeCancelacion,
+  contexto: ContextoConsultarTurno,
+  argumentos: ArgumentosCancelarTurno,
+): Promise<SalidaCancelarTurno> {
+  const leido = await turnoQueViene(db, contexto);
+  if (leido === null) {
+    return { resultado: 'SIN_TURNO' };
+  }
+
+  const { negocio, turno } = leido;
+
+  if (!argumentos.confirmado) {
+    return {
+      resultado: 'AVISO_DE_CANCELACION',
+      turno,
+      penalidad: calcularPenalidad({
+        inicio: turno.inicio,
+        ahora: contexto.ahora,
+        precio: turno.servicio.precio,
+        politica: negocio.politica,
+      }),
+    };
+  }
+
+  // Acá se escribe. Va el `id` del turno que se le mostró y no "el más
+  // próximo": entre el aviso y el sí pudo aparecer otro, y lo que el cliente
+  // aceptó cancelar es el que tiene a la vista.
+  const cancelado = await cancelarTurno(db, {
+    barberiaId: contexto.barberiaId,
+    clienteId: contexto.clienteId,
+    turnoId: turno.id,
+    ahora: contexto.ahora,
+  });
+
+  if (!cancelado.ok) {
+    return { resultado: cancelado.error };
+  }
+
+  // La penalidad es la que aplicó la transacción, no la que se avisó: si el
+  // turno cruzó el límite de horas mientras el cliente decidía, el mensaje dice
+  // lo que de verdad quedó en la base.
+  return { resultado: 'CANCELADO', turno, penalidad: cancelado.penalidad };
+}

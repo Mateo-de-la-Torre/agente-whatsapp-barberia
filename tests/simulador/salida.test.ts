@@ -197,7 +197,8 @@ describe('formatearBienvenida', () => {
     // dos respuestas se parecen demasiado.
     expect(salida).toContain('T36');
     expect(salida).toContain('T37');
-    expect(salida).toContain('T38-T39');
+    expect(salida).toContain('T38');
+    expect(salida).toContain('T39');
     expect(salida).not.toContain('--claude');
   });
 

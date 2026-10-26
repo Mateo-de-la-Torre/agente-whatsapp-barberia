@@ -21,7 +21,10 @@ import { aLocal, type InstanteLocal } from '../domain/time';
  * que dice cuándo usarla. Repetir los nombres acá sería una segunda copia del
  * contrato, que se desactualiza sola: el borrador que había en este archivo le
  * pedía al modelo `crear_turno` y `buscar_turno_cliente`, que el plan reemplazó
- * hace rato.
+ * hace rato. Lo que sí vive acá es el **orden** en que se encadenan para cambiar
+ * un turno de día (RF-5.4, T38): eso no es de ninguna herramienta en
+ * particular, ninguna descripción puede contarlo sola, y equivocarlo deja al
+ * cliente sin el turno que tenía.
  *
  * El texto no queda cerrado con esta tarea: es lo que determina el 90 % de
  * mapeo de RF-6.7, que se mide con el simulador en modo lote (T51), y el tono lo
@@ -115,7 +118,12 @@ export function armarSystemPrompt(datos: {
       'palabras del cliente y no agregues ningún detalle que él no haya dicho: ese texto lo lee ' +
       'el barbero para resolverlo, y a veces es un reclamo de plata.\n' +
       '- Si no entendés qué quiere, repreguntá una vez. Si sigue sin quedar claro, derivá en ' +
-      'vez de adivinar.',
+      'vez de adivinar.\n' +
+      '- Si quiere cambiar el día o la hora de un turno que ya tiene, el orden importa: ' +
+      'primero fijate que el horario nuevo exista, después cancelale el que tiene —avisándole ' +
+      'el cargo si corresponde y esperando el sí— y recién ahí preparale el nuevo. Al revés se ' +
+      'queda sin nada si el horario nuevo no estaba, y mientras el turno viejo siga en pie no ' +
+      'se puede preparar otro.',
   ].join('\n\n');
 }
 

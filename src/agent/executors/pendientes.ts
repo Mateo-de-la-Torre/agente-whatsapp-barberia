@@ -1,5 +1,5 @@
 /**
- * Las tres herramientas que todavía no tienen ejecutor.
+ * La herramienta que todavía no tiene ejecutor.
  *
  * El modelo ya las ve: las ocho viajan en cada llamada desde T32, y recortar el
  * catálogo para que solo estén las implementadas sería peor —el modelo
@@ -8,21 +8,19 @@
  * `EventoAgente` que dice cuál y el cliente recibe una respuesta en vez de
  * silencio (RNF-2).
  *
- * Esto se vacía solo: cada tarea de T38 y T39 saca una línea de acá y agrega su
- * `case` en el despachador. Cuando el mapa quede vacío, el archivo se borra.
+ * Esto se vacía solo: T38 se llevó `consultar_turno` y `cancelar_turno`, y
+ * cuando T39 se lleve la última el archivo se borra.
  */
 
 /** Qué tarea trae cada una, para que el pendiente se lea sin abrir `tasks.md`. */
 export const PENDIENTES_POR_FUNCION: Record<string, string> = {
-  consultar_turno: 'T38',
-  cancelar_turno: 'T38',
   derivar_a_humano: 'T39',
 };
 
 /**
  * El código que va a `EventoAgente.resultado`. Lleva el nombre adentro porque
  * estas filas se van a mezclar con las reales cuando se mida T51: un resultado
- * genérico no diría cuál de las tres faltaba.
+ * genérico no diría cuál faltaba.
  */
 export function resultadoNoImplementada(funcion: string): string {
   return `NO_IMPLEMENTADA:${funcion}`;
