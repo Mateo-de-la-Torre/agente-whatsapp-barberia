@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { type Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { crearEjecutor, RESULTADO_ARGUMENTOS_INVALIDOS } from '../../../src/agent/executors';
 import { resultadoNoImplementada } from '../../../src/agent/executors/pendientes';
@@ -27,6 +27,8 @@ const ids = { barberia: '', cliente: '', conversacion: '', corte: '' };
 
 async function borrarBarberias(barberias: string[]) {
   if (barberias.length === 0) return;
+  await prisma.bloqueOcupado.deleteMany({ where: { barberiaId: { in: barberias } } });
+  await prisma.turno.deleteMany({ where: { barberiaId: { in: barberias } } });
   await prisma.conversacion.deleteMany({ where: { barberiaId: { in: barberias } } });
   await prisma.servicio.deleteMany({ where: { barberiaId: { in: barberias } } });
   await prisma.cliente.deleteMany({ where: { barberiaId: { in: barberias } } });
@@ -110,7 +112,10 @@ function prueba(nombre: string, fn: () => Promise<void>) {
   });
 }
 
-function contexto(): ContextoDelAgente {
+/** Martes 10:00 en Funes. La grilla del fixture tiene los siete días. */
+const AHORA = new Date('2027-05-04T13:00:00.000Z');
+
+function contexto(sobre: Partial<ContextoDelAgente> = {}): ContextoDelAgente {
   return {
     barberia: { id: ids.barberia, telefonoAdmin: '543415559301' },
     cliente: { id: ids.cliente, nombre: null },
@@ -124,7 +129,8 @@ function contexto(): ContextoDelAgente {
       horariosOfrecidos: null,
     },
     mensajes: [],
-    ahora: new Date('2027-05-04T13:00:00.000Z'),
+    ahora: AHORA,
+    ...sobre,
   };
 }
 
@@ -132,11 +138,15 @@ function pedido(funcion: string, argumentos: Prisma.InputJsonObject = {}): Decis
   return { tipo: 'funcion', origen: 'claude', funcion, argumentos };
 }
 
-async function despachar(funcion: string, argumentos: Prisma.InputJsonObject = {}) {
+async function despachar(
+  funcion: string,
+  argumentos: Prisma.InputJsonObject = {},
+  sobre: Partial<ContextoDelAgente> = {},
+) {
   const decision = pedido(funcion, argumentos);
   if (decision.tipo !== 'funcion') throw new Error('imposible');
 
-  return crearEjecutor(prisma)(decision, contexto());
+  return crearEjecutor(prisma)(decision, contexto(sobre));
 }
 
 async function nombreDelCliente(): Promise<string | null> {
@@ -257,13 +267,7 @@ describe('lo que llega mal no se ejecuta', () => {
 });
 
 describe('lo que todavía no existe lo dice', () => {
-  for (const funcion of [
-    'preparar_turno',
-    'confirmar_turno',
-    'consultar_turno',
-    'cancelar_turno',
-    'derivar_a_humano',
-  ]) {
+  for (const funcion of ['consultar_turno', 'cancelar_turno', 'derivar_a_humano']) {
     prueba(`${funcion} contesta que falta, sin tocar la base`, async () => {
       const salida = await despachar(funcion, { servicio_id: ids.corte, confirmado: false });
 
@@ -278,6 +282,195 @@ describe('lo que todavía no existe lo dice', () => {
     const salida = await despachar('consultar_turno');
 
     expect(salida.resultado).toContain('consultar_turno');
+  });
+});
+
+describe('las dos mitades del turno (T37)', () => {
+  const INICIO = new Date('2027-05-04T17:00:00.000Z'); // martes 14:00 en Funes
+
+  /** El estado tal como lo lee el ciclo siguiente, con la propuesta adentro. */
+  function conPropuesta(sobre: { nombreTercero?: string } = {}) {
+    return {
+      id: ids.conversacion,
+      derivada: false,
+      derivadaHasta: null,
+      repreguntas: 0,
+      turnoOfrecido: false,
+      propuesta: {
+        servicioId: ids.corte,
+        inicio: INICIO,
+        expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
+        ...sobre,
+      },
+      horariosOfrecidos: null,
+    };
+  }
+
+  async function limpiarAgenda() {
+    await prisma.bloqueOcupado.deleteMany({ where: { barberiaId: ids.barberia } });
+    await prisma.turno.deleteMany({ where: { barberiaId: ids.barberia } });
+    await prisma.conversacion.update({
+      where: { id: ids.conversacion },
+      data: { propuesta: Prisma.DbNull },
+    });
+  }
+
+  prueba('preparar_turno devuelve el resumen y no agenda nada', async () => {
+    await limpiarAgenda();
+
+    const salida = await despachar('preparar_turno', {
+      servicio_id: ids.corte,
+      inicio: INICIO.toISOString(),
+    });
+
+    expect(salida.resultado).toBe('ok');
+    // El texto provisorio tiene que avisar que todavía no está reservado: es la
+    // decisión que el barbero pidió, y el mensaje definitivo es de T41.
+    expect(salida.texto).toContain('NO te lo reservé');
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(0);
+  });
+
+  prueba('el resumen no pide el nombre: eso es del mensaje de confirmación (RF-1.2)', async () => {
+    await limpiarAgenda();
+
+    // El cliente de este contexto no tiene nombre cargado y aun así la
+    // propuesta no se lo pide. Pedirlo antes de que el turno exista le agrega
+    // un paso al que escribe por primera vez, y RF-1.2 lo pone al final del
+    // mensaje de confirmación, cuando el turno ya está agendado.
+    const salida = await despachar('preparar_turno', {
+      servicio_id: ids.corte,
+      inicio: INICIO.toISOString(),
+    });
+
+    expect(salida.resultado).toBe('ok');
+    expect(salida.texto).not.toMatch(/anot/i);
+  });
+
+  prueba('al confirmar sí lo pide, y dice para qué (RF-1.2)', async () => {
+    await limpiarAgenda();
+
+    const salida = await despachar('confirmar_turno', {}, { estado: conPropuesta() });
+
+    expect(salida.resultado).toBe('ok');
+    expect(salida.texto).toMatch(/cómo te anoto/i);
+    // El para qué: es la única vez que se lo vamos a preguntar.
+    expect(salida.texto).toMatch(/próximos turnos/i);
+  });
+
+  prueba('y la confirmación dice para quién es el turno (RF-3.7)', async () => {
+    await limpiarAgenda();
+
+    // El dato lo devuelve `confirmar_turno` desde la fila recién creada. Si el
+    // mensaje no lo nombra, el que sacó el turno para su hijo no tiene cómo
+    // saber que quedó así.
+    const salida = await despachar(
+      'confirmar_turno',
+      {},
+      { estado: conPropuesta({ nombreTercero: 'Benja' }) },
+    );
+
+    expect(salida.resultado).toBe('ok');
+    expect(salida.texto).toContain('El turno es para Benja.');
+  });
+
+  prueba('confirmar_turno sin propuesta no agenda (D3)', async () => {
+    await limpiarAgenda();
+
+    // La herramienta no tiene argumentos: por más que el modelo la pida, no hay
+    // dónde sacar el horario de.
+    const salida = await despachar('confirmar_turno');
+
+    expect(salida.resultado).toBe('SIN_PROPUESTA');
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(0);
+  });
+
+  prueba('la propuesta sale del estado del ciclo, no de los argumentos', async () => {
+    await limpiarAgenda();
+
+    // Un `inicio` colado en los argumentos no agenda nada: el esquema de
+    // `confirmar_turno` no lo tiene y el horario viene de la conversación.
+    const colado = await despachar('confirmar_turno', { inicio: INICIO.toISOString() });
+    expect(colado.resultado).toBe('SIN_PROPUESTA');
+
+    const salida = await despachar(
+      'confirmar_turno',
+      {},
+      {
+        estado: {
+          id: ids.conversacion,
+          derivada: false,
+          derivadaHasta: null,
+          repreguntas: 0,
+          turnoOfrecido: false,
+          propuesta: {
+            servicioId: ids.corte,
+            inicio: INICIO,
+            expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
+          },
+          horariosOfrecidos: null,
+        },
+      },
+    );
+
+    expect(salida.resultado).toBe('ok');
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(1);
+    expect(await prisma.bloqueOcupado.count({ where: { barberiaId: ids.barberia } })).toBe(1);
+  });
+
+  prueba('el recorrido completo: preparar, leer la propuesta y confirmar', async () => {
+    await limpiarAgenda();
+    const nombreAntes = await nombreDelCliente();
+
+    const preparada = await despachar('preparar_turno', {
+      servicio_id: ids.corte,
+      inicio: INICIO.toISOString(),
+    });
+    expect(preparada.resultado).toBe('ok');
+
+    // Lo que hace el orquestador en el ciclo siguiente: el estado se vuelve a
+    // leer, y ahí está la propuesta.
+    const { propuesta } = await prisma.conversacion.findUniqueOrThrow({
+      where: { id: ids.conversacion },
+      select: { propuesta: true },
+    });
+    const guardada = propuesta as { servicioId: string; inicio: string; expiraEn: string };
+
+    const salida = await despachar(
+      'confirmar_turno',
+      {},
+      {
+        estado: {
+          id: ids.conversacion,
+          derivada: false,
+          derivadaHasta: null,
+          repreguntas: 0,
+          turnoOfrecido: false,
+          propuesta: {
+            servicioId: guardada.servicioId,
+            inicio: new Date(guardada.inicio),
+            expiraEn: new Date(guardada.expiraEn),
+          },
+          horariosOfrecidos: null,
+        },
+      },
+    );
+
+    expect(salida.resultado).toBe('ok');
+    const turno = await prisma.turno.findFirstOrThrow({ where: { barberiaId: ids.barberia } });
+    expect(turno.inicio.toISOString()).toBe(INICIO.toISOString());
+    expect(turno.estado).toBe('confirmado');
+    // Agendar no toca el nombre del cliente en ningún sentido: no lo exige para
+    // confirmar y no lo escribe (RF-1.3). Quien lo escribe es `registrar_nombre`.
+    expect(await nombreDelCliente()).toBe(nombreAntes);
+  });
+
+  prueba('preparar_turno sin el inicio no valida y no toca nada', async () => {
+    await limpiarAgenda();
+
+    const salida = await despachar('preparar_turno', { servicio_id: ids.corte });
+
+    expect(salida.resultado).toBe(RESULTADO_ARGUMENTOS_INVALIDOS);
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(0);
   });
 });
 

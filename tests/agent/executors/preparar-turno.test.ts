@@ -1,0 +1,884 @@
+import 'dotenv/config';
+import { Prisma, PrismaClient } from '@prisma/client';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  prepararTurno,
+  preferenciaDeAlternativas,
+  HORAS_PARA_CONFIRMAR,
+  type ArgumentosPrepararTurno,
+} from '../../../src/agent/executors/preparar-turno';
+import { aUtc } from '../../../src/domain/time';
+
+/**
+ * `preparar_turno` (T37): deja el turno listo para confirmar y **no agenda
+ * nada**.
+ *
+ * Eso último es lo que más se prueba acá. RF-3.6 dice que nada se crea sin
+ * confirmación explícita, y la mitad de ese requisito es que este ejecutor, por
+ * más veces que se lo llame, deje `Turno` y `BloqueOcupado` en cero. La otra
+ * mitad es que `confirmar_turno` no pueda correr sin haber pasado por acá, y eso
+ * se prueba en `confirmar-turno.test.ts`.
+ *
+ * Va contra Postgres de verdad porque lo que se prueba es que el precio, la
+ * duración, la dirección y la política salgan de la base y no de una constante,
+ * y que un servicio de otro inquilino no se pueda preparar ni con el id exacto.
+ *
+ * El reloj viaja por parámetro: **martes 2026-10-20, 08:00 en Funes.**
+ */
+
+const prisma = new PrismaClient();
+let hayBase = false;
+
+const PREFIJO = 'test-preparar-';
+const marca = `${PREFIJO}${Date.now()}`;
+
+const FUNES = 'America/Argentina/Cordoba';
+const AHORA = new Date('2026-10-20T11:00:00.000Z'); // martes 08:00 en Funes
+const MARTES = '2026-10-20';
+const SABADO = '2026-10-24';
+const DOMINGO = '2026-10-25';
+const MARTES_QUE_VIENE = '2026-10-27';
+
+const DIRECCION = 'Guayacán 2271, Funes';
+const PRECIO_CORTE = 17000;
+
+/** La grilla del piloto para el corte: pausa del mediodía entre 12:00 y 14:00. */
+const MARTES_CORTE = [
+  '09:20',
+  '10:00',
+  '10:40',
+  '11:20',
+  '12:00',
+  '14:00',
+  '14:40',
+  '15:20',
+  '16:00',
+  '16:40',
+  '17:20',
+  '18:00',
+  '18:40',
+  '19:20',
+];
+const SABADO_CORTE = ['09:20', '10:00', '10:40', '11:20', '12:00', '12:40', '13:20', '14:00'];
+
+const ids = {
+  barberia: '',
+  cliente: '',
+  conocido: '',
+  conversacion: '',
+  conversacionConocido: '',
+  corte: '',
+  tintura: '',
+  sinHorarios: '',
+  apagado: '',
+  otra: '',
+  otraConversacion: '',
+  deLaOtra: '',
+  vacia: '',
+  clienteVacia: '',
+  conversacionVacia: '',
+};
+
+async function borrarBarberias(barberias: string[]) {
+  if (barberias.length === 0) return;
+  const where = { barberiaId: { in: barberias } };
+  await prisma.bloqueOcupado.deleteMany({ where });
+  await prisma.turno.deleteMany({ where });
+  await prisma.eventoAgente.deleteMany({ where });
+  await prisma.conversacion.deleteMany({ where });
+  await prisma.cliente.deleteMany({ where });
+  await prisma.servicio.deleteMany({ where });
+  await prisma.barberia.deleteMany({ where: { id: { in: barberias } } });
+}
+
+async function crearServicio(args: {
+  barberiaId: string;
+  nombre: string;
+  bloques: number;
+  duracionMin?: number;
+  precio?: number;
+  horarios: { diaSemana: number; hora: string }[];
+}): Promise<string> {
+  const servicio = await prisma.servicio.create({
+    data: {
+      barberiaId: args.barberiaId,
+      nombre: args.nombre,
+      nombreCorto: args.nombre.slice(0, 24),
+      categoria: 'Cortes de pelo',
+      precio: args.precio ?? PRECIO_CORTE,
+      duracionMin: args.duracionMin ?? args.bloques * 40,
+      bloques: args.bloques,
+      horarios: { create: args.horarios },
+    },
+  });
+
+  return servicio.id;
+}
+
+function conHorarios(dias: number[], horas: string[]) {
+  return dias.flatMap((diaSemana) => horas.map((hora) => ({ diaSemana, hora })));
+}
+
+beforeAll(async () => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    hayBase = true;
+  } catch {
+    /* sin base: cada test se saltea solo */
+  }
+  if (!hayBase) return;
+
+  const viejas = await prisma.barberia.findMany({
+    where: { telefono: { startsWith: PREFIJO } },
+    select: { id: true },
+  });
+  await borrarBarberias(viejas.map((barberia) => barberia.id));
+
+  const nuevaBarberia = (sufijo: string, sobre: Record<string, unknown> = {}) =>
+    prisma.barberia.create({
+      data: {
+        nombre: 'La del test',
+        telefono: `${marca}-${sufijo}`,
+        whatsappPhoneNumberId: `${marca}-${sufijo}`,
+        telefonoAdmin: `${marca}-admin-${sufijo}`,
+        direccion: DIRECCION,
+        ...sobre,
+      },
+    });
+
+  ids.barberia = (await nuevaBarberia('negocio')).id;
+
+  // Sin nombre: es el cliente nuevo al que hay que pedírselo (RF-1.2).
+  ids.cliente = (
+    await prisma.cliente.create({ data: { barberiaId: ids.barberia, telefono: `${marca}-c1` } })
+  ).id;
+  ids.conocido = (
+    await prisma.cliente.create({
+      data: { barberiaId: ids.barberia, telefono: `${marca}-c2`, nombre: 'Mateo' },
+    })
+  ).id;
+
+  ids.conversacion = (
+    await prisma.conversacion.create({
+      data: { barberiaId: ids.barberia, clienteId: ids.cliente },
+    })
+  ).id;
+  ids.conversacionConocido = (
+    await prisma.conversacion.create({
+      data: { barberiaId: ids.barberia, clienteId: ids.conocido },
+    })
+  ).id;
+
+  ids.corte = await crearServicio({
+    barberiaId: ids.barberia,
+    nombre: 'Corte de pelo',
+    bloques: 1,
+    horarios: [...conHorarios([2], MARTES_CORTE), ...conHorarios([6], SABADO_CORTE)],
+  });
+
+  // 75 minutos en dos bloques: `fin` son 75 y la agenda reserva 80.
+  ids.tintura = await crearServicio({
+    barberiaId: ids.barberia,
+    nombre: 'Global',
+    bloques: 2,
+    duracionMin: 75,
+    precio: 25000,
+    horarios: conHorarios([2], MARTES_CORTE),
+  });
+
+  ids.sinHorarios = await crearServicio({
+    barberiaId: ids.barberia,
+    nombre: 'El que nadie configuró',
+    bloques: 1,
+    horarios: [],
+  });
+
+  ids.apagado = await crearServicio({
+    barberiaId: ids.barberia,
+    nombre: 'El que ya no se hace',
+    bloques: 1,
+    horarios: conHorarios([2], MARTES_CORTE),
+  });
+  await prisma.servicio.update({ where: { id: ids.apagado }, data: { activo: false } });
+
+  ids.otra = (await nuevaBarberia('otra')).id;
+  const clienteOtra = await prisma.cliente.create({
+    data: { barberiaId: ids.otra, telefono: `${marca}-c3` },
+  });
+  ids.otraConversacion = (
+    await prisma.conversacion.create({
+      data: { barberiaId: ids.otra, clienteId: clienteOtra.id },
+    })
+  ).id;
+  ids.deLaOtra = await crearServicio({
+    barberiaId: ids.otra,
+    nombre: 'Corte de la otra',
+    bloques: 1,
+    horarios: conHorarios([2], MARTES_CORTE),
+  });
+
+  // Una barbería sin un solo servicio activo: es RF-2.14, y el mensaje es otro.
+  ids.vacia = (await nuevaBarberia('vacia')).id;
+  ids.clienteVacia = (
+    await prisma.cliente.create({ data: { barberiaId: ids.vacia, telefono: `${marca}-c4` } })
+  ).id;
+  ids.conversacionVacia = (
+    await prisma.conversacion.create({
+      data: { barberiaId: ids.vacia, clienteId: ids.clienteVacia },
+    })
+  ).id;
+}, 30000);
+
+beforeEach(async () => {
+  if (!hayBase) return;
+  const barberias = [ids.barberia, ids.otra, ids.vacia];
+  await prisma.bloqueOcupado.deleteMany({ where: { barberiaId: { in: barberias } } });
+  await prisma.turno.deleteMany({ where: { barberiaId: { in: barberias } } });
+  await prisma.conversacion.updateMany({
+    where: { barberiaId: { in: barberias } },
+    data: { propuesta: Prisma.DbNull },
+  });
+});
+
+afterAll(async () => {
+  if (hayBase) await borrarBarberias([ids.barberia, ids.otra, ids.vacia]);
+  await prisma.$disconnect().catch(() => undefined);
+});
+
+function prueba(nombre: string, fn: () => Promise<void>) {
+  it(nombre, async (ctx) => {
+    if (!hayBase) ctx.skip('falta Postgres: levantalo con `docker compose up -d`');
+    await fn();
+  });
+}
+
+function contexto(sobre: Record<string, unknown> = {}) {
+  return {
+    barberiaId: ids.barberia,
+    clienteId: ids.cliente,
+    conversacionId: ids.conversacion,
+    ahora: AHORA,
+    ...sobre,
+  };
+}
+
+async function preparar(argumentos: ArgumentosPrepararTurno, sobre: Record<string, unknown> = {}) {
+  return prepararTurno(prisma, contexto(sobre), argumentos);
+}
+
+/** El horario local de la barbería como lo manda el modelo: ISO con huso. */
+function enFunes(fecha: string, hora: string): string {
+  return aUtc(fecha, hora, FUNES).toISOString();
+}
+
+async function propuestaGuardada(conversacionId = ids.conversacion) {
+  const { propuesta } = await prisma.conversacion.findUniqueOrThrow({
+    where: { id: conversacionId },
+    select: { propuesta: true },
+  });
+
+  return propuesta as {
+    servicioId: string;
+    inicio: string;
+    expiraEn: string;
+    nombreTercero: string | null;
+  } | null;
+}
+
+async function ocupar(inicios: string[]) {
+  await prisma.bloqueOcupado.createMany({
+    data: inicios.map((inicio) => ({ barberiaId: ids.barberia, inicio: new Date(inicio) })),
+  });
+}
+
+describe('el resumen, con todo lo que el cliente tiene que leer (RF-3.1)', () => {
+  prueba('trae el servicio, el horario, la duración, el precio y la dirección', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+
+    expect(salida.propuesta.servicio).toEqual({
+      id: ids.corte,
+      nombre: 'Corte de pelo',
+      precio: PRECIO_CORTE,
+      duracionMin: 40,
+    });
+    expect(salida.propuesta.inicio.toISOString()).toBe(enFunes(MARTES, '14:00'));
+    expect(salida.propuesta.fecha).toBe(MARTES);
+    expect(salida.propuesta.hora).toBe('14:00');
+    expect(salida.propuesta.direccion).toBe(DIRECCION);
+  });
+
+  prueba('el precio y la duración salen de la base, no del código', async () => {
+    const salida = await preparar({ servicio_id: ids.tintura, inicio: enFunes(MARTES, '09:20') });
+
+    if (salida.resultado !== 'ok') throw new Error(`se esperaba ok y llegó ${salida.resultado}`);
+    // 75 minutos y $25.000 son los de la tintura, que no es el corte.
+    expect(salida.propuesta.servicio.duracionMin).toBe(75);
+    expect(salida.propuesta.servicio.precio).toBe(25000);
+  });
+
+  prueba('la política de cancelación sale de la barbería (RF-3.3)', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    // Los defaults del schema son los del piloto: 4 h, 50 %, 100 %.
+    expect(salida.propuesta.politica).toEqual({
+      horasCancelacionSinCargo: 4,
+      pctPenalidadCancelacion: 50,
+      pctPenalidadNoShow: 100,
+    });
+  });
+
+  prueba('si el barbero cambia su política, el resumen cambia con ella', async () => {
+    await prisma.barberia.update({
+      where: { id: ids.barberia },
+      data: { horasCancelacionSinCargo: 24, pctPenalidadCancelacion: 0 },
+    });
+
+    try {
+      const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+      if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+      expect(salida.propuesta.politica.horasCancelacionSinCargo).toBe(24);
+      expect(salida.propuesta.politica.pctPenalidadCancelacion).toBe(0);
+    } finally {
+      await prisma.barberia.update({
+        where: { id: ids.barberia },
+        data: { horasCancelacionSinCargo: 4, pctPenalidadCancelacion: 50 },
+      });
+    }
+  });
+
+  prueba('la hora que se muestra es la local y el instante es UTC', async () => {
+    // Funes está en UTC−3: confundirlos son tres horas y otro turno.
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.propuesta.inicio.toISOString()).toBe('2026-10-20T17:00:00.000Z');
+    expect(salida.propuesta.hora).toBe('14:00');
+  });
+
+  prueba('acepta el horario sin segundos, como lo copia el modelo', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: '2026-10-20T17:00Z' });
+
+    expect(salida.resultado).toBe('ok');
+  });
+
+  prueba('acepta el horario con el huso de la barbería en vez de Z', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: '2026-10-20T14:00:00-03:00' });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.propuesta.hora).toBe('14:00');
+  });
+});
+
+describe('preparar no es agendar (RF-3.6)', () => {
+  prueba('no crea ningún turno ni ocupa ningún bloque', async () => {
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '15:20') });
+    await preparar({ servicio_id: ids.tintura, inicio: enFunes(MARTES, '09:20') });
+
+    // Tres resúmenes y la agenda intacta: es la mitad de RF-3.6 que vive acá.
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(0);
+    expect(await prisma.bloqueOcupado.count({ where: { barberiaId: ids.barberia } })).toBe(0);
+  });
+
+  prueba('el mismo horario se puede preparar dos veces para dos clientes', async () => {
+    // Preparar no reserva, así que no hay nada que colisione. El que gana es el
+    // primero que confirme, y eso lo decide la base.
+    const primero = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+    const segundo = await preparar(
+      { servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') },
+      { clienteId: ids.conocido, conversacionId: ids.conversacionConocido },
+    );
+
+    expect(primero.resultado).toBe('ok');
+    expect(segundo.resultado).toBe('ok');
+  });
+});
+
+describe('la propuesta queda guardada en la conversación (D3)', () => {
+  prueba('con el servicio, el instante y su vencimiento', async () => {
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    const propuesta = await propuestaGuardada();
+    expect(propuesta?.servicioId).toBe(ids.corte);
+    expect(propuesta?.inicio).toBe(enFunes(MARTES, '14:00'));
+    expect(new Date(propuesta?.expiraEn ?? 0).getTime()).toBe(
+      AHORA.getTime() + HORAS_PARA_CONFIRMAR * 60 * 60 * 1000,
+    );
+  });
+
+  prueba('el vencimiento que se devuelve es el que se guardó', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.propuesta.expiraEn.toISOString()).toBe(
+      (await propuestaGuardada())?.expiraEn ?? '',
+    );
+  });
+
+  prueba('una propuesta nueva reemplaza la anterior', async () => {
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '18:40') });
+
+    expect((await propuestaGuardada())?.inicio).toBe(enFunes(MARTES, '18:40'));
+  });
+
+  prueba('un pedido que falla borra la propuesta anterior', async () => {
+    // Si no se borrara, el cliente que pidió otro horario y recibió "ese está
+    // ocupado" podría decir "dale" y confirmar el anterior, que no es el que
+    // está mirando. Lo que tiene a la vista son las alternativas.
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+    await ocupar([enFunes(MARTES, '18:40')]);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '18:40') });
+
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+    expect(await propuestaGuardada()).toBeNull();
+  });
+
+  prueba('la propuesta va a la conversación que se le pasa y no a otra', async () => {
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(await propuestaGuardada(ids.conversacionConocido)).toBeNull();
+  });
+});
+
+describe('el nombre no se pide con la propuesta (RF-1.2)', () => {
+  prueba('la salida no trae con qué pedirlo, ni para el cliente sin nombre', async () => {
+    // Lo trajo hasta que el builder vio el resumen: *"El turno es para Benja"*
+    // seguido de *"decime cómo te anotamos"* se lee como si faltara el nombre
+    // del tercero, y el que contesta "Benja" queda registrado él con ese
+    // nombre. RF-1.2 lo pide al final del mensaje de **confirmación**, con el
+    // turno ya agendado: así el que escribe por primera vez —que al principio
+    // son todos— llega al turno en los mismos pasos que el ya registrado.
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('ok');
+    expect(salida).not.toHaveProperty('pedirNombre');
+  });
+});
+
+describe('el turno para otra persona (RF-3.7)', () => {
+  prueba('el nombre del tercero queda en el resumen', async () => {
+    const salida = await preparar({
+      servicio_id: ids.corte,
+      inicio: enFunes(MARTES, '14:00'),
+      nombre_tercero: 'Benja',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.propuesta.nombreTercero).toBe('Benja');
+  });
+
+  prueba('y también viaja en la propuesta guardada, no solo en el resumen', async () => {
+    // `confirmar_turno` no tiene argumentos (D3): lo único que sabe del tercero
+    // es lo que quedó guardado acá. Si el nombre llegara al resumen y no a la
+    // propuesta, el cliente leería "el turno es para Benja" y el barbero vería
+    // un turno sin saber de quién es (RF-3.7).
+    await preparar({
+      servicio_id: ids.corte,
+      inicio: enFunes(MARTES, '14:00'),
+      nombre_tercero: 'Benja',
+    });
+
+    expect((await propuestaGuardada())?.nombreTercero).toBe('Benja');
+  });
+
+  prueba('sin tercero el campo queda en null, no en una cadena vacía', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.propuesta.nombreTercero).toBeNull();
+    expect((await propuestaGuardada())?.nombreTercero).toBeNull();
+  });
+});
+
+describe('un horario que no se puede preparar', () => {
+  prueba('una hora que el barbero no declaró', async () => {
+    // Las 13:00 de un martes caen en la pausa del mediodía.
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    expect(salida.resultado).toBe('SLOT_NO_VALIDO');
+    if (salida.resultado !== 'SLOT_NO_VALIDO') return;
+    expect(salida.porque).toBe('fuera_de_la_grilla');
+  });
+
+  prueba('un día en que no se atiende', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(DOMINGO, '10:00') });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.porque).toBe('fuera_de_la_grilla');
+  });
+
+  prueba('un horario que ya pasó', async () => {
+    // Son las 08:00 del martes: las 09:20 del martes pasado ya no existen.
+    const salida = await preparar({
+      servicio_id: ids.corte,
+      inicio: enFunes('2026-10-13', '09:20'),
+    });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.porque).toBe('fuera_de_la_ventana');
+  });
+
+  prueba('un horario más allá de la ventana de reserva', async () => {
+    const salida = await preparar({
+      servicio_id: ids.corte,
+      inicio: enFunes('2026-11-10', '09:20'),
+    });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.porque).toBe('fuera_de_la_ventana');
+  });
+
+  prueba('un instante que no es una fecha', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: 'el martes a la tarde' });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.porque).toBe('fuera_de_la_grilla');
+  });
+
+  prueba('un instante con segundos, que desalinearía el bloque', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: '2026-10-20T17:00:30Z' });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.porque).toBe('fuera_de_la_grilla');
+  });
+
+  prueba('un horario inválido trae alternativas, no solo un no', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.horarios.length).toBeGreaterThan(0);
+    expect(salida.servicio.nombre).toBe('Corte de pelo');
+  });
+});
+
+describe('el horario se ocupó (RF-3.4, decisión 4 de T37)', () => {
+  prueba('devuelve SLOT_OCUPADO con alternativas', async () => {
+    await ocupar([enFunes(MARTES, '14:00')]);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+    if (salida.resultado !== 'SLOT_OCUPADO') return;
+    expect(salida.horarios.length).toBeGreaterThan(0);
+  });
+
+  prueba('las alternativas son las más cercanas al horario que se perdió', async () => {
+    // Lo que pidió el barbero: "turno para jueves a las 11:00 ocupado, ofrecerle
+    // lo más cercano a eso". Las 14:00 tomadas devuelven las 14:40 y las 15:20
+    // del mismo día, no las 09:20 de la mañana.
+    await ocupar([enFunes(MARTES, '14:00')]);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'SLOT_OCUPADO') throw new Error('se esperaba SLOT_OCUPADO');
+    expect(salida.horarios.map((horario) => horario.hora)).toEqual(['12:00', '14:40', '15:20']);
+    expect(salida.horarios.every((horario) => horario.fecha === MARTES)).toBe(true);
+  });
+
+  prueba('mira todos los bloques del servicio, no solo el primero (RF-2.7)', async () => {
+    // La tintura de las 09:20 necesita también las 10:00: con las 10:00 tomadas
+    // por un corte, su primer bloque está libre y el turno no entra igual.
+    await ocupar([enFunes(MARTES, '10:00')]);
+
+    const salida = await preparar({ servicio_id: ids.tintura, inicio: enFunes(MARTES, '09:20') });
+
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+  });
+
+  prueba('la ocupación de otra barbería no lo afecta', async () => {
+    await prisma.bloqueOcupado.create({
+      data: { barberiaId: ids.otra, inicio: new Date(enFunes(MARTES, '14:00')) },
+    });
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('ok');
+  });
+
+  prueba('no deja ninguna propuesta guardada', async () => {
+    await ocupar([enFunes(MARTES, '14:00')]);
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(await propuestaGuardada()).toBeNull();
+  });
+});
+
+describe('el cliente ya tiene un turno (RF-3.5)', () => {
+  async function darleUnTurno(inicio = enFunes(SABADO, '10:00')) {
+    return prisma.turno.create({
+      data: {
+        barberiaId: ids.barberia,
+        clienteId: ids.cliente,
+        servicioId: ids.corte,
+        inicio: new Date(inicio),
+        fin: new Date(new Date(inicio).getTime() + 40 * 60 * 1000),
+      },
+    });
+  }
+
+  prueba('se lo informa en vez de crear un segundo turno', async () => {
+    await darleUnTurno();
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('YA_TIENE_TURNO');
+    if (salida.resultado !== 'YA_TIENE_TURNO') return;
+    // Con los datos del turno que ya tiene: sin ellos no puede decidir si lo
+    // cambia. El requisito pide informárselo y ofrecer cambiarlo, no bloquear.
+    expect(salida.turno.fecha).toBe(SABADO);
+    expect(salida.turno.hora).toBe('10:00');
+    expect(salida.turno.servicio.nombre).toBe('Corte de pelo');
+  });
+
+  prueba('no guarda la propuesta nueva', async () => {
+    await darleUnTurno();
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(await propuestaGuardada()).toBeNull();
+  });
+
+  prueba('un turno que ya pasó no lo frena', async () => {
+    await darleUnTurno(enFunes('2026-10-13', '10:00'));
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('ok');
+  });
+
+  prueba('un turno cancelado no lo frena', async () => {
+    const turno = await darleUnTurno();
+    await prisma.turno.update({ where: { id: turno.id }, data: { estado: 'cancelado' } });
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('ok');
+  });
+
+  prueba('el turno de otro cliente no lo frena', async () => {
+    await darleUnTurno();
+
+    const salida = await preparar(
+      { servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') },
+      { clienteId: ids.conocido, conversacionId: ids.conversacionConocido },
+    );
+
+    expect(salida.resultado).toBe('ok');
+  });
+
+  prueba('se chequea antes que la disponibilidad, porque es la pregunta previa', async () => {
+    // Con un turno ya tomado y además el horario pedido ocupado, lo que hay que
+    // decirle es que ya tiene turno: ofrecerle alternativas de un segundo turno
+    // que no va a poder sacar lo confunde.
+    await darleUnTurno();
+    await ocupar([enFunes(MARTES, '14:00')]);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('YA_TIENE_TURNO');
+  });
+});
+
+describe('el servicio y el aislamiento entre barberías', () => {
+  prueba('un servicio que no existe', async () => {
+    const salida = await preparar({
+      servicio_id: '11111111-1111-1111-1111-111111111111',
+      inicio: enFunes(MARTES, '14:00'),
+    });
+
+    expect(salida.resultado).toBe('SERVICIO_INEXISTENTE');
+  });
+
+  prueba('un servicio de otra barbería, ni con el id exacto', async () => {
+    const salida = await preparar({ servicio_id: ids.deLaOtra, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('SERVICIO_INEXISTENTE');
+  });
+
+  prueba('un servicio desactivado no se puede pedir', async () => {
+    const salida = await preparar({ servicio_id: ids.apagado, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('SERVICIO_INEXISTENTE');
+  });
+
+  prueba('una barbería sin servicios activos avisa que falta configurar (RF-2.14)', async () => {
+    const salida = await preparar(
+      { servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') },
+      {
+        barberiaId: ids.vacia,
+        clienteId: ids.clienteVacia,
+        conversacionId: ids.conversacionVacia,
+      },
+    );
+
+    expect(salida.resultado).toBe('NEGOCIO_SIN_CONFIGURAR');
+  });
+
+  prueba('un servicio sin horarios cargados, también', async () => {
+    const salida = await preparar({
+      servicio_id: ids.sinHorarios,
+      inicio: enFunes(MARTES, '14:00'),
+    });
+
+    expect(salida.resultado).toBe('NEGOCIO_SIN_CONFIGURAR');
+  });
+
+  prueba('la barbería que no existe corta, no devuelve un código', async () => {
+    // Llegar acá con una barbería inexistente es un bug nuestro: lo resolvió el
+    // webhook. Que tire es lo que lo registra como ERROR_INTERNO (RNF-2).
+    await expect(
+      preparar(
+        { servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') },
+        { barberiaId: '22222222-2222-2222-2222-222222222222' },
+      ),
+    ).rejects.toThrow();
+  });
+});
+
+describe('los parámetros de agenda salen de la barbería, no del código', () => {
+  prueba('la anticipación mínima', async () => {
+    // Son las 08:00 del martes. Con 60 minutos de anticipación las 09:20 entran;
+    // con 180 ya no, y sin tocar una línea de código.
+    expect(
+      (await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '09:20') })).resultado,
+    ).toBe('ok');
+
+    await prisma.barberia.update({
+      where: { id: ids.barberia },
+      data: { anticipacionMinimaMin: 180 },
+    });
+
+    try {
+      const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '09:20') });
+
+      if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+      expect(salida.porque).toBe('fuera_de_la_ventana');
+    } finally {
+      await prisma.barberia.update({
+        where: { id: ids.barberia },
+        data: { anticipacionMinimaMin: 60 },
+      });
+    }
+  });
+
+  prueba('la ventana de reserva', async () => {
+    expect(
+      (await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES_QUE_VIENE, '09:20') }))
+        .resultado,
+    ).toBe('ok');
+
+    await prisma.barberia.update({
+      where: { id: ids.barberia },
+      data: { ventanaReservaDias: 3 },
+    });
+
+    try {
+      const salida = await preparar({
+        servicio_id: ids.corte,
+        inicio: enFunes(MARTES_QUE_VIENE, '09:20'),
+      });
+
+      if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+      expect(salida.porque).toBe('fuera_de_la_ventana');
+    } finally {
+      await prisma.barberia.update({
+        where: { id: ids.barberia },
+        data: { ventanaReservaDias: 14 },
+      });
+    }
+  });
+
+  prueba('la zona horaria', async () => {
+    // El mismo instante en otra zona es otra hora local, y entonces otro
+    // renglón de la grilla. Las 14:00 de Funes son las 18:00 en Madrid.
+    await prisma.barberia.update({
+      where: { id: ids.barberia },
+      data: { zonaHoraria: 'Europe/Madrid' },
+    });
+
+    try {
+      const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+      expect(salida.resultado).toBe('SLOT_NO_VALIDO');
+    } finally {
+      await prisma.barberia.update({
+        where: { id: ids.barberia },
+        data: { zonaHoraria: FUNES },
+      });
+    }
+  });
+
+  prueba('y la hora del resumen se lee en esa zona, no en la de Funes', async () => {
+    // El de arriba nunca llega al resumen: el pedido se rechaza antes. Pero la
+    // zona viaja dos veces —una para validar y otra para mostrar— y una zona
+    // fija en el código se vería igual que la de la base mientras la barbería
+    // esté en Funes. Acá el martes a las 14:00 UTC son las 16:00 de Madrid, que
+    // es un renglón de la grilla, y las 11:00 de Funes, que no lo es.
+    await prisma.barberia.update({
+      where: { id: ids.barberia },
+      data: { zonaHoraria: 'Europe/Madrid' },
+    });
+
+    try {
+      const salida = await preparar({
+        servicio_id: ids.corte,
+        inicio: new Date(`${MARTES}T14:00:00.000Z`).toISOString(),
+      });
+
+      if (salida.resultado !== 'ok') throw new Error(`se esperaba ok y llegó ${salida.resultado}`);
+      expect(salida.propuesta.hora).toBe('16:00');
+      expect(salida.propuesta.fecha).toBe(MARTES);
+    } finally {
+      await prisma.barberia.update({
+        where: { id: ids.barberia },
+        data: { zonaHoraria: FUNES },
+      });
+    }
+  });
+
+  prueba('la dirección', async () => {
+    // Que salga de la base y no de una constante que hoy coincide con el piloto.
+    await prisma.barberia.update({
+      where: { id: ids.barberia },
+      data: { direccion: 'Mitre 450, Rosario' },
+    });
+
+    try {
+      const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+      if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+      expect(salida.propuesta.direccion).toBe('Mitre 450, Rosario');
+    } finally {
+      await prisma.barberia.update({
+        where: { id: ids.barberia },
+        data: { direccion: DIRECCION },
+      });
+    }
+  });
+});
+
+describe('preferenciaDeAlternativas: a qué se acercan las alternativas', () => {
+  const local = { fecha: '2026-11-10', hora: '16:00' };
+
+  it('fuera de la grilla se acerca al día y a la hora que pidió', () => {
+    expect(preferenciaDeAlternativas(local, 'fuera_de_la_grilla')).toEqual({
+      fecha_preferida: '2026-11-10',
+      hora_preferida: '16:00',
+    });
+  });
+
+  it('fuera de la ventana se acerca solo a la hora', () => {
+    // La fecha que pidió está más allá de la ventana: pedir alternativas de ese
+    // día es pedir lo que no se puede ofrecer. La hora sí sirve, porque es a la
+    // hora que puede venir.
+    expect(preferenciaDeAlternativas(local, 'fuera_de_la_ventana')).toEqual({
+      hora_preferida: '16:00',
+    });
+  });
+});

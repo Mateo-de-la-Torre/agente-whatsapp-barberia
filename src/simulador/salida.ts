@@ -98,9 +98,10 @@ export function formatearBienvenida(datos: {
         'que habría salido se imprime acá (T44).'
       : `El agente habla con ${modelo}: cada mensaje es una llamada a la API (T34). Anotar tu ` +
         'nombre y listar los servicios se ejecutan de verdad contra la base (T35), y los ' +
-        'horarios libres salen de la grilla y de los turnos tomados (T36); agendar, consultar ' +
-        'y cancelar contestan que todavía no están (T37-T39). Nada sale por WhatsApp: se ' +
-        'imprime acá (T44).',
+        'horarios libres salen de la grilla y de los turnos tomados (T36). Preparar y ' +
+        'confirmar un turno **escriben en la agenda de verdad** (T37); consultar y cancelar ' +
+        'contestan que todavía no están (T38-T39). Nada sale por WhatsApp: se imprime acá ' +
+        '(T44).',
   ];
 
   if (esAdministrador) {

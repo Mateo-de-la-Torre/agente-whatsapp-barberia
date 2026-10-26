@@ -6,6 +6,7 @@ import {
   evaluarDisponibilidad,
   horariosOfrecibles,
   rangoDeOcupacion,
+  revisarInicio,
 } from '../../src/domain/availability';
 import { bloquesQueOcupa } from '../../src/domain/blocks';
 import { aLocal, aUtc } from '../../src/domain/time';
@@ -363,7 +364,56 @@ describe('la preferencia del cliente', () => {
       preferencia: { fecha: MARTES, hora: '17:00' },
     });
 
+    // El tercero sale por cercanía y no por alternar: las 16:00 están a 60
+    // minutos y las 18:00 a 80, así que entran las 16:00 aunque ya haya un
+    // horario anterior en la lista.
     expect(horasDe(horarios)).toEqual(['16:00', '16:40', '17:20']);
+  });
+
+  it('con un hueco de un lado, igual ofrece de los dos (RF-2.11)', () => {
+    // El jueves es el único día sin las 12:00, y la pausa del mediodía deja dos
+    // horas sin nada. Por distancia sola, las 10:00 empatan exactamente con las
+    // 14:00 —120 minutos las dos— y ganaba la más temprana, así que al que pedía
+    // las 12 se le ofrecían tres horarios anteriores y ninguno después: no podía
+    // elegir entre adelantarse o esperar, que es la decisión que está tomando.
+    const horarios = horariosOfrecibles({
+      servicio: CORTE,
+      ocupados: [],
+      parametros: PARAMETROS,
+      ahora: AHORA,
+      preferencia: { fecha: JUEVES, hora: '12:00' },
+    });
+
+    expect(horasDe(horarios)).toEqual(['10:40', '11:20', '14:00']);
+  });
+
+  it('y también cuando el otro lado está más lejos', () => {
+    // Acá no hay empate: las 14:00 están a 150 minutos de las 11:30 y las 10:00
+    // a 90. Entran igual, porque el lugar reservado es para el otro lado y no
+    // para el que esté más cerca.
+    const horarios = horariosOfrecibles({
+      servicio: CORTE,
+      ocupados: [],
+      parametros: PARAMETROS,
+      ahora: AHORA,
+      preferencia: { fecha: JUEVES, hora: '11:30' },
+    });
+
+    expect(horasDe(horarios)).toEqual(['10:40', '11:20', '14:00']);
+  });
+
+  it('si no hay nada del otro lado, ofrece lo que hay', () => {
+    // Las 21:00 de un martes: el día cerró a las 19:20, así que no existe ningún
+    // horario después y los tres salen de antes, por cercanía.
+    const horarios = horariosOfrecibles({
+      servicio: CORTE,
+      ocupados: [],
+      parametros: PARAMETROS,
+      ahora: AHORA,
+      preferencia: { fecha: MARTES, hora: '21:00' },
+    });
+
+    expect(horasDe(horarios)).toEqual(['18:00', '18:40', '19:20']);
   });
 
   it('con una hora que sí está en la grilla, esa es la más cercana', () => {
@@ -1294,5 +1344,178 @@ describe('horariosOfrecibles y evaluarDisponibilidad no pueden separarse', () =>
         ahora: AHORA,
       }),
     ).toThrow(/máximo/i);
+  });
+});
+
+/**
+ * Revisar un inicio puntual (T37): la pregunta que hace `preparar_turno` antes
+ * de dejar un turno listo para confirmar.
+ *
+ * Es la vuelta de `horariosOfrecibles`: en vez de "¿qué le puedo ofrecer?", es
+ * "¿esto que me pidió se puede?". Tiene que contestar lo mismo que la búsqueda,
+ * porque si las dos no coincidieran se podría preparar un horario que el
+ * buscador nunca ofrecería, o rechazar uno que acaba de ofrecer.
+ */
+describe('revisarInicio: un horario puntual se puede o no (T37)', () => {
+  const base = { servicio: CORTE, ocupados: [], parametros: PARAMETROS, ahora: AHORA };
+
+  it('un horario declarado, libre y dentro de la ventana se puede', () => {
+    expect(revisarInicio({ ...base, inicio: aUtc(MARTES, '09:20', FUNES) })).toEqual({
+      ofrecible: true,
+    });
+  });
+
+  it('una hora que el barbero no declaró, no', () => {
+    // Las 13:00 de un martes caen en la pausa del mediodía: no hay renglón.
+    expect(revisarInicio({ ...base, inicio: aUtc(MARTES, '13:00', FUNES) })).toEqual({
+      ofrecible: false,
+      motivo: 'FUERA_DE_LA_GRILLA',
+    });
+  });
+
+  it('un día en que no se atiende, tampoco', () => {
+    expect(revisarInicio({ ...base, inicio: aUtc(DOMINGO, '10:00', FUNES) })).toEqual({
+      ofrecible: false,
+      motivo: 'FUERA_DE_LA_GRILLA',
+    });
+  });
+
+  it('una hora que existe en otro día pero no en el pedido, tampoco', () => {
+    // El jueves el corte corta a las 11:20 por la mañana: las 12:00 son martes,
+    // miércoles y viernes. Es el caso que una validación por hora sola dejaría
+    // pasar.
+    expect(revisarInicio({ ...base, inicio: aUtc(JUEVES, '12:00', FUNES) })).toEqual({
+      ofrecible: false,
+      motivo: 'FUERA_DE_LA_GRILLA',
+    });
+  });
+
+  it('un instante con segundos no se puede, y no hace explotar nada', () => {
+    // `bloquesQueOcupa` lanza con un inicio desalineado, y con razón: el índice
+    // único no vería la colisión. Acá eso tiene que ser una respuesta, no una
+    // excepción, porque el valor lo manda el modelo.
+    const conSegundos = new Date(aUtc(MARTES, '09:20', FUNES).getTime() + 30 * 1000);
+
+    expect(revisarInicio({ ...base, inicio: conSegundos })).toEqual({
+      ofrecible: false,
+      motivo: 'FUERA_DE_LA_GRILLA',
+    });
+  });
+
+  it('una fecha que no es una fecha tampoco explota', () => {
+    // `aLocal` lanza con un instante inválido, así que sin la guarda esto sale
+    // como un error interno en vez de una respuesta. Mismo principio que el
+    // instante con segundos: lo que manda el modelo se contesta.
+    expect(revisarInicio({ ...base, inicio: new Date('el martes a la tarde') })).toEqual({
+      ofrecible: false,
+      motivo: 'FUERA_DE_LA_GRILLA',
+    });
+  });
+
+  it('un horario que ya pasó, no', () => {
+    const martesPasado = '2026-09-29';
+
+    expect(revisarInicio({ ...base, inicio: aUtc(martesPasado, '09:20', FUNES) })).toEqual({
+      ofrecible: false,
+      motivo: 'FUERA_DE_LA_VENTANA',
+    });
+  });
+
+  it('un horario que no respeta la anticipación mínima, no', () => {
+    // Son las 09:00 del martes y el turno es a las 09:20: faltan 20 minutos y la
+    // anticipación configurada es de 60.
+    expect(
+      revisarInicio({ ...base, ahora: AHORA_MARTES, inicio: aUtc(MARTES, '09:20', FUNES) }),
+    ).toEqual({ ofrecible: false, motivo: 'FUERA_DE_LA_VENTANA' });
+  });
+
+  it('el borde exacto de la anticipación sí se puede', () => {
+    // A las 09:00 del martes, las 10:00 son exactamente los 60 minutos: la
+    // ventana es inclusiva de los dos lados, igual que en la búsqueda.
+    expect(
+      revisarInicio({ ...base, ahora: AHORA_MARTES, inicio: aUtc(MARTES, '10:00', FUNES) }),
+    ).toEqual({ ofrecible: true });
+  });
+
+  it('un horario más allá de la ventana de reserva, no', () => {
+    // Tres martes más adelante: declarado, libre, y fuera de los 14 días.
+    expect(revisarInicio({ ...base, inicio: aUtc('2026-10-27', '09:20', FUNES) })).toEqual({
+      ofrecible: false,
+      motivo: 'FUERA_DE_LA_VENTANA',
+    });
+  });
+
+  it('un horario con su bloque tomado, no', () => {
+    const inicio = aUtc(MARTES, '09:20', FUNES);
+
+    expect(revisarInicio({ ...base, ocupados: [inicio], inicio })).toEqual({
+      ofrecible: false,
+      motivo: 'OCUPADO',
+    });
+  });
+
+  it('mira todos los bloques del servicio y no solo el primero (RF-2.7)', () => {
+    // La tintura de las 09:20 necesita también las 10:00. Con las 10:00 tomadas
+    // por un corte, su primer bloque está libre y el turno no entra igual.
+    expect(
+      revisarInicio({
+        ...base,
+        servicio: TINTURA,
+        ocupados: [aUtc(MARTES, '10:00', FUNES)],
+        inicio: aUtc(MARTES, '09:20', FUNES),
+      }),
+    ).toEqual({ ofrecible: false, motivo: 'OCUPADO' });
+  });
+
+  it('la ocupación de otro horario no lo afecta', () => {
+    expect(
+      revisarInicio({
+        ...base,
+        ocupados: [aUtc(MARTES, '10:00', FUNES)],
+        inicio: aUtc(MARTES, '09:20', FUNES),
+      }),
+    ).toEqual({ ofrecible: true });
+  });
+
+  it('todo lo que la búsqueda ofrece se puede preparar', () => {
+    // El test que impide que las dos respuestas se separen: si un día
+    // `revisarInicio` dejara de aceptar algo que `horariosOfrecibles` ofrece, el
+    // cliente elegiría un horario de la lista y el sistema le diría que no
+    // existe. Se prueba sobre los dos servicios y con la agenda sucia.
+    const ocupados = [
+      aUtc(MARTES, '10:00', FUNES),
+      aUtc(MARTES, '14:40', FUNES),
+      aUtc(JUEVES, '09:20', FUNES),
+    ];
+
+    for (const servicio of [CORTE, TINTURA]) {
+      for (const preferencia of [{}, { fecha: MARTES }, { fecha: JUEVES, hora: '17:00' }]) {
+        const args = { servicio, ocupados, parametros: PARAMETROS, ahora: AHORA, preferencia };
+
+        for (const inicio of horariosOfrecibles(args)) {
+          expect(revisarInicio({ ...args, inicio })).toEqual({ ofrecible: true });
+        }
+      }
+    }
+  });
+
+  it('valida los parámetros igual que la búsqueda', () => {
+    expect(() =>
+      revisarInicio({
+        ...base,
+        parametros: { ...PARAMETROS, bloqueMinutos: 0 },
+        inicio: aUtc(MARTES, '09:20', FUNES),
+      }),
+    ).toThrow(/bloque/i);
+  });
+
+  it('un horario declarado mal cargado se nota acá también', () => {
+    expect(() =>
+      revisarInicio({
+        ...base,
+        servicio: { bloques: 1, horarios: [{ diaSemana: 2, hora: '25:00' }] },
+        inicio: aUtc(MARTES, '09:20', FUNES),
+      }),
+    ).toThrow(/25:00/);
   });
 });

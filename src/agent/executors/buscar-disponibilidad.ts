@@ -80,12 +80,12 @@ export type SalidaBuscarDisponibilidad =
    * ofrecer algo adentro de él.
    */
   | {
-    resultado: 'DIA_SIN_ATENCION';
-    servicio: ServicioBuscado;
-    horarios: HorarioOfrecido[];
-    /** Los días que sí, de 0 (domingo) a 6: el horario vigente del requisito. */
-    diasQueAtiende: number[];
-  }
+      resultado: 'DIA_SIN_ATENCION';
+      servicio: ServicioBuscado;
+      horarios: HorarioOfrecido[];
+      /** Los días que sí, de 0 (domingo) a 6: el horario vigente del requisito. */
+      diasQueAtiende: number[];
+    }
   /** No quedó nada en toda la ventana (RF-2.13). El compositor además deriva. */
   | { resultado: 'AGENDA_LLENA'; servicio: ServicioBuscado }
   /** La barbería no tiene servicios, o este no tiene horarios cargados (RF-2.14). */
@@ -97,11 +97,11 @@ export type SalidaBuscarDisponibilidad =
    * compositor necesita saber cuál.
    */
   | {
-    resultado: 'FECHA_FUERA_DE_VENTANA';
-    cuando: 'pasada' | 'muy_lejana';
-    /** El último día que sí se puede pedir, en fecha local. */
-    ultimaFecha: Fecha;
-  };
+      resultado: 'FECHA_FUERA_DE_VENTANA';
+      cuando: 'pasada' | 'muy_lejana';
+      /** El último día que sí se puede pedir, en fecha local. */
+      ultimaFecha: Fecha;
+    };
 
 export interface ContextoDisponibilidad {
   barberiaId: string;

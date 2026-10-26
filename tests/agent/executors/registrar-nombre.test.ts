@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { registrarNombre } from '../../../src/agent/executors/registrar-nombre';
+import { capitalizar, registrarNombre } from '../../../src/agent/executors/registrar-nombre';
 
 /**
  * Guardar cómo se llama el cliente (RF-1.4) y cambiarlo cuando lo pide
@@ -104,6 +104,40 @@ async function nombreDe(clienteId: string): Promise<string | null> {
   return cliente?.nombre ?? null;
 }
 
+describe('cómo queda escrito (lo que el barbero lee en el Calendar)', () => {
+  // Sin base: es una función pura. Lo que se guarda es lo que el barbero ve en
+  // el Calendar y lo que el agente usa para saludar, y en el celular casi nadie
+  // arranca con mayúscula.
+  it('la primera en mayúscula, que es como nadie escribe en el celular', () => {
+    expect(capitalizar('juan')).toBe('Juan');
+    expect(capitalizar('juan manuel')).toBe('Juan Manuel');
+  });
+
+  it('un nombre entero en mayúsculas se baja', () => {
+    // Pasa seguido entre los clientes más grandes, que son los que el barbero
+    // nombró como el caso difícil.
+    expect(capitalizar('JUAN')).toBe('Juan');
+    expect(capitalizar('JUAN CARLOS')).toBe('Juan Carlos');
+  });
+
+  it('las partículas de adentro quedan en minúscula', () => {
+    expect(capitalizar('juan de la torre')).toBe('Juan de la Torre');
+    expect(capitalizar('MARIA DEL CARMEN')).toBe('Maria del Carmen');
+  });
+
+  it('lo que vino con forma propia no se toca', () => {
+    // Una mayúscula adentro es una decisión de su dueño, no el teclado.
+    expect(capitalizar('McCarthy')).toBe('McCarthy');
+    expect(capitalizar('JP')).toBe('JP');
+    expect(capitalizar('Ana María')).toBe('Ana María');
+  });
+
+  it('el acento y la eñe también', () => {
+    expect(capitalizar('josé')).toBe('José');
+    expect(capitalizar('ñoño')).toBe('Ñoño');
+  });
+});
+
 describe('guardar el nombre (RF-1.4)', () => {
   prueba('lo deja en la fila del cliente', async () => {
     const salida = await registrarNombre(
@@ -114,6 +148,17 @@ describe('guardar el nombre (RF-1.4)', () => {
 
     expect(salida).toEqual({ resultado: 'ok', nombre: 'Mateo' });
     expect(await nombreDe(ids.sinNombre)).toBe('Mateo');
+  });
+
+  prueba('se guarda capitalizado, no como vino del teclado', async () => {
+    const salida = await registrarNombre(
+      prisma,
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre },
+      { nombre: 'juan' },
+    );
+
+    expect(salida).toEqual({ resultado: 'ok', nombre: 'Juan' });
+    expect(await nombreDe(ids.sinNombre)).toBe('Juan');
   });
 
   prueba('devuelve el nombre guardado, que es lo que el mensaje va a usar', async () => {

@@ -1,0 +1,223 @@
+import type { PrismaClient } from '@prisma/client';
+import { revisarInicio } from '../../domain/availability';
+import { crearTurno } from '../../domain/booking';
+import type { Politica } from '../../domain/policy';
+import { aLocal, type Fecha, type Hora } from '../../domain/time';
+import type { PropuestaPendiente } from '../../conversation/state';
+import type { HorarioOfrecido } from './buscar-disponibilidad';
+import {
+  alternativasA,
+  bloquesDelCandidato,
+  leerAgendaDelServicio,
+  olvidarPropuesta,
+  preferenciaDeAlternativas,
+  type BaseDePreparacion,
+  type PorqueNoValido,
+  type ServicioPropuesto,
+} from './preparar-turno';
+
+/**
+ * `confirmar_turno` (RF-3.2, RF-3.4, RF-3.6): el único punto del sistema que
+ * agenda un turno.
+ *
+ * **No tiene argumentos**, y eso es lo más importante de este archivo. El
+ * horario sale de la propuesta que dejó `preparar_turno` en la conversación, así
+ * que sin haberle mostrado el resumen al cliente no hay nada que confirmar: es
+ * D3, y es lo que convierte el "nada se crea sin confirmación explícita" de
+ * RF-3.6 en algo estructural en vez de una instrucción que el modelo puede
+ * saltearse. Con un `inicio` acá, una alucinación agendaría un turno real en la
+ * vida de alguien.
+ *
+ * La propuesta llega **por el contexto** y no se lee de la base: el orquestador
+ * ya la trae en `EstadoConversacion` —una función por ciclo, así que no puede
+ * estar vieja— y recibirla por parámetro deja fabricar una vencida en un test
+ * sin tocar nada. El botón de confirmar de T43 entra por este mismo punto sin
+ * pasar por Claude.
+ *
+ * **Revalida todo antes de escribir**, aunque `preparar_turno` ya lo hizo: entre
+ * el resumen y el sí del cliente pueden haber pasado horas. El barbero puede
+ * haber borrado ese renglón de su grilla, el horario puede haberse ocupado, o
+ * puede haber pasado tanto tiempo que ya no respeta la anticipación mínima. Lo
+ * que no revalida es que el cliente no tenga otro turno (RF-3.5): eso se
+ * decidió al preparar, y volver a frenarlo acá después de haberle mostrado el
+ * resumen sería cambiarle la respuesta a mitad de camino.
+ *
+ * **La doble reserva no la evita esta revalidación**, la evita el índice único
+ * de `BloqueOcupado` adentro de la transacción de `crearTurno` (D1): dos
+ * confirmaciones simultáneas pasan las dos la revisión y una sola escribe. La
+ * revalidación está para contestar bien, no para proteger; el candado es la
+ * base.
+ */
+
+export type BaseDeConfirmacion = BaseDePreparacion & Pick<PrismaClient, '$transaction'>;
+
+/** El turno agendado, con todo lo que va en la confirmación (RF-3.2, RF-3.3). */
+export interface TurnoConfirmado {
+  id: string;
+  /** El instante UTC, que es lo que quedó en la base. */
+  inicio: Date;
+  fecha: Fecha;
+  hora: Hora;
+  servicio: ServicioPropuesto;
+  direccion: string;
+  /** RF-3.3: el aviso de política va en la confirmación. El texto es del compositor. */
+  politica: Politica;
+  nombreTercero: string | null;
+}
+
+export type SalidaConfirmarTurno =
+  | {
+      resultado: 'ok';
+      turno: TurnoConfirmado;
+      /** RF-1.2: al cliente nuevo se le pide el nombre. RF-1.3: no condiciona nada. */
+      pedirNombre: boolean;
+    }
+  /** No hubo `preparar_turno` antes. Es el candado de D3. */
+  | { resultado: 'SIN_PROPUESTA' }
+  /** Pasó demasiado tiempo. Trae alternativas para no dejarlo sin salida. */
+  | {
+      resultado: 'PROPUESTA_VENCIDA';
+      servicio: ServicioPropuesto;
+      horarios: HorarioOfrecido[];
+    }
+  /** Se lo ganaron entre el resumen y el sí (RF-3.4), con alternativas cercanas. */
+  | { resultado: 'SLOT_OCUPADO'; servicio: ServicioPropuesto; horarios: HorarioOfrecido[] }
+  /** El horario dejó de existir en la grilla, o ya no está en la ventana. */
+  | {
+      resultado: 'SLOT_NO_VALIDO';
+      porque: PorqueNoValido;
+      servicio: ServicioPropuesto;
+      horarios: HorarioOfrecido[];
+    }
+  | { resultado: 'SERVICIO_INEXISTENTE' }
+  | { resultado: 'NEGOCIO_SIN_CONFIGURAR' };
+
+export interface ContextoConfirmarTurno {
+  barberiaId: string;
+  clienteId: string;
+  clienteNombre: string | null;
+  conversacionId: string;
+  /** Lo que dejó `preparar_turno`. Sin esto no se agenda (D3). */
+  propuesta: PropuestaPendiente | null;
+  ahora: Date;
+}
+
+export async function confirmarTurno(
+  db: BaseDeConfirmacion,
+  contexto: ContextoConfirmarTurno,
+): Promise<SalidaConfirmarTurno> {
+  const propuesta = contexto.propuesta;
+  if (propuesta === null) {
+    return { resultado: 'SIN_PROPUESTA' };
+  }
+
+  const lectura = await leerAgendaDelServicio(db, contexto.barberiaId, propuesta.servicioId);
+  if (!lectura.leida) {
+    await olvidarPropuesta(db, contexto.conversacionId);
+    return { resultado: lectura.resultado };
+  }
+
+  const datos = lectura.datos;
+  const local = aLocal(propuesta.inicio, datos.zona);
+
+  // Vencer es haber pasado, no estar justo en el límite: el borde exacto
+  // todavía confirma, igual que la anticipación mínima de la ventana.
+  if (propuesta.expiraEn.getTime() < contexto.ahora.getTime()) {
+    await olvidarPropuesta(db, contexto.conversacionId);
+
+    return {
+      resultado: 'PROPUESTA_VENCIDA',
+      servicio: datos.servicio,
+      horarios: await alternativasA(db, contexto, datos.servicio.id, {
+        fecha_preferida: local.fecha,
+        hora_preferida: local.hora,
+      }),
+    };
+  }
+
+  const revision = revisarInicio({
+    inicio: propuesta.inicio,
+    servicio: datos.agenda,
+    ocupados: await bloquesDelCandidato(db, contexto.barberiaId, propuesta.inicio, datos),
+    parametros: datos.parametros,
+    ahora: contexto.ahora,
+  });
+
+  if (!revision.ofrecible) {
+    await olvidarPropuesta(db, contexto.conversacionId);
+
+    if (revision.motivo === 'OCUPADO') {
+      return {
+        resultado: 'SLOT_OCUPADO',
+        servicio: datos.servicio,
+        horarios: await alternativasA(db, contexto, datos.servicio.id, {
+          fecha_preferida: local.fecha,
+          hora_preferida: local.hora,
+        }),
+      };
+    }
+
+    const porque: PorqueNoValido =
+      revision.motivo === 'FUERA_DE_LA_VENTANA' ? 'fuera_de_la_ventana' : 'fuera_de_la_grilla';
+
+    return {
+      resultado: 'SLOT_NO_VALIDO',
+      porque,
+      servicio: datos.servicio,
+      horarios: await alternativasA(
+        db,
+        contexto,
+        datos.servicio.id,
+        preferenciaDeAlternativas(local, porque),
+      ),
+    };
+  }
+
+  // Acá se escribe. El turno es de quien escribe aunque sea para otro (RF-3.7),
+  // y la duración y los bloques van por parámetro porque quien los leyó de la
+  // base fue `leerAgendaDelServicio`: el dominio no vuelve a consultar nada.
+  const creado = await crearTurno(db, {
+    barberiaId: contexto.barberiaId,
+    clienteId: contexto.clienteId,
+    servicioId: datos.servicio.id,
+    inicio: propuesta.inicio,
+    duracionMin: datos.servicio.duracionMin,
+    bloques: datos.agenda.bloques,
+    bloqueMinutos: datos.bloqueMinutos,
+    nombreTercero: propuesta.nombreTercero ?? null,
+  });
+
+  // Perdió la carrera contra otra confirmación: la transacción se deshizo y no
+  // quedó nada a medias. Lo que corresponde es ofrecerle lo más cercano.
+  if (!creado.ok) {
+    await olvidarPropuesta(db, contexto.conversacionId);
+
+    return {
+      resultado: 'SLOT_OCUPADO',
+      servicio: datos.servicio,
+      horarios: await alternativasA(db, contexto, datos.servicio.id, {
+        fecha_preferida: local.fecha,
+        hora_preferida: local.hora,
+      }),
+    };
+  }
+
+  // El turno existe: la propuesta ya no es una propuesta. Si quedara, un "dale"
+  // posterior intentaría confirmar lo mismo de nuevo.
+  await olvidarPropuesta(db, contexto.conversacionId);
+
+  return {
+    resultado: 'ok',
+    turno: {
+      id: creado.turno.id,
+      inicio: creado.turno.inicio,
+      fecha: local.fecha,
+      hora: local.hora,
+      servicio: datos.servicio,
+      direccion: datos.direccion,
+      politica: datos.politica,
+      nombreTercero: creado.turno.nombreTercero,
+    },
+    pedirNombre: contexto.clienteNombre === null,
+  };
+}

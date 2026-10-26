@@ -1,4 +1,5 @@
 import type { Ejecutor, ResultadoDeEjecucion } from '../../conversation/orchestrator';
+import { textoPolitica } from '../../domain/policy';
 import { esNombreDeHerramienta, HERRAMIENTAS_POR_NOMBRE } from '../tools';
 import {
   listarServicios,
@@ -17,6 +18,12 @@ import {
   type HorarioOfrecido,
   type SalidaBuscarDisponibilidad,
 } from './buscar-disponibilidad';
+import { prepararTurno, type BaseDePreparacion, type SalidaPrepararTurno } from './preparar-turno';
+import {
+  confirmarTurno,
+  type BaseDeConfirmacion,
+  type SalidaConfirmarTurno,
+} from './confirmar-turno';
 import { resultadoNoImplementada, TEXTO_NO_IMPLEMENTADA } from './pendientes';
 
 /**
@@ -38,7 +45,11 @@ import { resultadoNoImplementada, TEXTO_NO_IMPLEMENTADA } from './pendientes';
  * Este es el último borde antes de escribir en Postgres (principio 2).
  */
 
-export type BaseDeLosEjecutores = BaseDeServicios & BaseDeClientes & BaseDeDisponibilidad;
+export type BaseDeLosEjecutores = BaseDeServicios &
+  BaseDeClientes &
+  BaseDeDisponibilidad &
+  BaseDePreparacion &
+  BaseDeConfirmacion;
 
 /** Lo que va a `EventoAgente.resultado` cuando los argumentos no validan. */
 export const RESULTADO_ARGUMENTOS_INVALIDOS = 'ARGUMENTOS_INVALIDOS';
@@ -57,6 +68,15 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
     }
 
     const donde = { barberiaId: contexto.barberia.id, clienteId: contexto.cliente.id };
+
+    /** Lo que las dos mitades del turno necesitan del ciclo. */
+    const delTurno = {
+      barberiaId: contexto.barberia.id,
+      clienteId: contexto.cliente.id,
+      clienteNombre: contexto.cliente.nombre,
+      conversacionId: contexto.estado.id,
+      ahora: contexto.ahora,
+    };
 
     // El `switch` por nombre, con el esquema concreto en cada rama, es lo que
     // deja que los argumentos lleguen tipados al ejecutor sin un solo `as`: con
@@ -102,6 +122,29 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
         );
       }
 
+      case 'preparar_turno': {
+        const leido = HERRAMIENTAS_POR_NOMBRE.preparar_turno.argumentos.safeParse(
+          decision.argumentos,
+        );
+        if (!leido.success) return invalidos();
+
+        return aTexto(await prepararTurno(db, delTurno, leido.data));
+      }
+
+      case 'confirmar_turno': {
+        const leido = HERRAMIENTAS_POR_NOMBRE.confirmar_turno.argumentos.safeParse(
+          decision.argumentos,
+        );
+        if (!leido.success) return invalidos();
+
+        // La propuesta sale del estado que el ciclo ya leyó, no de los
+        // argumentos: esta herramienta no tiene ninguno, y eso es lo que hace
+        // imposible agendar sin haber mostrado el resumen antes (D3).
+        return aTexto(
+          await confirmarTurno(db, { ...delTurno, propuesta: contexto.estado.propuesta }),
+        );
+      }
+
       default:
         return { resultado: resultadoNoImplementada(funcion), texto: TEXTO_NO_IMPLEMENTADA };
     }
@@ -128,7 +171,11 @@ function invalidos(): ResultadoDeEjecucion {
  * ------------------------------------------------------------------------ */
 
 type SalidaDeUnEjecutor =
-  SalidaRegistrarNombre | SalidaListarServicios | SalidaBuscarDisponibilidad;
+  | SalidaRegistrarNombre
+  | SalidaListarServicios
+  | SalidaBuscarDisponibilidad
+  | SalidaPrepararTurno
+  | SalidaConfirmarTurno;
 
 function aTexto(salida: SalidaDeUnEjecutor): ResultadoDeEjecucion {
   if (salida.resultado === 'NEGOCIO_SIN_CONFIGURAR') {
@@ -176,6 +223,84 @@ function aTexto(salida: SalidaDeUnEjecutor): ResultadoDeEjecucion {
     };
   }
 
+  if (salida.resultado === 'SLOT_NO_VALIDO') {
+    const aviso =
+      salida.porque === 'fuera_de_la_ventana'
+        ? 'Para ese momento no puedo tomarte turno.'
+        : 'Ese horario no lo tengo.';
+
+    return { resultado: salida.resultado, texto: `${aviso} ${conLoQueHay(salida.horarios)}` };
+  }
+
+  if (salida.resultado === 'SLOT_OCUPADO') {
+    return {
+      resultado: salida.resultado,
+      texto: `Justo me lo ganaron. ${conLoQueHay(salida.horarios)}`,
+    };
+  }
+
+  if (salida.resultado === 'YA_TIENE_TURNO') {
+    return {
+      resultado: salida.resultado,
+      texto:
+        `Ya tenés turno para ${salida.turno.servicio.nombre} el ${salida.turno.fecha} ` +
+        `a las ${salida.turno.hora}. ¿Lo querés cambiar por este?`,
+    };
+  }
+
+  if (salida.resultado === 'SIN_PROPUESTA') {
+    return {
+      resultado: salida.resultado,
+      texto: '¿Qué turno querés que te confirme? Decime el día y te paso los horarios.',
+    };
+  }
+
+  if (salida.resultado === 'PROPUESTA_VENCIDA') {
+    return {
+      resultado: salida.resultado,
+      texto: `Ese horario ya quedó viejo. ${conLoQueHay(salida.horarios)}`,
+    };
+  }
+
+  if ('propuesta' in salida) {
+    const { propuesta } = salida;
+
+    // El aviso de que **no está reservado** va al final y en una línea aparte: el
+    // riesgo que esto evita es que el cliente vea el resumen, se olvide de
+    // confirmar y se presente igual. El texto definitivo es de T41.
+    //
+    // Acá **no se pide el nombre**: RF-1.2 lo pone al final del mensaje de
+    // confirmación, con el turno ya agendado. Pedirlo en el resumen le agrega
+    // un paso al que escribe por primera vez —que al principio son todos— y
+    // encima se lee como si faltara el nombre del tercero cuando el turno es
+    // para otro.
+    const lineas = [
+      `${propuesta.servicio.nombre} el ${propuesta.fecha} a las ${propuesta.hora}.`,
+      `${propuesta.servicio.duracionMin} min, ${enPesos(propuesta.servicio.precio)}. ` +
+        `${propuesta.direccion}.`,
+      textoPolitica(propuesta.politica),
+      propuesta.nombreTercero === null ? null : `El turno es para ${propuesta.nombreTercero}.`,
+      'Todavía NO te lo reservé: confirmame y queda tomado.',
+    ].filter((linea): linea is string => linea !== null);
+
+    return { resultado: salida.resultado, texto: lineas.join('\n') };
+  }
+
+  if ('turno' in salida) {
+    const { turno } = salida;
+    const lineas = [
+      `Listo, te lo tomé: ${turno.servicio.nombre} el ${turno.fecha} a las ${turno.hora}.`,
+      `${turno.servicio.duracionMin} min, ${enPesos(turno.servicio.precio)}. ${turno.direccion}.`,
+      textoPolitica(turno.politica),
+      turno.nombreTercero === null ? null : `El turno es para ${turno.nombreTercero}.`,
+      // El para qué adentro del pedido: es la única vez que se lo preguntamos,
+      // y el que entiende para qué sirve contesta.
+      salida.pedirNombre ? '¿Cómo te anoto? Te queda guardado para los próximos turnos.' : null,
+    ].filter((linea): linea is string => linea !== null);
+
+    return { resultado: salida.resultado, texto: lineas.join('\n') };
+  }
+
   if ('nombre' in salida) {
     return { resultado: salida.resultado, texto: `Listo, te anoto como ${salida.nombre}.` };
   }
@@ -188,6 +313,13 @@ function aTexto(salida: SalidaDeUnEjecutor): ResultadoDeEjecucion {
   }
 
   return { resultado: salida.resultado, texto: enTexto(salida.servicios) };
+}
+
+/** Lo que queda cuando el horario pedido no se puede. Sin alternativas, no se miente. */
+function conLoQueHay(horarios: HorarioOfrecido[]): string {
+  return horarios.length === 0
+    ? 'Y no me queda nada cerca, así que te paso con el barbero.'
+    : `Lo que tengo: ${enHorarios(horarios)}`;
 }
 
 /**

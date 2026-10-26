@@ -35,6 +35,9 @@ import { type Penalidad, calcularPenalidad } from './policy';
 /** Lo único que esta función necesita de Prisma: abrir una transacción. */
 export type BaseDeDatos = Pick<PrismaClient, '$transaction'>;
 
+/** Para consultar el turno del cliente, que no escribe nada. */
+export type BaseDeConsulta = Pick<PrismaClient, 'turno'>;
+
 /**
  * Lo que hace falta para escribir el turno. El servicio y la barbería llegan ya
  * resueltos —duración, bloques y tamaño de bloque— porque quien los consultó es
@@ -258,4 +261,77 @@ export async function cancelarTurno(
     const cancelado = await tx.turno.findUniqueOrThrow({ where: { id: turno.id } });
     return { ok: true, turno: cancelado, penalidad };
   });
+}
+
+/**
+ * El turno que el cliente tiene por delante, con lo que hace falta para
+ * contárselo.
+ */
+export interface TurnoDelCliente {
+  id: string;
+  /** Inicio en UTC. La fecha y la hora locales las arma el ejecutor. */
+  inicio: Date;
+  fin: Date;
+  /** RF-3.7: el turno es de quien escribe, y esto es para quién es. */
+  nombreTercero: string | null;
+  servicio: { id: string; nombre: string; precio: number; duracionMin: number };
+}
+
+/**
+ * El turno confirmado que el cliente tiene por delante, o `null` si no tiene
+ * ninguno.
+ *
+ * Lo usa `preparar_turno` para RF-3.5 —antes de dejar un segundo turno listo
+ * hay que decirle que ya tiene uno y ofrecerle cambiarlo— y `consultar_turno`
+ * para RF-4.1. Vive acá y no en un ejecutor porque las dos tareas la necesitan
+ * igual, y porque es la misma pregunta que `cancelarTurno` se hace adentro de su
+ * transacción: cuál es el próximo.
+ *
+ * El filtro lleva la barbería **y** el cliente: el turno que alguien tiene en
+ * otro negocio no existe para este, y nadie puede mirar el de otra persona.
+ *
+ * `ahora` entra por parámetro y no se lee el reloj acá, como en todo el dominio.
+ * El turno que arranca en este mismo minuto todavía cuenta, igual que en
+ * `cancelarTurno`: es el turno de ahora, no uno que pasó.
+ */
+export async function turnoFuturoActivo(
+  db: BaseDeConsulta,
+  datos: { barberiaId: string; clienteId: string; ahora: Date },
+): Promise<TurnoDelCliente | null> {
+  const { barberiaId, clienteId, ahora } = datos;
+
+  if (Number.isNaN(ahora.getTime())) {
+    throw new Error('El momento actual no es una fecha válida.');
+  }
+
+  // `findFirst` con el orden y no `findMany`: el índice `(clienteId, estado)`
+  // sirve el filtro y de ahí sale el más próximo. Si hubiera dos —RF-3.5 dice
+  // que no debería, pero la base los permite— el que importa es el que viene.
+  const turno = await db.turno.findFirst({
+    where: {
+      barberiaId,
+      clienteId,
+      estado: 'confirmado',
+      inicio: { gte: ahora },
+    },
+    orderBy: { inicio: 'asc' },
+    select: {
+      id: true,
+      inicio: true,
+      fin: true,
+      nombreTercero: true,
+      servicio: { select: { id: true, nombre: true, precio: true, duracionMin: true } },
+    },
+  });
+
+  if (turno === null) {
+    return null;
+  }
+
+  return {
+    ...turno,
+    // El precio es `Decimal` en la base y nadie de este lado quiere eso: se
+    // convierte en el borde, igual que en `listar_servicios`.
+    servicio: { ...turno.servicio, precio: turno.servicio.precio.toNumber() },
+  };
 }

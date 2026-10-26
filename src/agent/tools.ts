@@ -72,8 +72,10 @@ const servicioId = z.string().trim().min(1);
  * `buscar_disponibilidad`, así que lo que importa es tolerar que lo copie sin
  * los segundos y no que el patrón sepa cuántos días tiene febrero —el patrón
  * que genera zod para eso son cientos de caracteres que viajan en cada llamada—.
- * Lo que de verdad decide es la revalidación contra los horarios ofrecidos
- * (`SLOT_NO_VALIDO`, T37).
+ * Lo que de verdad decide es la revalidación de T37: que ese horario esté en la
+ * grilla que declaró el barbero, libre y dentro de la ventana (`SLOT_NO_VALIDO`,
+ * `SLOT_OCUPADO`). No se coteja contra la lista que se le ofreció, porque eso
+ * rechazaría "mejor once y media" cuando esa hora existe y está libre.
  *
  * El huso sí es obligatorio: sin él no se sabe si son las 10 de la barbería o
  * las 10 en UTC, que son tres horas de diferencia y otro turno.
@@ -118,9 +120,11 @@ export const HERRAMIENTAS_POR_NOMBRE = {
 
   buscar_disponibilidad: {
     descripcion:
-      'Los horarios libres de un servicio. Es la única manera de saber qué hay disponible: ' +
-      'nunca ofrezcas un horario que no haya salido de acá. Si el cliente dio alguna ' +
-      'preferencia, pasala; si no, mandá solo el servicio y se reparten.',
+      'Los horarios libres de un servicio, para cuando hay que ofrecerle opciones. Es la ' +
+      'única manera de saber qué hay disponible: nunca ofrezcas un horario que no haya ' +
+      'salido de acá. Si el cliente dio alguna preferencia, pasala; si no, mandá solo el ' +
+      'servicio y se reparten. **Si ya te dijo el servicio, el día y una hora concreta, no ' +
+      'uses esta: andá directo a `preparar_turno` con esa hora.**',
     argumentos: z.object({
       servicio_id: servicioId.describe(
         'El servicio que quiere, con el id de la lista del prompt o de `listar_servicios`.',
@@ -145,13 +149,20 @@ export const HERRAMIENTAS_POR_NOMBRE = {
     descripcion:
       'Deja un turno listo para confirmar y devuelve el resumen con precio, duración, ' +
       'dirección y la política de cancelación. **No agenda nada todavía**: después de ' +
-      'mostrarle el resumen y que el cliente diga que sí, llamá a `confirmar_turno`.',
+      'mostrarle el resumen y que el cliente diga que sí, llamá a `confirmar_turno`. ' +
+      'Usala apenas tengas el servicio y un horario, aunque no hayas buscado disponibilidad: ' +
+      'si el cliente ya te dijo qué quiere, qué día y a qué hora, **preparáselo en vez de ' +
+      'ofrecerle otros horarios**. Si esa hora no se puede, te lo dice y te da alternativas.',
     argumentos: z.object({
       servicio_id: servicioId.describe('El servicio que quiere.'),
       inicio: z
         .string()
         .regex(HORARIO)
-        .describe('Uno de los horarios que te devolvió `buscar_disponibilidad`, tal cual.'),
+        .describe(
+          'El horario que va a tomar, con huso. Puede ser uno de los que devolvió ' +
+            '`buscar_disponibilidad`, copiado tal cual, o la hora que el cliente pidió de ' +
+            'frente: se revisa contra la agenda del barbero antes de nada.',
+        ),
       nombre_tercero: nombreDePersona
         .optional()
         .describe('Solo si el turno es para otra persona: su nombre.'),

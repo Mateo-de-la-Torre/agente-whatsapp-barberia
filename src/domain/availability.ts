@@ -291,14 +291,55 @@ export interface ResultadoDisponibilidad {
   diaPedidoSinAtencion: boolean;
 }
 
+interface CandidatoOrdenado {
+  inicio: Date;
+  otroDia: number;
+  distancia: number;
+  /** Si cae en la hora pedida o después. */
+  desde: boolean;
+}
+
+/**
+ * Los más cercanos a la hora pedida, pero **con los dos lados representados**:
+ * el más cercano de todos, después el más cercano del otro lado, y de ahí en más
+ * por distancia.
+ *
+ * Por distancia sola, un hueco de un lado deja al cliente mirando tres horarios
+ * para el mismo lado. El que pide un corte a las 12 un jueves —el único día sin
+ * ese renglón, con la pausa del mediodía de por medio— recibe las 10:00, 10:40 y
+ * 11:20, todas antes, aunque las 14:00 estén exactamente a la misma distancia
+ * que las 10:00. Con un lugar de cada lado puede elegir si prefiere adelantarse
+ * o esperar, que es la decisión que de verdad está tomando.
+ *
+ * Solo se reserva **uno** y el resto sigue siendo lo más cercano: la cercanía
+ * sigue mandando, y si todo el lugar está de un lado se ofrece lo que hay.
+ */
+function conLosDosLados(porDistancia: CandidatoOrdenado[]): CandidatoOrdenado[] {
+  const masCercano = porDistancia[0];
+  if (masCercano === undefined) return porDistancia;
+
+  const delOtroLado = porDistancia.find((candidato) => candidato.desde !== masCercano.desde);
+  if (delOtroLado === undefined) return porDistancia;
+
+  return [
+    masCercano,
+    delOtroLado,
+    ...porDistancia.filter((candidato) => candidato !== masCercano && candidato !== delOtroLado),
+  ];
+}
+
 /**
  * Ordena los candidatos por cercanía a lo que pidió el cliente: primero el día
  * pedido, y dentro de cada grupo los más cercanos a la hora pedida (RF-2.11,
  * RF-2.12). El día pesa más que la hora: si pidió el jueves y hay lugar el
  * jueves, no se le ofrece el martes aunque la hora caiga mejor.
  *
- * Entra ordenado cronológicamente y `sort` es estable, así que a igual cercanía
- * gana el más temprano.
+ * Con día y hora pedidos, el día pedido se acomoda para que se vean los dos
+ * lados de esa hora: ver `conLosDosLados`. **Con hora pero sin día no se toca**,
+ * porque ahí la variedad ya la da el ir a buscar en otros días: a quien pide
+ * "a las siete y media" sin decir cuándo le sirve más ver esa hora en dos días
+ * que dos horas distintas del mismo. Sin hora, entra ordenado cronológicamente y
+ * `sort` es estable, así que el orden del día se mantiene.
  */
 function ordenarPorPreferencia(
   candidatos: Date[],
@@ -311,18 +352,33 @@ function ordenarPorPreferencia(
 
   const minutosPedidos = preferencia.hora === undefined ? null : aMinutosDelDia(preferencia.hora);
 
-  return candidatos
-    .map((inicio) => {
-      const local = aLocal(inicio, zona);
-      return {
-        inicio,
-        otroDia: preferencia.fecha !== undefined && local.fecha !== preferencia.fecha ? 1 : 0,
-        distancia:
-          minutosPedidos === null ? 0 : Math.abs(aMinutosDelDia(local.hora) - minutosPedidos),
-      };
-    })
-    .sort((a, b) => a.otroDia - b.otroDia || a.distancia - b.distancia)
-    .map((c) => c.inicio);
+  const conClaves: CandidatoOrdenado[] = candidatos.map((inicio) => {
+    const local = aLocal(inicio, zona);
+    const minutos = aMinutosDelDia(local.hora);
+
+    return {
+      inicio,
+      otroDia: preferencia.fecha !== undefined && local.fecha !== preferencia.fecha ? 1 : 0,
+      distancia: minutosPedidos === null ? 0 : Math.abs(minutos - minutosPedidos),
+      desde: minutosPedidos !== null && minutos >= minutosPedidos,
+    };
+  });
+
+  if (minutosPedidos === null) {
+    return conClaves.sort((a, b) => a.otroDia - b.otroDia).map((c) => c.inicio);
+  }
+
+  const porDistancia = conClaves.sort((a, b) => a.otroDia - b.otroDia || a.distancia - b.distancia);
+  if (preferencia.fecha === undefined) {
+    return porDistancia.map((c) => c.inicio);
+  }
+
+  // El día pedido primero, y ese grupo acomodado para que se vean los dos lados.
+  // El resto de los días queda por distancia: son el plan B.
+  const delDiaPedido = porDistancia.filter((candidato) => candidato.otroDia === 0);
+  const deOtrosDias = porDistancia.filter((candidato) => candidato.otroDia === 1);
+
+  return [...conLosDosLados(delDiaPedido), ...deOtrosDias].map((c) => c.inicio);
 }
 
 /**
@@ -542,4 +598,83 @@ export function evaluarDisponibilidad(args: ArgumentosDisponibilidad): Resultado
     motivo: horarios.length === 0 ? 'AGENDA_LLENA' : null,
     diaPedidoSinAtencion,
   };
+}
+
+/** Por qué un inicio puntual no se puede tomar. */
+export type MotivoNoOfrecible = 'FUERA_DE_LA_GRILLA' | 'FUERA_DE_LA_VENTANA' | 'OCUPADO';
+
+export type RevisionDeInicio =
+  { ofrecible: true } | { ofrecible: false; motivo: MotivoNoOfrecible };
+
+/**
+ * Si un horario puntual se puede tomar, y si no, por qué (T37).
+ *
+ * Es la vuelta de `evaluarDisponibilidad`: en vez de "¿qué le puedo ofrecer?",
+ * contesta "¿esto que me pidió se puede?". La necesita `preparar_turno`, que
+ * recibe un instante del modelo y tiene que revalidarlo antes de dejar un turno
+ * listo para confirmar, y después `confirmar_turno`, porque entre el resumen y
+ * el sí del cliente pueden haber pasado cosas.
+ *
+ * Vive acá y no en el ejecutor, y usa los mismos `ventana`, `instanteDe` y
+ * `bloquesQueOcupa` que la búsqueda, por lo mismo que `crearTurno` usa
+ * `bloquesQueOcupa` en vez de calcular los bloques por su cuenta: si las dos
+ * respuestas se separaran, se podría preparar un horario que el buscador nunca
+ * ofrecería, o rechazar uno que acaba de ofrecer. Hay un test que recorre todo
+ * lo que `horariosOfrecibles` devuelve y comprueba que esto lo acepte.
+ *
+ * Los tres motivos existen porque al cliente se le dicen cosas distintas: "ese
+ * horario no lo tengo", "para tan pronto/tan lejos no puedo" y "justo me lo
+ * ganaron, pero tengo estos". El último además trae alternativas, y el ejecutor
+ * es el que las consigue.
+ *
+ * `maxOfrecidos` no se usa para nada acá: viene porque los parámetros entran
+ * enteros, como en el resto del módulo.
+ */
+export function revisarInicio(args: ArgumentosDisponibilidad & { inicio: Date }): RevisionDeInicio {
+  const { inicio, servicio, ocupados, parametros, ahora } = args;
+  const zona = parametros.zonaHoraria;
+
+  validarAhora(ahora);
+  validarParametros(parametros);
+  validarServicio(servicio);
+
+  if (Number.isNaN(inicio.getTime())) {
+    return { ofrecible: false, motivo: 'FUERA_DE_LA_GRILLA' };
+  }
+
+  // La ida y vuelta por la zona, y no `getUTCHours`: un horario declarado es un
+  // día de la semana y una hora **locales** (RF-2.5, RF-2.15).
+  const local = aLocal(inicio, zona);
+
+  // Que el instante sea exactamente el de ese renglón, y no solo que caiga en la
+  // misma hora: así un inicio con segundos o milisegundos —que `bloquesQueOcupa`
+  // rechaza con una excepción, porque desalineado el índice único no ve la
+  // colisión— sale por acá como una respuesta y no como un error interno. El
+  // valor lo manda el modelo, así que tiene que ser contestable.
+  const canonico = instanteDe(local.fecha, local.hora, zona);
+  if (canonico === null || canonico.getTime() !== inicio.getTime()) {
+    return { ofrecible: false, motivo: 'FUERA_DE_LA_GRILLA' };
+  }
+
+  const declarado = servicio.horarios.some(
+    (horario) => horario.diaSemana === local.diaSemana && horario.hora === local.hora,
+  );
+  if (!declarado) {
+    return { ofrecible: false, motivo: 'FUERA_DE_LA_GRILLA' };
+  }
+
+  // La misma ventana que la búsqueda, inclusiva de los dos lados: lo que no se
+  // puede ofrecer tampoco se puede tomar.
+  const { desde, hasta } = ventana(ahora, parametros);
+  if (inicio.getTime() < desde || inicio.getTime() > hasta) {
+    return { ofrecible: false, motivo: 'FUERA_DE_LA_VENTANA' };
+  }
+
+  const tomados = bloquesTomados(ocupados);
+  const bloques = bloquesQueOcupa(inicio, servicio.bloques, parametros.bloqueMinutos);
+  if (bloques.some((bloque) => tomados.has(bloque.getTime()))) {
+    return { ofrecible: false, motivo: 'OCUPADO' };
+  }
+
+  return { ofrecible: true };
 }

@@ -231,6 +231,9 @@ describe('state.ts', () => {
         servicioId: 'srv-1',
         inicio: AHORA,
         expiraEn: AHORA,
+        // La propuesta que dejó la fila de prueba no trae tercero, y las
+        // guardadas antes de que esa clave existiera tampoco: se leen como null.
+        nombreTercero: null,
       });
       expect(estado.horariosOfrecidos).toEqual([AHORA]);
       expect((await fila(id)).repreguntas).toBe(2);
@@ -458,6 +461,7 @@ describe('state.ts', () => {
         servicioId: 'srv-corte',
         inicio: new Date('2027-05-05T13:00:00.000Z'),
         expiraEn: new Date('2027-05-04T13:10:00.000Z'),
+        nombreTercero: null,
       };
 
       await guardarPropuesta(prisma, id, propuesta);
@@ -467,6 +471,29 @@ describe('state.ts', () => {
         ahora: AHORA,
       });
       expect(estado.propuesta).toEqual(propuesta);
+    });
+
+    pruebaConBase('el nombre del tercero va y vuelve con la propuesta (RF-3.7)', async () => {
+      // `confirmar_turno` no tiene argumentos (D3), así que si el tercero no
+      // viajara acá se perdería entre el resumen y el sí del cliente, y el
+      // barbero vería un turno sin saber de quién es.
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      await guardarPropuesta(prisma, id, {
+        servicioId: 'srv-corte',
+        inicio: new Date('2027-05-05T13:00:00.000Z'),
+        expiraEn: new Date('2027-05-04T13:10:00.000Z'),
+        nombreTercero: 'Benja',
+      });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.propuesta?.nombreTercero).toBe('Benja');
     });
 
     pruebaConBase('guardar null la borra', async () => {

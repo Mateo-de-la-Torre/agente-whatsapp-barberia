@@ -14,6 +14,45 @@ import type { PrismaClient } from '@prisma/client';
 /** Lo único que este ejecutor necesita de Prisma. */
 export type BaseDeClientes = Pick<PrismaClient, 'cliente'>;
 
+/**
+ * Partículas que van en minúscula adentro de un nombre: "Juan de la Torre".
+ * Al principio no, que ahí son el nombre.
+ */
+const PARTICULAS = new Set(['de', 'del', 'la', 'las', 'los', 'y', 'da', 'di', 'van', 'von']);
+
+/**
+ * El nombre como lo va a leer el barbero en el Calendar, no como salió del
+ * teclado del celular: "juan" se guarda "Juan" y "JUAN CARLOS", "Juan Carlos".
+ *
+ * Toca **solo** lo que no es una decisión de quien escribe. Una palabra con una
+ * mayúscula adentro ya viene con forma propia —"McCarthy", "JP"— y se deja tal
+ * cual; el nombre entero en mayúsculas, en cambio, es la tecla trabada o el
+ * teclado del cliente más grande, que es justo el caso que el barbero marcó
+ * como difícil.
+ *
+ * Exportada porque se prueba sola: es la única parte de este ejecutor que no
+ * necesita Postgres para decir si está bien.
+ */
+export function capitalizar(nombre: string): string {
+  // Un nombre entero en mayúsculas se baja antes de capitalizar. "JP" no entra:
+  // dos letras pueden ser como alguien se llama, no un grito.
+  const letras = nombre.match(/\p{L}/gu) ?? [];
+  const base =
+    letras.length > 2 && nombre === nombre.toLocaleUpperCase('es')
+      ? nombre.toLocaleLowerCase('es')
+      : nombre;
+
+  return base
+    .split(' ')
+    .map((palabra, indice) => {
+      if (palabra !== palabra.toLocaleLowerCase('es')) return palabra;
+      if (indice > 0 && PARTICULAS.has(palabra)) return palabra;
+
+      return palabra.charAt(0).toLocaleUpperCase('es') + palabra.slice(1);
+    })
+    .join(' ');
+}
+
 export type SalidaRegistrarNombre =
   { resultado: 'ok'; nombre: string } | { resultado: 'NOMBRE_INVALIDO' };
 
@@ -26,8 +65,9 @@ export async function registrarNombre(
   // Claude ya venga recortado: este ejecutor también lo van a llamar los atajos
   // de T45, y un nombre a medio limpiar queda escrito para siempre en la agenda
   // del barbero. Lo de adentro no lo hace nadie más: el teclado del celular
-  // mete espacios de más y "Ana   María" se lee mal en el saludo.
-  const nombre = argumentos.nombre.trim().replace(/\s+/g, ' ');
+  // mete espacios de más y "Ana   María" se lee mal en el saludo, y lo mismo pasa
+  // con el "juan" en minúscula que termina en la agenda del barbero.
+  const nombre = capitalizar(argumentos.nombre.trim().replace(/\s+/g, ' '));
 
   // Solo puede pasar si alguien llamó sin validar: el esquema ya exige que
   // quede algo. Vale la rama igual, porque la alternativa es escribir un nombre

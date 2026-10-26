@@ -52,6 +52,14 @@ export interface PropuestaPendiente {
   inicio: Date;
   /** Hasta cuándo vale: después hay que volver a ofrecer (RF-3.6). */
   expiraEn: Date;
+  /**
+   * RF-3.7: para quién es el turno, cuando no es para quien escribe.
+   *
+   * Viaja en la propuesta porque `confirmar_turno` no tiene argumentos (D3): si
+   * no quedara guardado acá, el nombre del tercero se perdería entre el resumen
+   * y el sí del cliente, y el barbero vería un turno sin saber de quién es.
+   */
+  nombreTercero?: string | null;
 }
 
 export interface EstadoConversacion {
@@ -88,6 +96,9 @@ const esquemaPropuesta = z.object({
   servicioId: z.string().min(1),
   inicio: z.iso.datetime(),
   expiraEn: z.iso.datetime(),
+  // Opcional y nullable: las propuestas guardadas antes de que esta columna
+  // existiera no lo traen, y la mayoría de los turnos no son para un tercero.
+  nombreTercero: z.string().nullish(),
 });
 
 const esquemaHorarios = z.array(z.iso.datetime());
@@ -220,6 +231,7 @@ export async function guardarPropuesta(
               servicioId: propuesta.servicioId,
               inicio: propuesta.inicio.toISOString(),
               expiraEn: propuesta.expiraEn.toISOString(),
+              nombreTercero: propuesta.nombreTercero ?? null,
             },
     },
   });
@@ -260,6 +272,7 @@ function interpretarPropuesta(valor: Prisma.JsonValue): PropuestaPendiente | nul
     servicioId: leida.data.servicioId,
     inicio: new Date(leida.data.inicio),
     expiraEn: new Date(leida.data.expiraEn),
+    nombreTercero: leida.data.nombreTercero ?? null,
   };
 }
 

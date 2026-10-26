@@ -196,7 +196,8 @@ describe('formatearBienvenida', () => {
     // ejecuta de verdad contra la base y otra todavía no, y sin decirlo las
     // dos respuestas se parecen demasiado.
     expect(salida).toContain('T36');
-    expect(salida).toContain('T37-T39');
+    expect(salida).toContain('T37');
+    expect(salida).toContain('T38-T39');
     expect(salida).not.toContain('--claude');
   });
 
