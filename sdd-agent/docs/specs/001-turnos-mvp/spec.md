@@ -71,7 +71,7 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - RF-5.4 Cuando el cliente pide cambiar día u hora, el sistema deberá tratarlo como cancelación (con la misma política de anticipación) seguida de una nueva reserva, informando al cliente si la cancelación implica penalidad antes de proceder.
 
 ### RF-6 Derivación a humano (brief: 6, 7)
-- RF-6.1 Si un mensaje no puede mapearse con certeza a ninguna acción soportada (queja, pedido de hablar con una persona, pedido de servicio no cargado, insulto), entonces el sistema no deberá ejecutar ninguna acción sobre la agenda y deberá marcar la conversación como derivada (brief 7).
+- RF-6.1 Si un mensaje no puede mapearse con certeza a ninguna acción soportada (queja, pedido de hablar con una persona, insulto, insistencia con un servicio que no está cargado según RF-6.11), entonces el sistema no deberá ejecutar ninguna acción sobre la agenda y deberá marcar la conversación como derivada (brief 7).
 - RF-6.2 Si tras la cantidad configurada de repreguntas (por defecto 2) el sistema sigue sin poder determinar qué quiere el cliente, entonces deberá derivar la conversación en vez de seguir preguntando.
 - RF-6.3 Cuando una conversación se marca como derivada, el sistema deberá enviarle al cliente la tarjeta de contacto del barbero para que le escriba directamente, y decirle en una línea que de ahí en más lo atiende él.
 - RF-6.4 Cuando una conversación se marca como derivada, el sistema deberá avisarle al barbero con nombre, número y el último mensaje del cliente, aclarando que ese cliente le va a escribir y que cualquier turno suyo lo tiene que agendar él.
@@ -81,7 +81,7 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - RF-6.8 Cuando el cliente pregunta el precio de un servicio concreto, el sistema deberá responderlo y, en el mismo mensaje, ofrecerle avanzar hacia ese turno preguntándole por el día. El servicio ya quedó determinado por la pregunta, así que no se le vuelve a pedir que lo elija, y no se le pide ningún dato antes.
 - RF-6.9 Si el cliente pregunta por precios en general, sin nombrar un servicio, entonces el sistema deberá mostrarle la lista de servicios con sus precios y esperar a que elija uno.
 - RF-6.10 Si el cliente no responde a esa oferta o dice que no, entonces el sistema no deberá insistir ni volver a ofrecerla en esa conversación.
-- RF-6.11 El sistema deberá responder únicamente con los servicios y precios cargados; si el servicio no existe, aplicará RF-6.1.
+- RF-6.11 El sistema deberá responder únicamente con los servicios y precios cargados. Si el cliente pide uno que no está cargado, entonces deberá decirle que ese no se hace y ofrecerle los que sí están, **sin derivar**; solo si el cliente insiste con el servicio inexistente aplicará RF-6.1.
 - RF-6.12 Si el mensaje proviene del número del barbero, entonces el sistema no deberá tratarlo como cliente ni agendarle nada: responderá que esa función todavía no está disponible. *(El tratamiento real del número del barbero es la 001b.)*
 
 ## 5. Requisitos no funcionales
@@ -145,5 +145,6 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - Derivación: el agente le manda al cliente la tarjeta de contacto del barbero y deja de responderle; la conversación sigue entre ellos dos. Se descartó el relay a través del agente para el MVP. Se deriva por pedido del cliente, por mala intención, o cuando el pedido se alarga sin converger (RF-6.2).
 - Corte + barba: ocupa 1 bloque. En Fresha figura con 45 minutos, pero con turnos de 40 eso le consumía un segundo turno entero para usar 5 minutos. Los horarios de ese servicio quedan tal como los declaró el barbero, aunque a la tarde terminen un bloque antes que los del corte simple: es su preferencia, no una consecuencia de la duración.
 - Ocupación de servicios de 2 bloques: corre hacia adelante y hacia atrás (RF-2.7).
+- Servicio que no existe: **se ofrecen primero los que sí hay, y se deriva solo si el cliente insiste** (RF-6.11). La spec decía derivar de una, y en la prueba adversaria del 2026-10-26 el agente hizo exactamente eso: *"¿cuánto sale el alisado japonés?"* lo sacó del agente en el primer mensaje. Choca con lo que pidió el barbero —*"lo ideal sería que no se derive nunca"*— y encima le cierra la puerta a alguien que probablemente quería un corte. Un mensaje de más antes de derivar es gratis; la derivación no se puede deshacer hasta que venza. Se implementa en T46.
 
 **Pendientes (ver `sdd-agent/docs/datos-barberia.md`):** ninguno que bloquee esta spec. Quedan abiertos con el barbero si cobra el 50 % en la práctica y el volumen de turnos por día, que no afectan a ningún RF.

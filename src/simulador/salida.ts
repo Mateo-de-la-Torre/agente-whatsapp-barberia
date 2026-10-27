@@ -100,8 +100,9 @@ export function formatearBienvenida(datos: {
         'nombre y listar los servicios se ejecutan de verdad contra la base (T35), y los ' +
         'horarios libres salen de la grilla y de los turnos tomados (T36). Preparar y ' +
         'confirmar un turno **escriben en la agenda de verdad** (T37), y consultar y cancelar ' +
-        'también: **cancelar libera el horario de verdad** (T38). Derivar a un humano todavía ' +
-        'no está (T39). Nada sale por WhatsApp: se imprime acá (T44).',
+        'también: **cancelar libera el horario de verdad** (T38). Una queja o un pedido que no ' +
+        'mapea a nada deriva al barbero, y de ahí en más el agente no te contesta más (T39). ' +
+        'Nada sale por WhatsApp: se imprime acá (T44).',
   ];
 
   if (esAdministrador) {

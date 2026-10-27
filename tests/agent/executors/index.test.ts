@@ -2,7 +2,6 @@ import 'dotenv/config';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { crearEjecutor, RESULTADO_ARGUMENTOS_INVALIDOS } from '../../../src/agent/executors';
-import { resultadoNoImplementada } from '../../../src/agent/executors/pendientes';
 import type { ContextoDelAgente, DecisionDelAgente } from '../../../src/conversation/orchestrator';
 
 /**
@@ -266,22 +265,51 @@ describe('lo que llega mal no se ejecuta', () => {
   });
 });
 
-describe('lo que todavía no existe lo dice', () => {
-  for (const funcion of ['derivar_a_humano']) {
-    prueba(`${funcion} contesta que falta, sin tocar la base`, async () => {
-      const salida = await despachar(funcion, { servicio_id: ids.corte, confirmado: false });
-
-      expect(salida.resultado).toBe(resultadoNoImplementada(funcion));
-      expect(salida.texto.length).toBeGreaterThan(0);
+describe('derivar a un humano (T39)', () => {
+  /** Las otras pruebas del archivo no mirarían el plazo, pero sí lo heredarían. */
+  async function sinDerivar() {
+    await prisma.conversacion.update({
+      where: { id: ids.conversacion },
+      data: { derivadaHasta: null },
     });
   }
 
-  prueba('el resultado dice cuál falta, para que se vea en EventoAgente', async () => {
-    // Las filas de estas corridas se van a mezclar con las reales cuando se
-    // mida T51. Un resultado genérico las volvería indistinguibles de un ok.
-    const salida = await despachar('derivar_a_humano');
+  prueba('derivar_a_humano deja la conversación derivada de verdad (RF-6.1)', async () => {
+    await sinDerivar();
 
-    expect(salida.resultado).toContain('derivar_a_humano');
+    const salida = await despachar('derivar_a_humano', { motivo: 'se queja del precio' });
+
+    expect(salida.resultado).toBe('DERIVADA');
+    const conversacion = await prisma.conversacion.findUniqueOrThrow({
+      where: { id: ids.conversacion },
+    });
+    // Doce horas después del martes 10:00 de Funes, que es el reloj del archivo.
+    expect(conversacion.derivadaHasta).toEqual(new Date('2027-05-05T01:00:00.000Z'));
+    await sinDerivar();
+  });
+
+  prueba('el texto le dice a dónde escribir, y no le repite el motivo', async () => {
+    await sinDerivar();
+
+    const salida = await despachar('derivar_a_humano', {
+      motivo: 'insultó y pidió hablar con una persona',
+    });
+
+    expect(salida.texto).toContain('543415559301');
+    expect(salida.texto).not.toContain('insultó');
+    await sinDerivar();
+  });
+
+  prueba('sin el motivo no valida y no deriva nada', async () => {
+    await sinDerivar();
+
+    const salida = await despachar('derivar_a_humano', {});
+
+    expect(salida.resultado).toBe(RESULTADO_ARGUMENTOS_INVALIDOS);
+    const conversacion = await prisma.conversacion.findUniqueOrThrow({
+      where: { id: ids.conversacion },
+    });
+    expect(conversacion.derivadaHasta).toBeNull();
   });
 });
 

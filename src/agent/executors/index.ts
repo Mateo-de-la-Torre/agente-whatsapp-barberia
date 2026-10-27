@@ -34,7 +34,7 @@ import {
   type BaseDeCancelacion,
   type SalidaCancelarTurno,
 } from './cancelar-turno';
-import { resultadoNoImplementada, TEXTO_NO_IMPLEMENTADA } from './pendientes';
+import { derivarAHumano, type BaseDeDerivacion, type SalidaDerivar } from './derivar';
 
 /**
  * El despachador: de "el modelo pidió una función" a "se hizo", pasando por la
@@ -61,7 +61,8 @@ export type BaseDeLosEjecutores = BaseDeServicios &
   BaseDePreparacion &
   BaseDeConfirmacion &
   BaseDeTurnoDelCliente &
-  BaseDeCancelacion;
+  BaseDeCancelacion &
+  BaseDeDerivacion;
 
 /** Lo que va a `EventoAgente.resultado` cuando los argumentos no validan. */
 export const RESULTADO_ARGUMENTOS_INVALIDOS = 'ARGUMENTOS_INVALIDOS';
@@ -180,8 +181,33 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
         return aTexto(await cancelarTurnoDelCliente(db, sobreSuTurno, leido.data));
       }
 
+      case 'derivar_a_humano': {
+        const leido = HERRAMIENTAS_POR_NOMBRE.derivar_a_humano.argumentos.safeParse(
+          decision.argumentos,
+        );
+        if (!leido.success) return invalidos();
+
+        // La conversación y no el cliente: lo que se deriva es el chat, y es el
+        // único ejecutor que no necesita saber quién escribió.
+        return aTexto(
+          await derivarAHumano(
+            db,
+            {
+              barberiaId: contexto.barberia.id,
+              conversacionId: contexto.estado.id,
+              ahora: contexto.ahora,
+            },
+            leido.data,
+          ),
+        );
+      }
+
       default:
-        return { resultado: resultadoNoImplementada(funcion), texto: TEXTO_NO_IMPLEMENTADA };
+        // Con las ocho ramas puestas, acá `funcion` es `never`: ya no queda
+        // herramienta sin ejecutor. El día que `tools.ts` sume una novena y se
+        // olvide de esto, no compila — que es el único momento en que ese
+        // olvido se puede atajar gratis, antes de que un cliente lo encuentre.
+        return sinEjecutor(funcion);
     }
   };
 }
@@ -195,6 +221,11 @@ function invalidos(): ResultadoDeEjecucion {
     resultado: RESULTADO_ARGUMENTOS_INVALIDOS,
     texto: 'No me quedó claro eso último. ¿Me lo escribís de nuevo?',
   };
+}
+
+/** El `default` del `switch`, hoy inalcanzable. Ver el comentario de ahí. */
+function sinEjecutor(funcion: never): never {
+  throw new Error(`se pidió ejecutar \`${String(funcion)}\`, que no tiene ejecutor.`);
 }
 
 /* ------------------------------------------------------------------------ *
@@ -212,7 +243,8 @@ type SalidaDeUnEjecutor =
   | SalidaPrepararTurno
   | SalidaConfirmarTurno
   | SalidaConsultarTurno
-  | SalidaCancelarTurno;
+  | SalidaCancelarTurno
+  | SalidaDerivar;
 
 function aTexto(salida: SalidaDeUnEjecutor): ResultadoDeEjecucion {
   if (salida.resultado === 'NEGOCIO_SIN_CONFIGURAR') {
@@ -358,6 +390,23 @@ function aTexto(salida: SalidaDeUnEjecutor): ResultadoDeEjecucion {
     return {
       resultado: salida.resultado,
       texto: `Listo, cancelé el turno del ${turno.fecha} a las ${turno.hora}.${cargo}`,
+    };
+  }
+
+  if (salida.resultado === 'DERIVADA') {
+    // El número va en el texto porque la tarjeta de contacto de RF-6.3 llega
+    // con T47 y necesita T44: hasta entonces, decirle "te paso con el barbero"
+    // sin decirle a dónde escribir lo deja sin salida. Es el teléfono de la
+    // base, no uno inventado.
+    //
+    // **El motivo no se le dice al cliente.** Es para el barbero (RF-6.4), y
+    // puede traer el nombre de una persona o lo que el cliente escribió de mal
+    // modo; repetírselo no ayuda a nadie.
+    return {
+      resultado: salida.resultado,
+      texto:
+        'Esto te lo resuelve mejor el barbero: escribile al ' +
+        `${salida.telefonoDelBarbero}, de acá en más te atiende él.`,
     };
   }
 
