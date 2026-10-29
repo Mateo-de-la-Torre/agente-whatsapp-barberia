@@ -1,3 +1,4 @@
+import type { PropuestaPendiente } from '../conversation/state';
 import { type Politica, textoPolitica } from '../domain/policy';
 import { aLocal, type InstanteLocal } from '../domain/time';
 
@@ -79,9 +80,12 @@ export function armarSystemPrompt(datos: {
   barberia: BarberiaDelPrompt;
   servicios: ServicioDelPrompt[];
   ahora: Date;
+  /** La que dejó `preparar_turno` y todavía espera el sí (T40). */
+  propuesta?: PropuestaPendiente | null;
 }): string {
   const { barberia, servicios, ahora } = datos;
   const local = aLocal(ahora, barberia.zonaHoraria);
+  const esperando = textoPropuesta(datos.propuesta ?? null, { barberia, servicios, ahora });
 
   return [
     `Sos el asistente de WhatsApp de ${barberia.nombre}, en ${barberia.direccion}. Los clientes ` +
@@ -124,7 +128,47 @@ export function armarSystemPrompt(datos: {
       'el cargo si corresponde y esperando el sí— y recién ahí preparale el nuevo. Al revés se ' +
       'queda sin nada si el horario nuevo no estaba, y mientras el turno viejo siga en pie no ' +
       'se puede preparar otro.',
-  ].join('\n\n');
+
+    esperando,
+  ]
+    .filter((bloque): bloque is string => bloque !== null)
+    .join('\n\n');
+}
+
+/**
+ * La propuesta que está esperando el sí.
+ *
+ * Es el segundo lado del arreglo de T40: el historial ya le cuenta al modelo que
+ * `preparar_turno` corrió, y esto se lo dice **desde el estado**, que es la
+ * fuente de verdad y el que aguanta cuando la ventana del historial se come la
+ * llamada. Las dos señales no se pueden contradecir porque esta sale de
+ * Postgres, y el ejecutor valida igual contra `estado.propuesta` (D3).
+ *
+ * Se omite en tres casos, y los tres por el mismo motivo —no invitar al modelo a
+ * ofrecer algo que no se puede tomar—: sin propuesta, con una vencida (RF-3.6,
+ * confirmarla daría `PROPUESTA_VENCIDA`) y si el servicio ya no está en la lista
+ * porque el barbero lo dio de baja en el medio.
+ */
+function textoPropuesta(
+  propuesta: PropuestaPendiente | null,
+  datos: { barberia: BarberiaDelPrompt; servicios: ServicioDelPrompt[]; ahora: Date },
+): string | null {
+  if (propuesta === null) return null;
+  if (propuesta.expiraEn.getTime() <= datos.ahora.getTime()) return null;
+
+  const servicio = datos.servicios.find((candidato) => candidato.id === propuesta.servicioId);
+  if (servicio === undefined) return null;
+
+  const local = aLocal(propuesta.inicio, datos.barberia.zonaHoraria);
+
+  return (
+    'UN TURNO ESPERANDO EL SÍ\n' +
+    `Ya le mostraste el resumen de ${servicio.nombre} para el ${fechaEnPalabras(local)} a las ` +
+    `${local.hora} y **todavía no está reservado**: está esperando que el cliente confirme.\n` +
+    'Si dice que sí —"dale", "confirmá", "listo"—, llamá a `confirmar_turno`, que no lleva ' +
+    'argumentos. No vuelvas a llamar a `preparar_turno` con lo mismo: eso solo repite el ' +
+    'resumen y el turno nunca queda tomado. Si quiere otro día u otro horario, buscá de nuevo.'
+  );
 }
 
 const SIN_SERVICIOS =

@@ -1,5 +1,7 @@
 import express from 'express';
-import { agenteFalso, ejecutorFalso } from './agent/agente.falso';
+import { crearAgenteDeClaude, crearClienteDelSdk } from './agent/claude.client';
+import { leerDatosDeLaBarberia } from './agent/datos';
+import { crearEjecutor } from './agent/executors';
 import { env } from './config/env';
 import { anotarEnBandeja } from './conversation/bandeja';
 import { cerrarColaBandeja, encolar } from './conversation/inbox.queue';
@@ -37,6 +39,21 @@ app.use(
 );
 
 /**
+ * El agente de verdad (T40), armado una sola vez.
+ *
+ * Fuera de `correrCiclo` a propósito: el cliente del SDK mantiene su pool de
+ * conexiones, y rearmarlo en cada mensaje tiraría ese pool a la basura. La
+ * clave sale de `env.ts`, que ya la exige al arrancar: si falta, el servidor no
+ * levanta y el error la nombra, en vez de descubrirlo con el primer cliente que
+ * escriba.
+ */
+const agente = crearAgenteDeClaude({
+  mensajes: crearClienteDelSdk({ apiKey: env.anthropicApiKey }),
+  leerDatos: leerDatosDeLaBarberia(prisma),
+  modelo: env.anthropicModel,
+});
+
+/**
  * Un ciclo para la conversación que el worker levantó de la cola.
  *
  * Acá se juntan las dos mitades: el job trae la conversación —barbería y
@@ -60,10 +77,10 @@ async function correrCiclo(clave: ClaveConversacion, ciclo: { sesionNueva: boole
   return ejecutarCiclo(
     {
       db: prisma,
-      // Los tres maniquíes de T29: el agente hasta T40, el ejecutor hasta
-      // T35–T39 y el envío hasta T44.
-      agente: agenteFalso(),
-      ejecutar: ejecutorFalso(),
+      agente,
+      ejecutar: crearEjecutor(prisma),
+      // El último maniquí de T29. Hasta T44 la respuesta se imprime: el número
+      // de WhatsApp todavía no existe (T52) y nada sale para afuera.
       enviar: async (telefono, texto) => {
         console.log(`[enviar] (todavía no sale de verdad, T44) a ${telefono}: ${texto}`);
       },

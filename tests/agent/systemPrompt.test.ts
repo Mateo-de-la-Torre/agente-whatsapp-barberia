@@ -455,3 +455,57 @@ describe('el orden para cambiar un turno de día (RF-5.4, T38)', () => {
     expect(prompt).toMatch(/recién ahí preparale el nuevo/i);
   });
 });
+
+describe('la propuesta que está esperando el sí (T40)', () => {
+  /** Lo que `preparar_turno` dejó guardado: lunes 19 a las 10:00 de Funes. */
+  const PROPUESTA = {
+    servicioId: 'srv-1',
+    inicio: new Date('2026-10-19T13:00:00.000Z'),
+    expiraEn: new Date('2026-10-18T18:00:00.000Z'),
+  };
+
+  function conPropuesta(propuesta: typeof PROPUESTA | null, ahora = AHORA): string {
+    return armarSystemPrompt({ barberia: FUNES, servicios: SERVICIOS, ahora, propuesta });
+  }
+
+  it('la nombra con su servicio, su día y su hora local', () => {
+    // La segunda señal del arreglo de T37, y la que aguanta cuando la ventana
+    // del historial se come la llamada: la propuesta está en Postgres y el
+    // ciclo ya la lee, así que decirla cuesta una línea.
+    const prompt = conPropuesta(PROPUESTA);
+
+    expect(prompt).toContain('UN TURNO ESPERANDO EL SÍ');
+    expect(prompt).toContain('Corte de pelo');
+    expect(prompt).toContain('lunes 19 de octubre');
+    expect(prompt).toContain('10:00');
+  });
+
+  it('dice que para tomarlo va confirmar_turno, no otro preparar_turno', () => {
+    // Es exactamente el error que se vio contra la API: a "sí, confirmame"
+    // contestaba con un `preparar_turno` nuevo, con los mismos argumentos.
+    expect(conPropuesta(PROPUESTA)).toMatch(/confirmar_turno/);
+  });
+
+  it('sin propuesta no dice nada de eso', () => {
+    const prompt = conPropuesta(null);
+
+    expect(prompt).not.toMatch(/confirmar_turno/);
+    expect(prompt).not.toContain('UN TURNO ESPERANDO EL SÍ');
+  });
+
+  it('una propuesta vencida no se nombra', () => {
+    // Confirmarla daría PROPUESTA_VENCIDA (RF-3.6). Nombrarla sería invitar al
+    // modelo a ofrecer un horario que ya no se puede tomar.
+    const prompt = conPropuesta(PROPUESTA, new Date('2026-10-18T18:00:01Z'));
+
+    expect(prompt).not.toMatch(/confirmar_turno/);
+  });
+
+  it('si el servicio ya no está en la lista, no se nombra', () => {
+    // El barbero lo dio de baja entre el resumen y el sí. Sin nombre no se
+    // puede armar la línea, y el ejecutor va a frenar igual.
+    const prompt = conPropuesta({ ...PROPUESTA, servicioId: 'srv-borrado' });
+
+    expect(prompt).not.toMatch(/confirmar_turno/);
+  });
+});

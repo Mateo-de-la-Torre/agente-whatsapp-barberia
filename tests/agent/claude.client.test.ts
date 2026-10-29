@@ -305,6 +305,27 @@ describe('lo que se le manda al modelo', () => {
     expect(todo).not.toContain('1760000000000');
   });
 
+  it('el prompt lleva la propuesta que está esperando el sí (T40)', async () => {
+    // El estado lo lee el ciclo, no el agente: lo único que hace falta es que
+    // viaje hasta el prompt. Sin esto, el modelo no sabe que hay algo que
+    // confirmar y a "sí, dale" vuelve a pedir `preparar_turno`.
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('dale!')] }));
+
+    await agente({
+      ...CONTEXTO,
+      estado: {
+        ...CONTEXTO.estado,
+        propuesta: {
+          servicioId: 'srv-corte',
+          inicio: new Date('2026-10-19T13:00:00.000Z'),
+          expiraEn: new Date('2026-10-18T18:00:00.000Z'),
+        },
+      },
+    });
+
+    expect(pedido().system).toContain('confirmar_turno');
+  });
+
   it('llama una sola vez por ciclo', async () => {
     // El ciclo registra un `EventoAgente` con una latencia; dos llamadas
     // adentro serían el doble de espera y de gasto sin que se note en la fila.
@@ -364,6 +385,105 @@ describe('el historial que la API no acepta', () => {
 
   it('un historial vacío tampoco', () => {
     expect(() => aMensajesDeClaude([])).toThrow(ErrorDeClaude);
+  });
+});
+
+describe('las llamadas a herramientas del historial (T40)', () => {
+  const LLAMADA = {
+    rol: 'herramienta',
+    funcion: 'preparar_turno',
+    argumentos: { servicio_id: 'srv-corte', inicio: '2027-05-04T17:00:00-03:00' },
+    resultado: 'PROPUESTA',
+    texto: 'Corte de pelo el martes a las 14:00. Confirmame y queda tomado.',
+    en: 2,
+  } as const;
+
+  it('viaja como los tres mensajes de la API, en orden', () => {
+    // Es el arreglo del hallazgo de T37: sin el `tool_use` y su `tool_result`,
+    // desde el lado del modelo `preparar_turno` nunca corrió, así que a "sí,
+    // confirmame" volvía a pedir la herramienta que deja el turno listo.
+    const mensajes = aMensajesDeClaude([
+      { rol: 'cliente', texto: 'el martes a las 2', en: 1, waMessageId: 'wamid.1' },
+      LLAMADA,
+      { rol: 'cliente', texto: 'sí, confirmame', en: 3, waMessageId: 'wamid.2' },
+    ]);
+
+    expect(mensajes).toHaveLength(5);
+    expect(mensajes[0]).toEqual({ role: 'user', content: 'el martes a las 2' });
+
+    const pedido = mensajes[1];
+    expect(pedido?.role).toBe('assistant');
+    const bloquePedido = (pedido?.content as Anthropic.ContentBlockParam[])[0];
+    expect(bloquePedido).toMatchObject({
+      type: 'tool_use',
+      name: 'preparar_turno',
+      input: { servicio_id: 'srv-corte', inicio: '2027-05-04T17:00:00-03:00' },
+    });
+
+    const vuelta = mensajes[2];
+    expect(vuelta?.role).toBe('user');
+    expect((vuelta?.content as Anthropic.ContentBlockParam[])[0]).toMatchObject({
+      type: 'tool_result',
+      content: 'PROPUESTA',
+    });
+
+    expect(mensajes[3]).toEqual({ role: 'assistant', content: LLAMADA.texto });
+    expect(mensajes[4]).toEqual({ role: 'user', content: 'sí, confirmame' });
+  });
+
+  it('el id del pedido y el del resultado son el mismo', () => {
+    // La API rechaza la llamada entera si no coinciden. No hace falta que sea
+    // el id que devolvió el modelo —no se guarda— sino que cierre acá adentro.
+    const mensajes = aMensajesDeClaude([
+      { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
+      LLAMADA,
+    ]);
+
+    const pedido = (mensajes[1]?.content as Anthropic.ToolUseBlockParam[])[0];
+    const vuelta = (mensajes[2]?.content as Anthropic.ToolResultBlockParam[])[0];
+
+    expect(pedido?.id).toBeTruthy();
+    expect(vuelta?.tool_use_id).toBe(pedido?.id);
+  });
+
+  it('dos llamadas en la misma conversación no comparten el id', () => {
+    const mensajes = aMensajesDeClaude([
+      { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
+      LLAMADA,
+      { ...LLAMADA, funcion: 'confirmar_turno', argumentos: {}, resultado: 'ok', en: 4 },
+    ]);
+
+    const primera = (mensajes[1]?.content as Anthropic.ToolUseBlockParam[])[0];
+    const segunda = (mensajes[4]?.content as Anthropic.ToolUseBlockParam[])[0];
+
+    expect(primera?.id).not.toBe(segunda?.id);
+  });
+
+  it('sin texto, viajan solo el pedido y el resultado', () => {
+    // El texto lo arma el ejecutor y nunca está vacío, pero un `content: ""`
+    // hace fallar la llamada entera, así que no se manda.
+    const mensajes = aMensajesDeClaude([
+      { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
+      { ...LLAMADA, texto: '  ' },
+    ]);
+
+    expect(mensajes).toHaveLength(3);
+    expect(mensajes[2]?.role).toBe('user');
+  });
+
+  it('una llamada antes del primer mensaje del cliente se descarta', () => {
+    // Misma regla que para los mensajes del agente: el primero tiene que ser
+    // del cliente, y el `tool_result` cuenta como `user` pero no es del cliente.
+    const mensajes = aMensajesDeClaude([
+      { ...LLAMADA, en: 1 },
+      { rol: 'cliente', texto: 'hola', en: 2, waMessageId: 'wamid.1' },
+    ]);
+
+    expect(mensajes).toEqual([{ role: 'user', content: 'hola' }]);
+  });
+
+  it('un historial de pura herramienta no se puede mandar', () => {
+    expect(() => aMensajesDeClaude([LLAMADA])).toThrow(ErrorDeClaude);
   });
 });
 

@@ -56,7 +56,42 @@ const esquemaMensaje = z.object({
   waMessageId: z.string().optional(),
 });
 
+/**
+ * Una llamada a una herramienta, con su resultado y el texto que vio el cliente.
+ *
+ * **Las tres cosas en una sola entrada, a propósito.** La API exige que cada
+ * `tool_use` vaya seguido de su `tool_result`, y esta lista se recorta a
+ * `MAXIMO_MENSAJES` por la punta vieja: con una entrada por bloque, el recorte
+ * podría dejar el pedido sin su resultado y la llamada entera fallaría con un
+ * 400 —el cliente sin respuesta por algo que no tiene nada que ver con él—.
+ * Junta no se puede partir, y además ocupa un lugar de la ventana en vez de
+ * tres. Los tres mensajes de la API se arman al convertir (T40).
+ */
+const esquemaLlamada = z.object({
+  rol: z.literal('herramienta'),
+  funcion: z.string().min(1),
+  /** Los que devolvió el modelo, ya validados por el despachador. */
+  argumentos: z.record(z.string(), z.unknown()),
+  /** El código que fue a `EventoAgente.resultado`: `ok`, `SLOT_OCUPADO`… */
+  resultado: z.string().min(1),
+  /** Lo que se le respondió al cliente después de ejecutar. */
+  texto: z.string(),
+  en: z.number().int().positive(),
+});
+
+/**
+ * Las dos formas, en una unión y no reemplazando a la vieja: al desplegar T40,
+ * lo que ya está en Redis tiene la forma de antes y vive 48 h más. Si el
+ * esquema la rechazara, `interpretar` saltearía esas entradas como ilegibles y
+ * cualquier conversación en curso perdería su contexto.
+ */
+const esquemaEntrada = z.union([esquemaMensaje, esquemaLlamada]);
+
 export type MensajeDelHistorial = z.infer<typeof esquemaMensaje>;
+export type LlamadaDelHistorial = z.infer<typeof esquemaLlamada>;
+
+/** Una línea del intercambio: un mensaje de alguno de los dos, o una llamada. */
+export type EntradaDelHistorial = z.infer<typeof esquemaEntrada>;
 
 /** Lo que devuelve el alta de un mensaje del cliente. */
 export type AltaDeMensaje =
@@ -73,7 +108,7 @@ export type AltaDeMensaje =
 
 export interface HistorialLeido {
   /** Los mensajes legibles, del más viejo al más nuevo. */
-  mensajes: MensajeDelHistorial[];
+  mensajes: EntradaDelHistorial[];
   /**
    * La clave no existe: nunca hubo conversación, o venció por inactividad.
    *
@@ -143,11 +178,32 @@ export async function agregarDelAgente(clave: ClaveConversacion, texto: string):
   await empujar(clave, { rol: 'agente', texto, en: Date.now() });
 }
 
+/**
+ * Guarda que se ejecutó una herramienta: qué se pidió, qué contestó y qué leyó
+ * el cliente.
+ *
+ * Es lo que hace que el modelo sepa, en el mensaje siguiente, que la función ya
+ * corrió. Sin esto el historial solo tenía el texto, y desde el lado del modelo
+ * `preparar_turno` nunca había pasado: a "sí, confirmame" volvía a pedirla
+ * (hallazgo de T37).
+ */
+export async function agregarLlamada(
+  clave: ClaveConversacion,
+  llamada: {
+    funcion: string;
+    argumentos: Record<string, unknown>;
+    resultado: string;
+    texto: string;
+  },
+): Promise<void> {
+  await empujar(clave, { rol: 'herramienta', ...llamada, en: Date.now() });
+}
+
 /** El intercambio tal como está, y si la conversación existía. */
 export async function leerHistorial(clave: ClaveConversacion): Promise<HistorialLeido> {
   const crudos = await redis.lrange(claveHistorial(clave), 0, -1);
 
-  const mensajes: MensajeDelHistorial[] = [];
+  const mensajes: EntradaDelHistorial[] = [];
   crudos.forEach((crudo, posicion) => {
     const mensaje = interpretar(crudo, posicion);
     if (mensaje !== undefined) mensajes.push(mensaje);
@@ -169,7 +225,7 @@ export async function leerHistorial(clave: ClaveConversacion): Promise<Historial
  * borra las listas vacías. Sale gratis y es atómico, a diferencia de preguntar
  * con un `EXISTS` antes.
  */
-async function empujar(clave: ClaveConversacion, mensaje: MensajeDelHistorial): Promise<number> {
+async function empujar(clave: ClaveConversacion, mensaje: EntradaDelHistorial): Promise<number> {
   const k = claveHistorial(clave);
 
   const respuestas = await redis
@@ -194,7 +250,7 @@ async function empujar(clave: ClaveConversacion, mensaje: MensajeDelHistorial): 
 }
 
 /** Una entrada de la lista, o `undefined` si no se puede leer. */
-function interpretar(crudo: string, posicion: number): MensajeDelHistorial | undefined {
+function interpretar(crudo: string, posicion: number): EntradaDelHistorial | undefined {
   let json: unknown;
   try {
     json = JSON.parse(crudo);
@@ -202,7 +258,7 @@ function interpretar(crudo: string, posicion: number): MensajeDelHistorial | und
     json = undefined;
   }
 
-  const resultado = esquemaMensaje.safeParse(json);
+  const resultado = esquemaEntrada.safeParse(json);
   if (resultado.success) return resultado.data;
 
   // Perder una línea del contexto es molesto; que no se pueda leer el historial

@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { Prisma } from '@prisma/client';
-import type { MensajeDelHistorial } from '../conversation/historial';
+import type { EntradaDelHistorial, LlamadaDelHistorial } from '../conversation/historial';
 import type { Agente, DecisionDelAgente } from '../conversation/orchestrator';
 import { armarSystemPrompt, type BarberiaDelPrompt, type ServicioDelPrompt } from './systemPrompt';
 import { esNombreDeHerramienta, HERRAMIENTAS, HERRAMIENTAS_POR_NOMBRE } from './tools';
@@ -156,6 +156,13 @@ export interface PuertosDelAgente {
  * módulo se puede importar —y testear— sin que haya ninguna variable de entorno
  * configurada.
  */
+/**
+ * El prefijo de los `tool_use_id` que se arman al convertir el historial. Se
+ * nota que son nuestros: si alguna vez aparece uno en un error de la API, dice
+ * de dónde salió.
+ */
+const PREFIJO_TOOL_USE = 'toolu_hist_';
+
 export function crearClienteDelSdk(opciones: { apiKey: string }): MensajesDeClaude {
   return new Anthropic({
     apiKey: opciones.apiKey,
@@ -180,6 +187,10 @@ export function crearAgenteDeClaude(puertos: PuertosDelAgente): Agente {
         barberia: datos.barberia,
         servicios: datos.servicios,
         ahora: contexto.ahora,
+        // La propuesta que dejó `preparar_turno`, si todavía no venció. El
+        // ciclo ya la leyó de Postgres: es un dato de estado como la hora, y
+        // sin él el modelo no sabe que hay algo esperando el sí.
+        propuesta: contexto.estado.propuesta,
       }),
       tools: HERRAMIENTAS_DEL_SDK,
       // Una función por mensaje, que es lo que el ciclo ejecuta. Sin esto el
@@ -208,9 +219,13 @@ export function crearAgenteDeClaude(puertos: PuertosDelAgente): Agente {
  * contabilidad nuestra —deduplicar y vencer el historial— y al modelo no le
  * dicen nada.
  */
-export function aMensajesDeClaude(mensajes: MensajeDelHistorial[]): Anthropic.MessageParam[] {
-  const conTexto = mensajes.filter((mensaje) => mensaje.texto.trim() !== '');
-  const primeroDelCliente = conTexto.findIndex((mensaje) => mensaje.rol === 'cliente');
+export function aMensajesDeClaude(mensajes: EntradaDelHistorial[]): Anthropic.MessageParam[] {
+  // Una llamada a herramienta sin texto sigue valiendo: lo que no se puede
+  // mandar es un `content` vacío, y de esa entrada viajan los otros dos bloques.
+  const utiles = mensajes.filter(
+    (mensaje) => mensaje.rol === 'herramienta' || mensaje.texto.trim() !== '',
+  );
+  const primeroDelCliente = utiles.findIndex((mensaje) => mensaje.rol === 'cliente');
 
   if (primeroDelCliente === -1) {
     throw new ErrorDeClaude(
@@ -218,10 +233,50 @@ export function aMensajesDeClaude(mensajes: MensajeDelHistorial[]): Anthropic.Me
     );
   }
 
-  return conTexto.slice(primeroDelCliente).map((mensaje) => ({
-    role: mensaje.rol === 'cliente' ? 'user' : 'assistant',
-    content: mensaje.texto,
-  }));
+  return utiles.slice(primeroDelCliente).flatMap((mensaje, posicion) => {
+    if (mensaje.rol !== 'herramienta') {
+      return [
+        {
+          role: mensaje.rol === 'cliente' ? ('user' as const) : ('assistant' as const),
+          content: mensaje.texto,
+        },
+      ];
+    }
+
+    return aMensajesDeUnaLlamada(mensaje, `${PREFIJO_TOOL_USE}${posicion}`);
+  });
+}
+
+/**
+ * Los tres mensajes de una llamada: el pedido, lo que volvió y lo que se le
+ * dijo al cliente.
+ *
+ * El `id` se arma acá y no sale del historial: el que devolvió el modelo no se
+ * guarda, y la API solo exige que el del `tool_use` y el de su `tool_result`
+ * coincidan **dentro de la misma llamada**. La posición en la lista alcanza
+ * para que dos llamadas de la misma conversación no lo compartan.
+ *
+ * El texto va como `assistant` aunque lo haya redactado el ejecutor y no el
+ * modelo. Es fiel a lo que el cliente leyó, que es lo que al modelo le sirve
+ * saber; el día que `compose.ts` (T41) cambie la redacción, esto no se toca.
+ */
+function aMensajesDeUnaLlamada(llamada: LlamadaDelHistorial, id: string): Anthropic.MessageParam[] {
+  const mensajes: Anthropic.MessageParam[] = [
+    {
+      role: 'assistant',
+      content: [{ type: 'tool_use', id, name: llamada.funcion, input: llamada.argumentos }],
+    },
+    {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: id, content: llamada.resultado }],
+    },
+  ];
+
+  if (llamada.texto.trim() !== '') {
+    mensajes.push({ role: 'assistant', content: llamada.texto });
+  }
+
+  return mensajes;
 }
 
 /**

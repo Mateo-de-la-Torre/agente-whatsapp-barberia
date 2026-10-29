@@ -247,11 +247,49 @@ describe('orchestrator.ts', () => {
 
       await correr({ ejecutar }).resultado;
 
+      // El maniquí decide una función, así que la entrada que queda es la
+      // llamada (T40). Qué rol lleva cada caso lo fijan los dos tests de abajo;
+      // lo que importa acá es que el texto que leyó el cliente esté.
       const { mensajes } = await leerHistorial(clave());
-      expect(mensajes.map((m) => [m.rol, m.texto])).toEqual([
-        ['cliente', 'hola'],
-        ['agente', 'buenas!'],
-      ]);
+      expect(mensajes.map((m) => m.texto)).toEqual(['hola', 'buenas!']);
+    });
+
+    prueba('si hubo función, al historial va la llamada y no solo el texto (T40)', async () => {
+      // Lo que el modelo necesita para saber que la herramienta ya corrió. Con
+      // solo el texto, a "sí, confirmame" volvía a pedir `preparar_turno`.
+      await llegaUnMensaje('el martes a las 2');
+      const agente = agenteQueDecide({
+        tipo: 'funcion',
+        origen: 'claude',
+        funcion: 'preparar_turno',
+        argumentos: { servicio_id: 'srv-corte' },
+      });
+      const ejecutar: Ejecutor = vi.fn(async () => ({
+        resultado: 'PROPUESTA',
+        texto: 'Corte el martes a las 14:00. Confirmame.',
+      }));
+
+      await correr({ agente, ejecutar }).resultado;
+
+      const { mensajes } = await leerHistorial(clave());
+      const llamada = mensajes[1];
+      if (llamada === undefined || llamada.rol !== 'herramienta') {
+        throw new Error('se esperaba una entrada de herramienta');
+      }
+      expect(llamada.funcion).toBe('preparar_turno');
+      expect(llamada.argumentos).toEqual({ servicio_id: 'srv-corte' });
+      expect(llamada.resultado).toBe('PROPUESTA');
+      expect(llamada.texto).toContain('Confirmame');
+    });
+
+    prueba('una respuesta directa sigue yendo como mensaje del agente', async () => {
+      await llegaUnMensaje('gracias!');
+      const agente = agenteQueDecide({ tipo: 'respuesta', origen: 'claude', texto: 'de nada' });
+
+      await correr({ agente }).resultado;
+
+      const { mensajes } = await leerHistorial(clave());
+      expect(mensajes[1]?.rol).toBe('agente');
     });
 
     prueba('crea el cliente y la conversación si es la primera vez que escribe', async () => {

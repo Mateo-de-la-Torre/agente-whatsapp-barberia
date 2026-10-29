@@ -1,5 +1,10 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
-import { agregarDelAgente, leerHistorial, type MensajeDelHistorial } from './historial';
+import {
+  agregarDelAgente,
+  agregarLlamada,
+  leerHistorial,
+  type EntradaDelHistorial,
+} from './historial';
 import { clasificarRemitente, type BarberiaDelMensaje } from './remitente';
 import { abrirConversacion, type EstadoConversacion } from './state';
 
@@ -48,7 +53,7 @@ export interface ContextoDelAgente {
   cliente: { id: string; nombre: string | null };
   estado: EstadoConversacion;
   /** El intercambio, del más viejo al más nuevo (T24). */
-  mensajes: MensajeDelHistorial[];
+  mensajes: EntradaDelHistorial[];
   /**
    * El instante del ciclo. Lo necesita el system prompt para decirle al modelo
    * qué día y hora es en la barbería, que es con lo que el modelo resuelve
@@ -191,7 +196,20 @@ export async function ejecutarCiclo(
     await enviar(telefono, texto);
     respondido = true;
 
-    await agregarDelAgente(clave, texto);
+    // Si hubo función, al historial va la llamada completa y no solo el texto:
+    // es lo que le dice al modelo, en el mensaje siguiente, que la herramienta
+    // ya corrió (T40). Con solo el texto, a "sí, confirmame" volvía a pedir
+    // `preparar_turno`.
+    if (decision.tipo === 'funcion') {
+      await agregarLlamada(clave, {
+        funcion: decision.funcion,
+        argumentos: decision.argumentos,
+        resultado,
+        texto,
+      });
+    } else {
+      await agregarDelAgente(clave, texto);
+    }
 
     const evento = await registrar(db, {
       barberiaId: barberia.id,

@@ -6,6 +6,7 @@ import {
   TTL_HISTORIAL_SEGUNDOS,
   agregarDelAgente,
   agregarDelCliente,
+  agregarLlamada,
   leerHistorial,
 } from '../../src/conversation/historial';
 
@@ -435,6 +436,104 @@ describe('historial.ts', () => {
       await agregarDelCliente(canonico, { texto: 'hola', waMessageId: nuevoWamid() });
 
       expect((await leerHistorial(conElNueve)).mensajes).toEqual([]);
+    });
+  });
+
+  describe('las llamadas a herramientas, que también son parte del intercambio (T40)', () => {
+    pruebaConRedis('se guarda la llamada, su resultado y el texto que vio el cliente', async () => {
+      // Sin esto el modelo no tiene cómo saber que una herramienta ya corrió:
+      // es lo que hacía que a "sí, confirmame" volviera a pedir preparar_turno.
+      const clave = nuevaClave();
+      await agregarDelCliente(clave, { texto: 'el martes a las 2', waMessageId: nuevoWamid() });
+      await agregarLlamada(clave, {
+        funcion: 'preparar_turno',
+        argumentos: { servicio_id: 'srv-corte', inicio: '2027-05-04T17:00:00-03:00' },
+        resultado: 'PROPUESTA',
+        texto: 'Corte de pelo el martes a las 14:00. Confirmame y queda tomado.',
+      });
+
+      const { mensajes } = await leerHistorial(clave);
+
+      expect(mensajes).toHaveLength(2);
+      const llamada = mensajes[1];
+      if (llamada === undefined || llamada.rol !== 'herramienta') {
+        throw new Error('se esperaba una entrada de herramienta');
+      }
+      expect(llamada.funcion).toBe('preparar_turno');
+      expect(llamada.argumentos).toEqual({
+        servicio_id: 'srv-corte',
+        inicio: '2027-05-04T17:00:00-03:00',
+      });
+      expect(llamada.resultado).toBe('PROPUESTA');
+      expect(llamada.texto).toContain('Confirmame');
+    });
+
+    pruebaConRedis('ocupa un solo lugar de la ventana, no tres', async () => {
+      // Es la razón de guardarla junta: la API exige que cada `tool_use` vaya
+      // seguido de su `tool_result`, y con tres entradas el recorte de la lista
+      // podría partir el par y hacer fallar la llamada entera con un 400.
+      const clave = nuevaClave();
+      for (let i = 0; i < MAXIMO_MENSAJES; i++) {
+        await agregarDelCliente(clave, { texto: `mensaje ${i}`, waMessageId: nuevoWamid() });
+      }
+      await agregarLlamada(clave, {
+        funcion: 'consultar_turno',
+        argumentos: {},
+        resultado: 'SIN_TURNO',
+        texto: 'No te encuentro ningún turno.',
+      });
+
+      const { mensajes } = await leerHistorial(clave);
+
+      expect(mensajes).toHaveLength(MAXIMO_MENSAJES);
+      // Se cayó el más viejo y entró la llamada entera, sin partirse.
+      expect(mensajes[0]?.texto).toBe('mensaje 1');
+      expect(mensajes[MAXIMO_MENSAJES - 1]?.rol).toBe('herramienta');
+    });
+
+    pruebaConRedis('las entradas del formato viejo se siguen leyendo', async () => {
+      // Al desplegar T40, lo que ya está en Redis tiene la forma de antes y vive
+      // 48 h más. Si el esquema nuevo las rechazara, `interpretar` las saltearía
+      // como ilegibles y cualquier conversación en curso perdería su contexto.
+      const clave = nuevaClave();
+      await redis.rpush(
+        claveDe(clave),
+        JSON.stringify({ rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.viejo' }),
+        JSON.stringify({ rol: 'agente', texto: 'buenas!', en: 2 }),
+      );
+
+      const { mensajes } = await leerHistorial(clave);
+
+      expect(mensajes.map((m) => [m.rol, m.texto])).toEqual([
+        ['cliente', 'hola'],
+        ['agente', 'buenas!'],
+      ]);
+    });
+
+    pruebaConRedis('una llamada sin función no se puede leer, y se saltea', async () => {
+      const clave = nuevaClave();
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      await redis.rpush(
+        claveDe(clave),
+        JSON.stringify({ rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.x' }),
+        JSON.stringify({ rol: 'herramienta', argumentos: {}, resultado: 'ok', texto: 'x', en: 2 }),
+      );
+
+      const { mensajes } = await leerHistorial(clave);
+
+      expect(mensajes.map((m) => m.rol)).toEqual(['cliente']);
+    });
+
+    pruebaConRedis('renueva el vencimiento, como cualquier mensaje', async () => {
+      const clave = nuevaClave();
+      await agregarLlamada(clave, {
+        funcion: 'listar_servicios',
+        argumentos: {},
+        resultado: 'ok',
+        texto: 'Tenemos corte de pelo.',
+      });
+
+      expect(await redis.ttl(claveDe(clave))).toBeGreaterThan(TTL_HISTORIAL_SEGUNDOS - 60);
     });
   });
 });
