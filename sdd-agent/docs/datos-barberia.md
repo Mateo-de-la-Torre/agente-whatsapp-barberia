@@ -106,6 +106,7 @@ Diferencia a favor del agente, que vale como argumento de venta: Fresha exporta 
 ## Parámetros de agenda
 - Ventana de reserva: desde 1 hora después del momento actual hasta 14 días adelante.
 - Tiempo que una derivación queda abierta antes de levantarse sola: 12 horas.
+- Intercambios sin avanzar antes de derivar (`maxRepreguntas`, RF-6.2): 10. *(La base y `prisma/seed.ts` todavía dicen 2; se corrige con T48, y hoy no lo lee nadie.)*
 - Turnos futuros activos por cliente: 1.
 
 ## Pendientes
