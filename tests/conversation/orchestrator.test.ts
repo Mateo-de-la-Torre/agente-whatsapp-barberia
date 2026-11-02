@@ -44,7 +44,10 @@ const CLIENTE = '543415558002';
 /** Un martes de 2027 a las 10:00 de Funes: lejos de cualquier dato real. */
 const AHORA = new Date('2027-05-04T13:00:00.000Z');
 
-const barberia = () => ({ id: ids.barberia, telefonoAdmin: ADMIN });
+/** La zona no la mira el ciclo; viaja para el compositor (T41). */
+const ZONA = 'America/Argentina/Cordoba';
+
+const barberia = () => ({ id: ids.barberia, telefonoAdmin: ADMIN, zonaHoraria: ZONA });
 const clave = (telefono = CLIENTE) => ({ barberiaId: ids.barberia, telefono });
 
 /** Los puertos del ciclo, todos dobles salvo la base. */

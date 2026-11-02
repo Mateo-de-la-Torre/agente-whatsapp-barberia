@@ -87,7 +87,7 @@ async function conversar(): Promise<void> {
 
   const elegida = elegirBarberia(
     await prisma.barberia.findMany({
-      select: { id: true, nombre: true, telefonoAdmin: true },
+      select: { id: true, nombre: true, telefonoAdmin: true, zonaHoraria: true },
       orderBy: { nombre: 'asc' },
     }),
     barberiaId,

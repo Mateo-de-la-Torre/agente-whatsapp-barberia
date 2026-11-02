@@ -116,7 +116,11 @@ const AHORA = new Date('2027-05-04T13:00:00.000Z');
 
 function contexto(sobre: Partial<ContextoDelAgente> = {}): ContextoDelAgente {
   return {
-    barberia: { id: ids.barberia, telefonoAdmin: '543415559301' },
+    barberia: {
+      id: ids.barberia,
+      telefonoAdmin: '543415559301',
+      zonaHoraria: 'America/Argentina/Cordoba',
+    },
     cliente: { id: ids.cliente, nombre: null },
     estado: {
       id: ids.conversacion,

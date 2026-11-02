@@ -57,7 +57,11 @@ const DATOS: DatosDeLaBarberia = {
 };
 
 const CONTEXTO: ContextoDelAgente = {
-  barberia: { id: 'barb-1', telefonoAdmin: '543415550000' },
+  barberia: {
+    id: 'barb-1',
+    telefonoAdmin: '543415550000',
+    zonaHoraria: 'America/Argentina/Cordoba',
+  },
   cliente: { id: 'cli-1', nombre: null },
   estado: {
     id: 'conv-1',

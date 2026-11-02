@@ -1,0 +1,377 @@
+import { describe, expect, it } from 'vitest';
+import {
+  componer,
+  diaEnPalabras,
+  type ContextoDelTexto,
+  type SalidaDeUnEjecutor,
+} from '../../src/messages/compose';
+import type { Penalidad, Politica } from '../../src/domain/policy';
+
+/**
+ * El compositor es una función pura: no toca Postgres, ni Redis, ni la red. Lo
+ * que entra es la salida tipada de un ejecutor y lo que sale es lo que lee el
+ * cliente, así que todo esto corre sin base.
+ *
+ * Los valores del piloto son dato de prueba y no la fuente: viven en `Barberia`
+ * (RNF-3, principio 5). Varios tests pasan otra configuración a propósito para
+ * verificar que ningún número esté fijo en el texto.
+ */
+
+const ZONA = 'America/Argentina/Cordoba';
+
+/** Lunes 2026-10-26, 10:00 en Funes. La semana del piloto. */
+const AHORA = new Date('2026-10-26T13:00:00.000Z');
+
+const CONTEXTO: ContextoDelTexto = { ahora: AHORA, zonaHoraria: ZONA };
+
+const PILOTO: Politica = {
+  horasCancelacionSinCargo: 4,
+  pctPenalidadCancelacion: 50,
+  pctPenalidadNoShow: 100,
+};
+
+const CORTE = { id: 'srv-corte', nombre: 'Corte de pelo', precio: 17000, duracionMin: 40 };
+
+const DIRECCION = 'Guayacán 2271, Funes';
+
+/** El martes 27 a las 14:00 de Funes, que es mañana respecto de `AHORA`. */
+const MANANA = new Date('2026-10-27T17:00:00.000Z');
+
+const PROPUESTA = {
+  servicio: CORTE,
+  inicio: MANANA,
+  fecha: '2026-10-27',
+  hora: '14:00',
+  direccion: DIRECCION,
+  politica: PILOTO,
+  nombreTercero: null,
+  expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
+};
+
+/** El que devuelve `confirmar_turno`: lleva la política, porque RF-3.3 va ahí. */
+const TURNO_CONFIRMADO = {
+  id: 'turno-1',
+  inicio: MANANA,
+  fecha: '2026-10-27',
+  hora: '14:00',
+  servicio: CORTE,
+  direccion: DIRECCION,
+  politica: PILOTO,
+  nombreTercero: null,
+};
+
+/** El que devuelven `consultar_turno` y `cancelar_turno`: sin política. */
+const TURNO_ACTIVO = {
+  id: 'turno-1',
+  inicio: MANANA,
+  fecha: '2026-10-27',
+  hora: '14:00',
+  servicio: CORTE,
+  direccion: DIRECCION,
+  nombreTercero: null,
+};
+
+const HORARIOS = [
+  { inicio: MANANA, fecha: '2026-10-27', hora: '14:00' },
+  { inicio: new Date('2026-10-27T17:40:00.000Z'), fecha: '2026-10-27', hora: '14:40' },
+];
+
+const SIN_CARGO: Penalidad = {
+  hayPenalidad: false,
+  porcentaje: 0,
+  monto: 0,
+  horasDeAnticipacion: 28,
+};
+
+const CON_CARGO: Penalidad = {
+  hayPenalidad: true,
+  porcentaje: 50,
+  monto: 8500,
+  horasDeAnticipacion: 2,
+};
+
+/** El texto que le llega al cliente, sin el código de resultado. */
+function texto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto = CONTEXTO): string {
+  return componer(salida, contexto).texto;
+}
+
+describe('diaEnPalabras: el día se nombra como lo diría una persona', () => {
+  // RF-2.3 lo pide explícito para la oferta de horarios, y la decisión del
+  // builder del 2026-10-29 lo extiende al resumen y a la confirmación: una
+  // fecha en números no se lee, y si el modelo entendió otro día el cliente
+  // tiene que poder verlo antes de confirmar.
+  it('el mismo día es "hoy"', () => {
+    expect(diaEnPalabras('2026-10-26', CONTEXTO)).toBe('hoy');
+  });
+
+  it('el día siguiente es "mañana"', () => {
+    expect(diaEnPalabras('2026-10-27', CONTEXTO)).toBe('mañana');
+  });
+
+  it('dentro de la semana se nombra el día solo', () => {
+    // Jueves 29: a tres días, no hace falta el número para ubicarlo.
+    expect(diaEnPalabras('2026-10-29', CONTEXTO)).toBe('el jueves');
+  });
+
+  it('a más de una semana se agrega el número, porque "el jueves" sería ambiguo', () => {
+    // Jueves 5 de noviembre: hay otro jueves antes, así que el día solo mentiría.
+    expect(diaEnPalabras('2026-11-05', CONTEXTO)).toBe('el jueves 5');
+  });
+
+  it('una fecha ya pasada no se nombra en relativo', () => {
+    // El turno que ya empezó (TURNO_YA_PASO) y la fecha pasada de la ventana:
+    // decirle "hoy" o "el domingo" a algo que quedó atrás confunde.
+    expect(diaEnPalabras('2026-10-25', CONTEXTO)).toBe('el domingo 25');
+  });
+
+  it('manda la zona de la barbería y no la del servidor', () => {
+    // 2026-10-27T02:00Z es todavía el lunes 26 a las 23:00 en Funes, así que
+    // para la barbería el martes 27 sigue siendo mañana. Contar en UTC diría
+    // "hoy" y le daría al cliente un día equivocado.
+    const deNoche: ContextoDelTexto = {
+      ahora: new Date('2026-10-27T02:00:00.000Z'),
+      zonaHoraria: ZONA,
+    };
+
+    expect(diaEnPalabras('2026-10-27', deNoche)).toBe('mañana');
+  });
+});
+
+describe('la confirmación del turno (RF-3.1, RF-3.3, RF-1.2)', () => {
+  const confirmado: SalidaDeUnEjecutor = {
+    resultado: 'ok',
+    turno: TURNO_CONFIRMADO,
+    pedirNombre: false,
+  };
+
+  it('trae todo lo que RF-3.1 y RF-3.3 piden, en un solo mensaje', () => {
+    const t = texto(confirmado);
+
+    expect(t).toContain('Corte de pelo');
+    expect(t).toContain('mañana');
+    expect(t).toContain('14:00');
+    expect(t).toContain('40 min');
+    expect(t).toContain('$17.000');
+    expect(t).toContain(DIRECCION);
+  });
+
+  it('la política sale de los parámetros y no está escrita en el texto', () => {
+    // Una barbería con otros números tiene que producir otro mensaje: si el "4"
+    // o el "50" estuvieran fijos, este test los delata (RNF-3).
+    const t = texto({
+      resultado: 'ok',
+      pedirNombre: false,
+      turno: {
+        ...TURNO_CONFIRMADO,
+        politica: {
+          horasCancelacionSinCargo: 2,
+          pctPenalidadCancelacion: 30,
+          pctPenalidadNoShow: 0,
+        },
+      },
+    });
+
+    expect(t).toContain('2 horas');
+    expect(t).toContain('30 %');
+    // Sin penalidad por no presentarse, esa línea no aparece.
+    expect(t).not.toMatch(/no venís/i);
+  });
+
+  it('al cliente nuevo le pide el nombre al final, con el turno ya agendado', () => {
+    const t = texto({ resultado: 'ok', turno: TURNO_CONFIRMADO, pedirNombre: true });
+
+    // RF-1.2: el pedido va al final y el turno ya quedó tomado. Que vaya último
+    // es lo que evita que se lea como un requisito para agendar.
+    expect(t).toMatch(/cómo te anoto/i);
+    expect(t.trimEnd().endsWith('Te queda guardado para los próximos turnos.')).toBe(true);
+  });
+
+  it('al cliente que ya dio el nombre no se lo vuelve a pedir', () => {
+    expect(texto(confirmado)).not.toMatch(/cómo te anoto/i);
+  });
+
+  it('cuando el turno es para otro, lo dice', () => {
+    // RF-3.7: el turno es de quien escribe, y el nombre del tercero es para que
+    // el barbero sepa quién se sienta en la silla.
+    const t = texto({
+      resultado: 'ok',
+      pedirNombre: false,
+      turno: { ...TURNO_CONFIRMADO, nombreTercero: 'Benja' },
+    });
+
+    expect(t).toContain('Benja');
+  });
+});
+
+describe('el resumen de la propuesta (RF-3.1)', () => {
+  const propuesta: SalidaDeUnEjecutor = { resultado: 'ok', propuesta: PROPUESTA };
+
+  it('avisa que todavía no está reservado', () => {
+    // El riesgo que esto evita es que el cliente lea el resumen, se olvide de
+    // confirmar y se presente igual.
+    expect(texto(propuesta)).toMatch(/no te lo reserv/i);
+  });
+
+  it('nombra el día en relativo, no en números', () => {
+    const t = texto(propuesta);
+
+    expect(t).toContain('mañana');
+    expect(t).not.toContain('2026-10-27');
+  });
+
+  it('no pide el nombre: eso es de la confirmación', () => {
+    // Pedirlo acá le agrega un paso al que escribe por primera vez, que al
+    // principio son todos (decisión de T37, 2026-10-26).
+    expect(texto(propuesta)).not.toMatch(/cómo te anot/i);
+  });
+});
+
+describe('la derivación (RF-6.3)', () => {
+  const derivada: SalidaDeUnEjecutor = {
+    resultado: 'DERIVADA',
+    hasta: new Date('2026-10-27T01:00:00.000Z'),
+    motivo: 'insultó y pidió hablar con una persona',
+    telefonoDelBarbero: '+5493411111111',
+  };
+
+  it('le dice a dónde escribir', () => {
+    expect(texto(derivada)).toContain('+5493411111111');
+  });
+
+  it('no le repite el motivo al cliente', () => {
+    // El motivo es para el barbero (RF-6.4) y puede traer el nombre de una
+    // persona o lo que el cliente escribió de mal modo.
+    expect(texto(derivada)).not.toContain('insultó');
+  });
+});
+
+describe('la cancelación (RF-5.1, RF-5.2, RF-5.3)', () => {
+  it('el aviso dice el cargo antes de preguntar, y no canceló nada', () => {
+    const t = texto({
+      resultado: 'AVISO_DE_CANCELACION',
+      turno: TURNO_ACTIVO,
+      penalidad: CON_CARGO,
+    });
+
+    expect(t).toContain('$8.500');
+    expect(t).toContain('50 %');
+    // La pregunta va última: que no diga que sí sin haber leído cuánto sale.
+    expect(t.trimEnd().endsWith('¿Te lo cancelo?')).toBe(true);
+  });
+
+  it('sin cargo lo dice en vez de callarse', () => {
+    const t = texto({
+      resultado: 'AVISO_DE_CANCELACION',
+      turno: TURNO_ACTIVO,
+      penalidad: SIN_CARGO,
+    });
+
+    expect(t).toMatch(/sin cargo/i);
+    expect(t).not.toContain('$');
+  });
+
+  it('cancelado con cargo deja el monto a la vista', () => {
+    const t = texto({ resultado: 'CANCELADO', turno: TURNO_ACTIVO, penalidad: CON_CARGO });
+
+    expect(t).toMatch(/cancel/i);
+    expect(t).toContain('$8.500');
+  });
+});
+
+describe('los códigos que ofrecen alternativas', () => {
+  it('cuando hay horarios, los muestra', () => {
+    const t = texto({ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: HORARIOS });
+
+    expect(t).toContain('14:00');
+    expect(t).toContain('14:40');
+  });
+
+  it('cuando no queda nada, no inventa y deriva', () => {
+    // Principio 3: nunca inventar disponibilidad. Sin alternativas reales, la
+    // única salida honesta es el barbero.
+    expect(texto({ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: [] })).toMatch(/barbero/i);
+  });
+});
+
+describe('el catálogo (RF-6.8, RF-6.9)', () => {
+  const corte = {
+    id: 'srv-corte',
+    nombre: 'Corte de pelo',
+    nombreCorto: 'Corte',
+    categoria: 'Pelo',
+    precio: 17000,
+    duracionMin: 40,
+  };
+
+  const barba = {
+    id: 'srv-barba',
+    nombre: 'Barba',
+    nombreCorto: 'Barba',
+    categoria: 'Barba',
+    precio: 9000,
+    duracionMin: 40,
+  };
+
+  it('un solo servicio responde el precio y la duración, sin abrir la lista', () => {
+    // RF-6.8: preguntó por uno concreto, así que no se le muestra el catálogo.
+    const t = texto({ resultado: 'ok', servicios: [corte] });
+
+    expect(t).toContain('$17.000');
+    expect(t).toContain('40');
+    expect(t).not.toContain('Barba');
+  });
+
+  it('varios servicios se agrupan por categoría', () => {
+    const t = texto({ resultado: 'ok', servicios: [corte, barba] });
+
+    expect(t).toContain('Pelo');
+    expect(t).toContain('Barba');
+    expect(t).toContain('$9.000');
+  });
+});
+
+describe('RNF-4: el texto es para WhatsApp, que no entiende Markdown', () => {
+  const todas: SalidaDeUnEjecutor[] = [
+    { resultado: 'NEGOCIO_SIN_CONFIGURAR' },
+    { resultado: 'SERVICIO_INEXISTENTE' },
+    { resultado: 'NOMBRE_INVALIDO' },
+    { resultado: 'ok', nombre: 'Mateo' },
+    { resultado: 'ok', propuesta: PROPUESTA },
+    { resultado: 'ok', turno: TURNO_CONFIRMADO, pedirNombre: true },
+    { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO },
+    { resultado: 'SIN_TURNO' },
+    { resultado: 'TURNO_YA_PASO' },
+    { resultado: 'SIN_PROPUESTA' },
+    { resultado: 'AGENDA_LLENA', servicio: CORTE },
+    { resultado: 'ok', servicio: CORTE, horarios: HORARIOS },
+    { resultado: 'AVISO_DE_CANCELACION', turno: TURNO_ACTIVO, penalidad: CON_CARGO },
+    { resultado: 'CANCELADO', turno: TURNO_ACTIVO, penalidad: SIN_CARGO },
+    {
+      resultado: 'DERIVADA',
+      hasta: AHORA,
+      motivo: 'una queja',
+      telefonoDelBarbero: '+5493411111111',
+    },
+  ];
+
+  it('ninguna salida trae asteriscos, almohadillas ni links entre corchetes', () => {
+    for (const salida of todas) {
+      const t = texto(salida);
+
+      // Un `**texto**` le llega al cliente con los cuatro asteriscos a la vista,
+      // y lo mismo pasa con `##` y con los links entre corchetes.
+      expect(t, salida.resultado).not.toContain('**');
+      expect(t, salida.resultado).not.toContain('##');
+      expect(t, salida.resultado).not.toMatch(/\[.+\]\(.+\)/);
+      expect(t.trim().length, salida.resultado).toBeGreaterThan(0);
+    }
+  });
+
+  it('el código de resultado viaja intacto, porque es lo que se registra', () => {
+    // `EventoAgente.resultado` es lo que después se lee para saber qué pasó
+    // (RNF-6): el compositor cambia el texto, nunca el código.
+    for (const salida of todas) {
+      expect(componer(salida, CONTEXTO).resultado).toBe(salida.resultado);
+    }
+  });
+});

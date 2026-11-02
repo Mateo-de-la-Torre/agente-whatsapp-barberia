@@ -38,6 +38,8 @@ export interface BarberiaDelMensaje {
   id: string;
   /** El teléfono personal del barbero, tal como esté guardado. */
   telefonoAdmin: string;
+  /** `Barberia.zonaHoraria`: con esto el compositor puede decir "hoy" y "mañana" (T41). */
+  zonaHoraria: string;
 }
 
 /**

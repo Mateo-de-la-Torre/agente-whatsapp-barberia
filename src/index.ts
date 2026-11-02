@@ -65,7 +65,7 @@ const agente = crearAgenteDeClaude({
 async function correrCiclo(clave: ClaveConversacion, ciclo: { sesionNueva: boolean; ahora: Date }) {
   const barberia = await prisma.barberia.findUnique({
     where: { id: clave.barberiaId },
-    select: { id: true, telefonoAdmin: true },
+    select: { id: true, telefonoAdmin: true, zonaHoraria: true },
   });
 
   if (barberia === null) {

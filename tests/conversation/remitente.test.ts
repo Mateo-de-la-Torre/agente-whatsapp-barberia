@@ -46,9 +46,12 @@ async function borrarBarberias(barberias: string[]) {
   await prisma.barberia.deleteMany({ where: { id: { in: barberias } } });
 }
 
+/** La zona no la mira este módulo; viaja en `BarberiaDelMensaje` para el compositor (T41). */
+const ZONA = 'America/Argentina/Cordoba';
+
 /** Lo poco de la barbería que hace falta para saber quién escribe. */
-const principal = () => ({ id: ids.barberia, telefonoAdmin: ADMIN });
-const vecina = () => ({ id: ids.otraBarberia, telefonoAdmin: ADMIN_VECINA });
+const principal = () => ({ id: ids.barberia, telefonoAdmin: ADMIN, zonaHoraria: ZONA });
+const vecina = () => ({ id: ids.otraBarberia, telefonoAdmin: ADMIN_VECINA, zonaHoraria: ZONA });
 
 const contarClientes = (barberiaId = ids.barberia) =>
   prisma.cliente.count({ where: { barberiaId } });
@@ -167,7 +170,11 @@ describe('remitente.ts', () => {
     it('reconoce al barbero guardado con el 9, con + y con separadores', () => {
       // La columna la carga una persona al dar de alta la barbería: el seed del
       // piloto guarda `+549…` tal como viene del entorno.
-      const comoLoCargaron = { id: ids.barberia, telefonoAdmin: '+54 9 341 555-9001' };
+      const comoLoCargaron = {
+        id: ids.barberia,
+        telefonoAdmin: '+54 9 341 555-9001',
+        zonaHoraria: ZONA,
+      };
 
       expect(esAdministrador(comoLoCargaron, ADMIN)).toBe(true);
       expect(esAdministrador(comoLoCargaron, '5493415559001')).toBe(true);
@@ -198,7 +205,11 @@ describe('remitente.ts', () => {
     it('un telefonoAdmin ilegible no convierte a nadie en administrador', () => {
       // El caso catastrófico: si un `telefonoAdmin` mal cargado devolviera la
       // cadena vacía, cualquier cliente la igualaría y pasaría a ser el barbero.
-      const malCargada = { id: ids.barberia, telefonoAdmin: 'preguntarle al barbero' };
+      const malCargada = {
+        id: ids.barberia,
+        telefonoAdmin: 'preguntarle al barbero',
+        zonaHoraria: ZONA,
+      };
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       expect(esAdministrador(malCargada, CLIENTE)).toBe(false);
@@ -208,12 +219,14 @@ describe('remitente.ts', () => {
     it('un telefonoAdmin vacío tampoco', () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      expect(esAdministrador({ id: ids.barberia, telefonoAdmin: '' }, '')).toBe(false);
+      expect(esAdministrador({ id: ids.barberia, telefonoAdmin: '', zonaHoraria: ZONA }, '')).toBe(
+        false,
+      );
     });
 
     it('un telefonoAdmin ilegible queda registrado, sin el número en el log', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const malCargada = { id: 'brb-1', telefonoAdmin: '0341 15 555-9001' };
+      const malCargada = { id: 'brb-1', telefonoAdmin: '0341 15 555-9001', zonaHoraria: ZONA };
 
       esAdministrador(malCargada, CLIENTE);
 
@@ -226,7 +239,9 @@ describe('remitente.ts', () => {
     it('no tira con un telefonoAdmin ilegible: una barbería mal cargada no deja a todos sin atención', () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      expect(() => esAdministrador({ id: 'brb-1', telefonoAdmin: 'x' }, CLIENTE)).not.toThrow();
+      expect(() =>
+        esAdministrador({ id: 'brb-1', telefonoAdmin: 'x', zonaHoraria: ZONA }, CLIENTE),
+      ).not.toThrow();
     });
 
     it('no tira con un remitente ilegible, y no es administrador', () => {
