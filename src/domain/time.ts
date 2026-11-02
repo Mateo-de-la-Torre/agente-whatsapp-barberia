@@ -73,7 +73,37 @@ function construir(fecha: Fecha, hora: Hora, zona: string): DateTime {
     );
   }
 
-  return dt;
+  return primeraOcurrencia(dt);
+}
+
+/**
+ * La primera de las dos ocurrencias de una hora local ambigua: la que el reloj
+ * marca antes de atrasarse. Devuelve el instante tal cual si la hora ocurre una
+ * sola vez, que es el caso de siempre.
+ *
+ * Hace falta porque `fromISO` resuelve la ambigüedad con el offset que la zona
+ * tiene **en el momento en que corre el proceso** (`Settings.now()` de luxon),
+ * así que la misma hora local daba un instante distinto según el día en que se
+ * preguntara: las 01:30 del 2026-11-01 en Nueva York salían 05:30Z corriendo en
+ * octubre y 06:30Z corriendo en noviembre. Un turno guardado una hora corrida
+ * según cuándo se lo agendó es peor que cualquier elección fija, y la primera
+ * ocurrencia es la que elige quien escribe esa hora: es la que vive antes.
+ */
+function primeraOcurrencia(dt: DateTime): DateTime {
+  // Si el día anterior tiene el mismo offset no hubo transición cerca y no hay
+  // nada que decidir. El atajo deja el caso normal en una sola comparación.
+  const offsetAnterior = dt.minus({ days: 1 }).offset;
+  if (offsetAnterior === dt.offset) return dt;
+
+  // El salto en minutos y no una hora fija: hay zonas que atrasan 30 o 45.
+  const candidato = dt.plus({ minutes: dt.offset - offsetAnterior });
+
+  // Que la hora local coincida es lo que distingue una hora ambigua de una
+  // transición cualquiera en las cercanías: si el reloj se adelantó, el
+  // candidato cae en otra hora y el instante original es el único.
+  return candidato.toFormat('yyyy-MM-dd HH:mm') === dt.toFormat('yyyy-MM-dd HH:mm')
+    ? candidato
+    : dt;
 }
 
 /**

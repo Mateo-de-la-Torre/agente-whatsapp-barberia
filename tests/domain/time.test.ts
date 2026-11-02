@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { Settings } from 'luxon';
+import { afterEach, describe, expect, it } from 'vitest';
 import { aLocal, aUtc, diaSemanaLocal, fechasEntre } from '../../src/domain/time';
 
 /**
@@ -155,10 +156,25 @@ describe('zonas con horario de verano', () => {
     expect(() => aUtc('2026-03-08', '02:30', NUEVA_YORK)).toThrow(/no existe/i);
   });
 
-  it('en una hora ambigua toma la primera de las dos ocurrencias', () => {
-    const instante = aUtc('2026-11-01', '01:30', NUEVA_YORK);
-    expect(instante.toISOString()).toBe('2026-11-01T05:30:00.000Z');
-    expect(aLocal(instante, NUEVA_YORK).hora).toBe('01:30');
+  // El reloj del proceso se fija a los dos lados de la transición, y es el
+  // punto del caso: `fromISO` resuelve una hora ambigua con el offset que la
+  // zona tiene al momento de correr, así que esta misma afirmación pasaba en
+  // octubre y fallaba en noviembre —en una barbería de esa zona, el mismo
+  // "01:30" se habría guardado una hora corrido según cuándo se lo agendó—.
+  it('en una hora ambigua toma la primera de las dos ocurrencias, corra cuando corra', () => {
+    for (const hoy of ['2026-10-29T12:00:00.000Z', '2026-11-02T12:00:00.000Z']) {
+      Settings.now = () => new Date(hoy).getTime();
+
+      const instante = aUtc('2026-11-01', '01:30', NUEVA_YORK);
+      expect(instante.toISOString()).toBe('2026-11-01T05:30:00.000Z');
+      expect(aLocal(instante, NUEVA_YORK).hora).toBe('01:30');
+    }
+  });
+
+  // Un `Settings.now` que quede pisado le cambiaría el "ahora" a cualquier test
+  // que corra después en este mismo worker.
+  afterEach(() => {
+    Settings.now = () => Date.now();
   });
 });
 
