@@ -184,6 +184,10 @@ export async function confirmarTurno(
     duracionMin: datos.servicio.duracionMin,
     bloques: datos.agenda.bloques,
     bloqueMinutos: datos.bloqueMinutos,
+    // El precio que el cliente acaba de leer en el resumen, de la misma lectura
+    // que lo armó: el turno lo guarda y a partir de acá no depende más de que
+    // el servicio siga valiendo lo mismo.
+    precio: datos.servicio.precio,
     nombreTercero: propuesta.nombreTercero ?? null,
   });
 

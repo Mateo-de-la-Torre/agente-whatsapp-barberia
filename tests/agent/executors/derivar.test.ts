@@ -250,6 +250,7 @@ describe('no toca la agenda, que es lo primero que pide RF-6.1', () => {
         servicioId: ids.corte,
         inicio,
         fin: new Date(inicio.getTime() + 40 * 60 * 1000),
+        precio: 17000, // el del corte de este archivo
         estado: 'confirmado',
       },
     });

@@ -56,6 +56,13 @@ export interface DatosTurno {
   bloques: number;
   /** `Barberia.bloqueMinutos`. */
   bloqueMinutos: number;
+  /**
+   * `Servicio.precio` al momento de confirmar, que es el que el cliente leyó en
+   * el resumen. Va por parámetro como la duración y los bloques: lo leyó quien
+   * armó ese resumen, y el turno lo guarda para no depender nunca más de que el
+   * precio del servicio no haya cambiado.
+   */
+  precio: number;
   /** RF-3.7: el nombre del tercero, cuando el turno es para otra persona. */
   nombreTercero?: string | null;
 }
@@ -87,12 +94,20 @@ function esHorarioTomado(error: unknown): boolean {
 }
 
 export async function crearTurno(db: BaseDeDatos, datos: DatosTurno): Promise<ResultadoCreacion> {
-  const { barberiaId, clienteId, servicioId, inicio, duracionMin, bloques, bloqueMinutos } = datos;
+  const { barberiaId, clienteId, servicioId, inicio, duracionMin, bloques, bloqueMinutos, precio } =
+    datos;
 
   if (!Number.isInteger(duracionMin) || duracionMin < 1) {
     throw new Error(
       `La duración del servicio tiene que ser un entero positivo de minutos, y llegó ${duracionMin}.`,
     );
+  }
+
+  // El precio queda escrito en la fila y de ahí sale la penalidad de una
+  // cancelación tardía: un número roto no es un turno mal agendado, es plata
+  // mal cobrada. Se corta acá, como con la duración, y no se escribe nada.
+  if (!Number.isFinite(precio) || precio < 0) {
+    throw new Error(`El precio del turno no puede ser negativo, y llegó ${precio}.`);
   }
 
   // Valida el inicio, los bloques y el tamaño de bloque, y es la misma función
@@ -128,6 +143,7 @@ export async function crearTurno(db: BaseDeDatos, datos: DatosTurno): Promise<Re
           servicioId,
           inicio,
           fin,
+          precio,
           nombreTercero: datos.nombreTercero ?? null,
         },
       });
@@ -178,9 +194,11 @@ export interface DatosCancelacion {
  * y no por parámetro como en `crearTurno`. Acá se escribe un monto de dinero: si
  * llegara de afuera, un `precio` equivocado —el de otro servicio, el de otra
  * barbería— le cobraría al cliente cualquier cosa sin que nada protestara. El
- * precio del servicio de *ese* turno y la política de *esa* barbería son la
- * única fuente posible. La **regla** de cuánto se cobra, en cambio, es la misma
- * función pura que usa el aviso previo de RF-5.2: `calcularPenalidad`.
+ * precio sale de `Turno.precio` y no de `Servicio.precio`: es el que el cliente
+ * aceptó al confirmar, y si el barbero cambió la lista en el medio, el 50 % se
+ * calcula igual sobre lo que él vio. La política es la de *esa* barbería. La
+ * **regla** de cuánto se cobra, en cambio, es la misma función pura que usa el
+ * aviso previo de RF-5.2: `calcularPenalidad`.
  *
  * Devuelve la penalidad calculada además del turno. El ejecutor le avisó un
  * monto al cliente antes de pedirle que confirme (RF-5.2) y puede comparar: si
@@ -234,7 +252,7 @@ export async function cancelarTurno(
     const penalidad = calcularPenalidad({
       inicio: turno.inicio,
       ahora,
-      precio: turno.servicio.precio.toNumber(),
+      precio: turno.precio.toNumber(),
       politica: turno.barberia,
     });
 
@@ -274,7 +292,14 @@ export interface TurnoDelCliente {
   fin: Date;
   /** RF-3.7: el turno es de quien escribe, y esto es para quién es. */
   nombreTercero: string | null;
-  servicio: { id: string; nombre: string; precio: number; duracionMin: number };
+  /**
+   * Lo que vale **este** turno: `Turno.precio`, el que el cliente aceptó al
+   * confirmar. No sale de `Servicio.precio`, que es el de hoy: a quien ya tiene
+   * turno hay que decirle lo que va a pagar él, y cobrarle la penalidad sobre
+   * eso. Por eso el precio está acá y no adentro de `servicio`.
+   */
+  precio: number;
+  servicio: { id: string; nombre: string; duracionMin: number };
 }
 
 /**
@@ -320,7 +345,8 @@ export async function turnoFuturoActivo(
       inicio: true,
       fin: true,
       nombreTercero: true,
-      servicio: { select: { id: true, nombre: true, precio: true, duracionMin: true } },
+      precio: true,
+      servicio: { select: { id: true, nombre: true, duracionMin: true } },
     },
   });
 
@@ -332,6 +358,6 @@ export async function turnoFuturoActivo(
     ...turno,
     // El precio es `Decimal` en la base y nadie de este lado quiere eso: se
     // convierte en el borde, igual que en `listar_servicios`.
-    servicio: { ...turno.servicio, precio: turno.servicio.precio.toNumber() },
+    precio: turno.precio.toNumber(),
   };
 }

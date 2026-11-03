@@ -172,16 +172,28 @@ async function agendar(
     servicioId?: string;
     inicio?: Date;
     bloques?: number;
+    precio?: number;
   } = {},
 ) {
+  const servicioId = sobre.servicioId ?? ids.corte;
+
+  // El precio sale del servicio que se está agendando, como hace
+  // `confirmar_turno`. Escribir `PRECIO_CORTE` por omisión haría que un turno
+  // de tintura quede guardado con el precio del corte, y entonces el test de
+  // "el monto sale del precio de ese turno" pasaría por el motivo equivocado.
+  const precio =
+    sobre.precio ??
+    (await prisma.servicio.findUniqueOrThrow({ where: { id: servicioId } })).precio.toNumber();
+
   const creado = await crearTurno(prisma, {
     barberiaId: sobre.barberiaId ?? ids.barberia,
     clienteId: sobre.clienteId ?? ids.cliente,
-    servicioId: sobre.servicioId ?? ids.corte,
+    servicioId,
     inicio: sobre.inicio ?? enFunes(MARTES, '14:00'),
     duracionMin: 40,
     bloques: sobre.bloques ?? 1,
     bloqueMinutos: 40,
+    precio,
   });
 
   if (!creado.ok) throw new Error('el fixture no pudo agendar');
@@ -241,6 +253,27 @@ describe('el aviso: con `confirmado: false` no se cancela nada (RF-5.1)', () => 
     expect(salida.penalidad.hayPenalidad).toBe(true);
     expect(salida.penalidad.porcentaje).toBe(50);
     expect(salida.penalidad.monto).toBe(PRECIO_CORTE * 0.5);
+  });
+
+  prueba('el aviso usa el precio del turno aunque el servicio ya valga otra cosa', async () => {
+    // El aviso es lo único que el cliente lee antes de decidir, así que el
+    // monto tiene que salir de lo que él aceptó y no del precio de hoy. El
+    // dominio lo prueba del lado de la escritura; esto es del lado del aviso.
+    await agendar({ inicio: enFunes(MARTES, '11:00'), precio: PRECIO_CORTE });
+    await prisma.servicio.update({
+      where: { id: ids.corte },
+      data: { precio: PRECIO_CORTE * 2 },
+    });
+
+    try {
+      const salida = await cancelar(false);
+
+      if (salida.resultado !== 'AVISO_DE_CANCELACION') throw new Error('se esperaba el aviso');
+      expect(salida.penalidad.monto).toBe(PRECIO_CORTE * 0.5);
+    } finally {
+      // El servicio se crea una vez para todo el archivo: queda como estaba.
+      await prisma.servicio.update({ where: { id: ids.corte }, data: { precio: PRECIO_CORTE } });
+    }
   });
 
   prueba('el borde: a las 4 horas justas todavía no hay cargo', async () => {
@@ -397,10 +430,12 @@ describe('la carrera contra el reloj', () => {
           inicio,
           fin: new Date(inicio.getTime() + 40 * MINUTO_MS),
           nombreTercero: null,
+          // El precio vive en el turno, no en el servicio: es la forma que
+          // devuelve el `select` de `turnoFuturoActivo`.
+          precio: new Prisma.Decimal(PRECIO_CORTE),
           servicio: {
             id: ids.corte,
             nombre: 'Corte de pelo',
-            precio: new Prisma.Decimal(PRECIO_CORTE),
             duracionMin: 40,
           },
           // Doble vuelta por el tipo de Prisma: `findFirst` no devuelve una

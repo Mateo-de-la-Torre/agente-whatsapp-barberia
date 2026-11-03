@@ -79,6 +79,8 @@ export async function cancelarTurnoDelCliente(
       penalidad: calcularPenalidad({
         inicio: turno.inicio,
         ahora: contexto.ahora,
+        // `Turno.precio`: lo que el cliente aceptó, no lo que el servicio vale
+        // hoy. Lo pone así `turnoQueViene` (ver `TurnoActivo.servicio`).
         precio: turno.servicio.precio,
         politica: negocio.politica,
       }),

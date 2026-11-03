@@ -342,6 +342,13 @@ describe('el recorrido completo crea el turno y sus bloques (RF-3.2)', () => {
     const bloques = await prisma.bloqueOcupado.findMany({ where: { barberiaId: ids.barberia } });
     expect(bloques).toHaveLength(1);
     expect(bloques[0].turnoId).toBe(turnos[0].id);
+
+    // El precio queda escrito en el turno y es el mismo que la salida le
+    // muestra al cliente: de acá sale la ganancia del mes y la penalidad de una
+    // cancelación tardía, y ninguna de las dos puede moverse si el barbero
+    // cambia la lista de precios.
+    expect(turnos[0].precio.toNumber()).toBe(17000);
+    expect(salida.turno.servicio.precio).toBe(17000);
   });
 
   prueba('el fin es la duración del servicio, no lo que ocupa en la agenda', async () => {

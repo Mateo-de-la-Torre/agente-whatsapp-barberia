@@ -175,6 +175,7 @@ async function agendar(
       servicioId: sobre.servicioId ?? ids.corte,
       inicio,
       fin: new Date(inicio.getTime() + 40 * 60 * 1000),
+      precio: 17000, // el del corte de este archivo
       estado: sobre.estado ?? 'confirmado',
       nombreTercero: sobre.nombreTercero ?? null,
     },

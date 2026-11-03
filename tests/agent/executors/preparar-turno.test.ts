@@ -619,6 +619,7 @@ describe('el cliente ya tiene un turno (RF-3.5)', () => {
         servicioId: ids.corte,
         inicio: new Date(inicio),
         fin: new Date(new Date(inicio).getTime() + 40 * 60 * 1000),
+        precio: PRECIO_CORTE,
       },
     });
   }

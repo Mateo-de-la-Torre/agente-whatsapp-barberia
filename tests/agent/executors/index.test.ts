@@ -524,6 +524,7 @@ describe('el turno que ya existe (T38)', () => {
         servicioId: ids.corte,
         inicio: INICIO_T38,
         fin: new Date(INICIO_T38.getTime() + 40 * 60 * 1000),
+        precio: 17000, // el del corte de este archivo
         estado: 'confirmado',
       },
     });

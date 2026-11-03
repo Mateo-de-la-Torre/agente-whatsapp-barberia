@@ -39,6 +39,13 @@ export interface TurnoActivo {
   inicio: Date;
   fecha: Fecha;
   hora: Hora;
+  /**
+   * El servicio del turno. **El precio de acá es `Turno.precio`** —el que el
+   * cliente aceptó al confirmar— y no el que el servicio tenga hoy: a quien ya
+   * tiene turno se le dice lo que va a pagar él. La forma es la misma que en la
+   * propuesta, donde el precio sí es el vigente, porque ahí el turno todavía no
+   * existe.
+   */
   servicio: ServicioPropuesto;
   direccion: string;
   /** RF-3.7: el turno es de quien escribe, y esto es para quién es. */
@@ -113,7 +120,7 @@ export async function turnoQueViene(
       inicio: turno.inicio,
       fecha: local.fecha,
       hora: local.hora,
-      servicio: turno.servicio,
+      servicio: { ...turno.servicio, precio: turno.precio },
       direccion: negocio.direccion,
       nombreTercero: turno.nombreTercero,
     },

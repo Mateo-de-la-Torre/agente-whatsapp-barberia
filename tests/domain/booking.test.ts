@@ -68,13 +68,23 @@ function corte(sobre: Partial<DatosTurno> = {}): DatosTurno {
     duracionMin: 40,
     bloques: 1,
     bloqueMinutos: BLOQUE_MINUTOS,
+    // El precio que el cliente aceptó, igual al del servicio en la base. Van
+    // por parámetro los dos y no se leen acá: el turno guarda el suyo.
+    precio: 10000,
     ...sobre,
   };
 }
 
 /** La tintura: 75 minutos, dos bloques. No es lo mismo que 80. */
 function tintura(sobre: Partial<DatosTurno> = {}): DatosTurno {
-  return { ...corte(), servicioId: ids.tintura, duracionMin: 75, bloques: 2, ...sobre };
+  return {
+    ...corte(),
+    servicioId: ids.tintura,
+    duracionMin: 75,
+    bloques: 2,
+    precio: 25000,
+    ...sobre,
+  };
 }
 
 /** El mismo corte, pero en la barbería vecina y con su cliente. */
@@ -268,6 +278,21 @@ describe('crearTurno', () => {
       expect(r.turno.nombreTercero).toBeNull();
     });
 
+    pruebaConBase('guarda el precio del servicio, que es el que el cliente aceptó', async () => {
+      const r = await crearTurno(prisma, corte({ precio: 10000 }));
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+
+      expect(r.turno.precio.toNumber()).toBe(10000);
+    });
+
+    pruebaConBase('un precio negativo no se guarda: corta antes de escribir', async () => {
+      await expect(crearTurno(prisma, corte({ precio: -1 }))).rejects.toThrow(/precio/i);
+
+      // Lo que importa del caso: no quedó un turno a medio crear.
+      expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(0);
+    });
+
     pruebaConBase('el mismo horario dos veces no se agenda dos veces (RF-3.4)', async () => {
       expect((await crearTurno(prisma, corte())).ok).toBe(true);
 
@@ -442,6 +467,35 @@ describe('crearTurno', () => {
       expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(1);
       expect(await bloquesOcupados()).toHaveLength(0);
     });
+
+    pruebaConBase(
+      'la penalidad sale del precio del turno y no del que el servicio tenga hoy',
+      async () => {
+        // El caso que motivó la columna: el cliente saca el turno a 10.000, el
+        // barbero sube el corte a 20.000 y recién después el cliente cancela
+        // tarde. Lo que se cobra es la mitad de lo que él aceptó, no la del
+        // precio nuevo, que nunca vio.
+        const creado = await crearTurno(prisma, corte({ precio: 10000 }));
+        expect(creado.ok).toBe(true);
+        if (!creado.ok) return;
+
+        await prisma.servicio.update({ where: { id: ids.corte }, data: { precio: 20000 } });
+
+        try {
+          const r = await cancelarTurno(prisma, quien(antes(1)));
+          expect(r.ok).toBe(true);
+          if (!r.ok) return;
+
+          expect(r.penalidad.hayPenalidad).toBe(true);
+          expect(r.penalidad.monto).toBe(5000);
+          expect(r.turno.montoPenalidad?.toNumber()).toBe(5000);
+        } finally {
+          // El precio vuelve a lo que esperan los demás tests del archivo: los
+          // servicios se crean una sola vez, en el `beforeAll`.
+          await prisma.servicio.update({ where: { id: ids.corte }, data: { precio: 10000 } });
+        }
+      },
+    );
 
     pruebaConBase('el horario vuelve a ofrecerse (prueba 4 del brief)', async () => {
       // El círculo completo: lo que libera la cancelación es exactamente lo que
@@ -708,7 +762,7 @@ describe('crearTurno', () => {
       // ejecutor le muestra al cliente para que decida si lo cambia.
       expect(turno.servicio.nombre).toBe('Corte');
       expect(turno.servicio.duracionMin).toBe(40);
-      expect(turno.servicio.precio).toBe(10000);
+      expect(turno.precio).toBe(10000);
       expect(turno.nombreTercero).toBeNull();
     });
 

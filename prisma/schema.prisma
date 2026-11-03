@@ -119,6 +119,18 @@ model Turno {
   inicio DateTime // UTC
   fin    DateTime // inicio + Servicio.duracionMin, no + bloques × 40
 
+  // El precio del servicio al momento de confirmar, copiado y no leído de
+  // `Servicio` cada vez. Al nacer los dos valores son iguales; esta columna
+  // existe para que puedan dejar de serlo. `Servicio.precio` contesta "cuánto
+  // sale un corte" y cambia cuando el barbero quiere; esto contesta "cuánto
+  // salió este corte" y no se mueve nunca más. Sin la columna, cada aumento de
+  // precios reescribiría el pasado: la ganancia del mes cerrado cambiaría sola,
+  // y la penalidad del 50 % de un turno viejo se calcularía sobre el precio
+  // nuevo en vez de sobre el que el cliente aceptó. Es el mismo criterio que
+  // `Servicio.activo` —"se desactiva, no se borra: hay turnos que lo
+  // referencian"— aplicado al número en vez de a la fila.
+  precio Decimal @db.Decimal(12, 2)
+
   estado EstadoTurno @default(confirmado)
 
   nombreTercero String? // RF-3.7: el turno sigue siendo de quien escribe

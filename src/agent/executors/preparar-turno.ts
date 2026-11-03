@@ -376,7 +376,8 @@ export async function prepararTurno(
         inicio: vigente.inicio,
         fecha: local.fecha,
         hora: local.hora,
-        servicio: vigente.servicio,
+        // El precio del turno que ya tiene, no el de la lista de hoy.
+        servicio: { ...vigente.servicio, precio: vigente.precio },
         nombreTercero: vigente.nombreTercero,
       },
     };
