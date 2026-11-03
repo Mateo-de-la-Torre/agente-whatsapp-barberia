@@ -19,14 +19,18 @@ Cuántos turnos maneja por día y cuál es el peor momento de la semana. No camb
 **Q4. Corte + barba al final del día.** *(Menor, se puede resolver después de lanzar.)*
 Ahora que corte+barba ocupa un solo turno de 40 minutos, sus horarios para ese servicio terminan un bloque antes que los del corte simple (18:40 en vez de 19:20 martes/miércoles/viernes, 18:00 en vez de 18:40 los jueves). ¿Es a propósito o quedó de cuando lo tenía en 45 minutos? Si lo extiende, gana dos turnos por semana.
 
+**Q5. El chip del número nuevo, a su nombre.** *(No bloquea código; sí el calendario del piloto.)*
+Quedó decidido que el número del negocio y la cuenta de WhatsApp Business van **a nombre de él** y no del builder: sus clientes lo van a tener agendado, y si queda a nombre de otro, el día que se vaya de la plataforma lo pierde. Para eso hacen falta tres cosas suyas: que **compre un chip prepago** (no un número virtual —Meta rechaza varios rangos de VoIP—), que pueda **recibir un código de verificación una vez** en ese chip, y saber **con qué datos se da de alta el negocio** en Meta, que depende de si tiene la barbería a nombre propio o por monotributo. El trámite arranca ya y en paralelo, porque la verificación de Meta puede demorar y no depende de ninguna tarea de código.
+
 ## Borrador de mensaje
 
-> Che [nombre], me quedaron cuatro cosas:
+> Che [nombre], me quedaron cinco cosas:
 >
 > 1. ¿Con qué cuenta de Google tenés el calendario, y Fresha ya te tira los turnos a esa misma cuenta? Y hay una cosa que necesito mirar con vos en la pantalla de Fresha: en la configuración del calendario hay una sincronización "de ida y vuelta" (two-way). Si está prendida, los turnos que dé el bot le bloquean el horario a Fresha y no se pisan nunca; si está la otra, Fresha te puede vender un horario que el bot ya dio y el cliente se entera cuando llega. Son dos clics, pero mejor verlo juntos.
 > 2. Cuando alguien te cancela sobre la hora, ¿le cobrás el 50 % en serio o lo dejás pasar? Te lo pregunto porque el bot se lo va a avisar a cada cliente cuando saque turno, y si en la práctica no lo cobrás mejor no decirlo.
 > 3. ¿Cuántos turnos hacés por día más o menos? ¿Y cuál es el peor momento de la semana?
 > 4. El corte+barba lo tenías en 45 min y lo pasamos a 40, así ocupa un solo turno. Pero en tu lista ese servicio termina 18:40 y el corte simple 19:20. ¿Lo querés dejar así o tomás corte+barba también a las 19:20?
+> 5. Para el número nuevo del negocio necesito que compres un chip prepago —de los comunes, no un número por internet, que Meta los rechaza— y que puedas recibir un mensaje con un código una sola vez. Lo pongo a tu nombre y no al mío a propósito: ese número va a quedar agendado en el teléfono de todos tus clientes, así que tiene que ser tuyo pase lo que pase conmigo. ¿La barbería la tenés a tu nombre o por monotributo? Es para saber con qué datos la doy de alta.
 
 ## Ya resueltas
 
@@ -34,7 +38,8 @@ Quedan anotadas para no volver a preguntarlas. El detalle está en los documento
 
 | Tema | Resolución | Dónde quedó |
 | :-- | :-- | :-- |
-| Número de WhatsApp del negocio | Número nuevo; conserva el suyo, que pasa a ser el de administrador | `restricciones-whatsapp.md` |
+| Número de WhatsApp del negocio | Número nuevo; conserva el suyo, que pasa a ser el de administrador. **A nombre de él**, no del builder (decisión del builder, 2026-11-03): el número es del negocio y tiene que poder irse con él | `restricciones-whatsapp.md` |
+| Número de prueba de Meta | Alcanza para T52 y no para el piloto: cinco destinatarios y no se pueden borrar | `restricciones-whatsapp.md`, T52 |
 | Fresha durante el piloto | Queda prendido y sincronizado al mismo calendario; el agente lo lee y no lo pisa. Que no nos pise **a nosotros** depende del modo de sincronización: es Q1b | `datos-barberia.md` |
 | Cómo sincroniza Fresha con Google | Dos modos; solo el "two-way sync" manda los turnos de Fresha a Google y además importa los externos. Verificado en su centro de ayuda, 2026-11-02 | `datos-barberia.md` |
 | Pausa de almuerzo | No es un horario declarado: es la ausencia de turnos entre el último de la mañana y las 14:00 | `datos-barberia.md` |

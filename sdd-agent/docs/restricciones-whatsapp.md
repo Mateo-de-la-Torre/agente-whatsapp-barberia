@@ -49,6 +49,26 @@ El límite de 10 filas es la razón por la que los horarios **no** pueden ofrece
 ## 5. Números de teléfono
 El número del negocio puede ser un fijo o un prepago; solo tiene que poder recibir el código de verificación una vez. Conviene un chip prepago propio y no un número virtual: Meta rechaza algunos rangos de VoIP.
 
+### El número de prueba de Meta, y por qué no alcanza
+
+Meta regala un número de prueba con la app de desarrollo. Sirve para T52 y nada más, por tres límites:
+
+- **Cinco destinatarios, y son para siempre.** Solo se le puede escribir a números cargados a mano en la lista de la app, el tope es cinco, y **un número registrado no se puede borrar**. No es un cupo que se recicle: es una decisión de una sola vez por cada uno de los cinco.
+- **El token temporal expira enseguida.** La referencia de Meta dice que *"expires quickly and is not suitable for development purposes"* y recomienda un token permanente de *system user*. Con el temporal hay que volver a pegarlo en `.env` todos los días.
+- **No es el número del negocio.** Es de Meta, no se puede portar ni publicar, y con cinco destinatarios fijos no atiende a un cliente real.
+
+> Procedencia: el tope de cinco y la imposibilidad de borrar **no figuran en la referencia actual de Meta** —la página de *get started* no los menciona— y están confirmados por varias fuentes de terceros y por el comportamiento conocido de la plataforma. Verificado el 2026-11-03. Mismo criterio que los límites de los mensajes interactivos: se anotan con su origen para que el día que algo no cierre, esta sea la línea a revisar.
+
+### El camino al número real
+
+El piloto con los clientes del barbero necesita un número propio verificado, que es el chip prepago del párrafo de arriba. Dos cosas que conviene tener claras antes de arrancar:
+
+- **El trámite no depende de ninguna tarea de código** y la verificación de Meta puede demorar, así que corre en paralelo (decisión del builder, 2026-11-03). Es lo que ya recomendaba la nota de ejecución de `tasks.md`.
+- **El número y la cuenta de WhatsApp Business quedan a nombre del barbero** (decisión del builder, 2026-11-03). El número es el activo más valioso del negocio —sus clientes lo van a tener agendado— y si queda a nombre del builder, el día que el barbero se vaya de la plataforma lo pierde. Eso contradiría el innegociable de que los datos son del barbero y que nada le impida irse. Transferir un número entre cuentas de WhatsApp Business después no es gratis ni instantáneo, así que se hace bien de entrada.
+
+Una vez registrado un número real, el tope de destinatarios desaparece: el límite pasa a ser el de conversaciones iniciadas por el negocio, que es otra cosa (sección 2) y que no afecta a un agente que **siempre contesta**, nunca inicia.
+
+
 ## 6. Chatwoot como bandeja de visualización
 
 Solo se puede registrar **un webhook por aplicación** en Meta, así que nuestro backend y Chatwoot no pueden recibir los mensajes los dos: uno tiene que estar adelante. Queda decidido que **el que está adelante es nuestro backend** y Chatwoot es un espejo al que se le empuja cada mensaje entrante y saliente a través de su canal de API.
