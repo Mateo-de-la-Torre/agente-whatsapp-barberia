@@ -33,10 +33,10 @@ import type { SalidaRegistrarNombre } from '../agent/executors/registrar-nombre'
  * entre corchetes. Para resaltar, la negrita de WhatsApp es un solo asterisco de
  * cada lado, y casi nunca hace falta (RNF-4).
  *
- * Lo que todavía **no** hace: la lista interactiva de servicios con sus tres
- * secciones (T42) y los botones de confirmar/cambiar y el sí/no de la
- * cancelación (T43). Hasta entonces todo sale en texto, que es lo que RNF-5
- * pide que siempre funcione igual.
+ * Lo que todavía **no** hace: los botones de confirmar/cambiar y el sí/no de la
+ * cancelación (T43). La lista de servicios ya se arma acá, pero el texto
+ * siempre dice lo mismo que la lista: lo interactivo es un atajo y nunca la
+ * única vía (RNF-5).
  */
 
 /** Lo que el compositor necesita del ciclo y no viene en la salida del ejecutor. */
@@ -78,11 +78,100 @@ const DIAS_HASTA_AMBIGUO = 7;
  */
 export const TEXTO_ARGUMENTOS_INVALIDOS = 'No me quedó claro eso último. ¿Me lo escribís de nuevo?';
 
-export function componer(
-  salida: SalidaDeUnEjecutor,
-  contexto: ContextoDelTexto,
-): ResultadoDeEjecucion {
-  return { resultado: salida.resultado, texto: aTexto(salida, contexto) };
+/**
+ * Una fila de la lista interactiva. Los tres límites son de WhatsApp y no
+ * nuestros: están en `restricciones-whatsapp.md` y los mide un test contra los
+ * servicios reales, porque un título de más rebota el mensaje entero.
+ */
+export interface FilaDeLista {
+  /** `srv:<id>` — el prefijo que T45 resuelve sin pasar por Claude. */
+  id: string;
+  /** `Servicio.nombreCorto`: máximo 24 caracteres. */
+  titulo: string;
+  /** "40 min · $17.000": máximo 72. */
+  descripcion: string;
+}
+
+export interface SeccionDeLista {
+  /** La categoría, tal como la tiene la base. Máximo 24 caracteres. */
+  titulo: string;
+  filas: FilaDeLista[];
+}
+
+export interface ListaInteractiva {
+  /** La etiqueta del botón que la abre, no un mensaje: máximo 20 caracteres. */
+  boton: string;
+  secciones: SeccionDeLista[];
+}
+
+/**
+ * Lo que lee el cliente, con la forma interactiva cuando el mensaje la tiene.
+ *
+ * Extiende `ResultadoDeEjecucion` en vez de reemplazarlo, así el ciclo sigue
+ * leyendo `{ resultado, texto }` sin cambiar una línea: hoy el puerto `Enviar`
+ * lleva texto y nada más, y quien manda la lista de verdad es T44. Mientras
+ * tanto `texto` ya dice todo lo que dice la lista, que es la mitad de RF-2.2
+ * —"aceptando igualmente que el cliente escriba el servicio en texto"— y el
+ * innegociable de que lo interactivo sea un atajo.
+ */
+export interface MensajeAlCliente extends ResultadoDeEjecucion {
+  lista?: ListaInteractiva;
+}
+
+/** La etiqueta del botón que abre la lista de servicios. */
+const BOTON_SERVICIOS = 'Ver servicios';
+
+export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): MensajeAlCliente {
+  const mensaje: MensajeAlCliente = {
+    resultado: salida.resultado,
+    texto: aTexto(salida, contexto),
+  };
+
+  // Un servicio solo no abre la lista: la pregunta ya lo eligió (RF-6.8).
+  if (salida.resultado === 'ok' && 'servicios' in salida && salida.servicios.length > 1) {
+    mensaje.lista = listaDeServicios(salida.servicios);
+  }
+
+  return mensaje;
+}
+
+/**
+ * El catálogo como lista interactiva: una sección por categoría y una fila por
+ * servicio (RF-2.2).
+ *
+ * Las ocho filas del piloto entran en el máximo de diez, y sus tres categorías
+ * en el de diez secciones. El orden es el que trae el ejecutor, que lee
+ * `Servicio.orden`: el barbero decide en qué orden se le muestran sus servicios
+ * y eso no se reordena acá.
+ */
+export function listaDeServicios(servicios: ServicioDelCatalogo[]): ListaInteractiva {
+  return {
+    boton: BOTON_SERVICIOS,
+    secciones: [...porCategoria(servicios)].map(([categoria, deLaCategoria]) => ({
+      titulo: categoria,
+      filas: deLaCategoria.map((servicio) => ({
+        id: `srv:${servicio.id}`,
+        // El nombre largo no entra en una fila y rebotaría el mensaje: por eso
+        // existe `nombreCorto` (D11).
+        titulo: servicio.nombreCorto,
+        descripcion: `${servicio.duracionMin} min · ${enPesos(servicio.precio)}`,
+      })),
+    })),
+  };
+}
+
+/**
+ * Los servicios agrupados por categoría, conservando el orden en que vinieron.
+ * Lo usan la lista y el texto, que tienen que decir lo mismo.
+ */
+function porCategoria(servicios: ServicioDelCatalogo[]): Map<string, ServicioDelCatalogo[]> {
+  const agrupados = new Map<string, ServicioDelCatalogo[]>();
+  for (const servicio of servicios) {
+    const juntados = agrupados.get(servicio.categoria) ?? [];
+    juntados.push(servicio);
+    agrupados.set(servicio.categoria, juntados);
+  }
+  return agrupados;
 }
 
 /**
@@ -314,9 +403,13 @@ function enHorarios(horarios: HorarioOfrecido[]): string {
 }
 
 /**
- * El catálogo en texto. La lista interactiva de WhatsApp, con `nombreCorto` y
- * sus tres secciones, es T42; esto es lo que se manda mientras tanto y lo que
- * sigue valiendo cuando el cliente escribe en vez de tocar (RNF-5).
+ * El catálogo en texto, que acompaña a la lista interactiva y dice lo mismo.
+ *
+ * No es un provisorio: en una lista de WhatsApp el precio vive adentro de la
+ * fila, detrás del botón, así que el cliente que no toca nada no ve ninguno.
+ * Y ese es justamente el cliente del que nace el producto —el que hoy no entra
+ * al link de Fresha—, así que los ocho precios van en el cuerpo del mensaje y
+ * la lista queda como atajo (decisión del builder, 2026-11-03; RNF-5).
  */
 function enCatalogo(servicios: ServicioDelCatalogo[]): string {
   const uno = servicios[0];
@@ -325,14 +418,7 @@ function enCatalogo(servicios: ServicioDelCatalogo[]): string {
     return `${uno.nombre} sale ${enPesos(uno.precio)} y dura ${uno.duracionMin} minutos.`;
   }
 
-  const porCategoria = new Map<string, ServicioDelCatalogo[]>();
-  for (const servicio of servicios) {
-    const juntados = porCategoria.get(servicio.categoria) ?? [];
-    juntados.push(servicio);
-    porCategoria.set(servicio.categoria, juntados);
-  }
-
-  const bloques = [...porCategoria].map(
+  const bloques = [...porCategoria(servicios)].map(
     ([categoria, deLaCategoria]) =>
       `${categoria}\n` +
       deLaCategoria

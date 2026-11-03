@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { listaDeServicios } from '../../src/messages/compose';
 
 /**
  * Verifica que los datos del piloto hayan quedado cargados como dice
@@ -81,6 +82,48 @@ describe('datos del piloto', () => {
         s.nombreCorto.length,
         `"${s.nombreCorto}" tiene ${s.nombreCorto.length}`,
       ).toBeLessThanOrEqual(24);
+    }
+  });
+
+  /**
+   * El mensaje que se le manda al cliente, medido entero (T42, RF-2.2).
+   *
+   * El test de arriba mide un dato suelto; este arma la lista como va a salir
+   * —con `listaDeServicios`, la misma función que corre en producción— y mide
+   * cada pieza contra los límites de `restricciones-whatsapp.md`. Es acá y no
+   * en el test del compositor porque los ocho servicios reales viven en la
+   * base: el día que el barbero agregue el noveno, o una categoría de 25
+   * caracteres, WhatsApp rechazaría el mensaje entero y esto falla primero.
+   */
+  pruebaConBase('la lista de servicios entra en los límites de WhatsApp', async () => {
+    const servicios = await prisma.servicio.findMany({
+      where: { activo: true },
+      orderBy: { orden: 'asc' },
+    });
+    const lista = listaDeServicios(servicios.map((s) => ({ ...s, precio: s.precio.toNumber() })));
+
+    expect(lista.boton.length, `el botón "${lista.boton}"`).toBeLessThanOrEqual(20);
+    expect(lista.secciones.length, 'secciones').toBeLessThanOrEqual(10);
+
+    const filas = lista.secciones.flatMap((seccion) => seccion.filas);
+    expect(filas.length, 'filas en total').toBeLessThanOrEqual(10);
+
+    for (const seccion of lista.secciones) {
+      expect(
+        seccion.titulo.length,
+        `la sección "${seccion.titulo}" tiene ${seccion.titulo.length}`,
+      ).toBeLessThanOrEqual(24);
+    }
+
+    for (const fila of filas) {
+      expect(
+        fila.titulo.length,
+        `"${fila.titulo}" tiene ${fila.titulo.length}`,
+      ).toBeLessThanOrEqual(24);
+      expect(
+        fila.descripcion.length,
+        `"${fila.descripcion}" tiene ${fila.descripcion.length}`,
+      ).toBeLessThanOrEqual(72);
     }
   });
 

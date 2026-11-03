@@ -3,8 +3,10 @@ import {
   componer,
   diaEnPalabras,
   type ContextoDelTexto,
+  type ListaInteractiva,
   type SalidaDeUnEjecutor,
 } from '../../src/messages/compose';
+import type { ServicioDelCatalogo } from '../../src/agent/executors/listar-servicios';
 import type { Penalidad, Politica } from '../../src/domain/policy';
 
 /**
@@ -327,6 +329,156 @@ describe('el catálogo (RF-6.8, RF-6.9)', () => {
     expect(t).toContain('Pelo');
     expect(t).toContain('Barba');
     expect(t).toContain('$9.000');
+  });
+});
+
+describe('la lista interactiva de servicios (RF-2.2)', () => {
+  /**
+   * Los ocho del piloto, con sus tres categorías, copiados de `prisma/seed.ts`.
+   * Son dato de prueba y no la fuente —viven en `Servicio`— pero importa que
+   * sean estos ocho y con estos valores: la forma de
+   * la lista (tres secciones, 3+2+3) es la del negocio real, y el perfilado es
+   * el único servicio cuyo `nombre` no entra en una fila y por eso tiene un
+   * `nombreCorto` distinto.
+   */
+  const OCHO: ServicioDelCatalogo[] = [
+    {
+      id: 'srv-1',
+      nombre: 'Corte de pelo',
+      nombreCorto: 'Corte de pelo',
+      categoria: 'Cortes de pelo',
+      precio: 17000,
+      duracionMin: 40,
+    },
+    {
+      id: 'srv-2',
+      nombre: 'Corte de pelo a tijera',
+      nombreCorto: 'Corte a tijera',
+      categoria: 'Cortes de pelo',
+      precio: 17000,
+      duracionMin: 40,
+    },
+    {
+      id: 'srv-3',
+      nombre: 'Corte de pelo + barba',
+      nombreCorto: 'Corte + barba',
+      categoria: 'Cortes de pelo',
+      precio: 19000,
+      duracionMin: 40,
+    },
+    {
+      id: 'srv-4',
+      nombre: 'Perfilado y arreglo de barba',
+      nombreCorto: 'Perfilado de barba',
+      categoria: 'Emprolijamiento de barba',
+      precio: 11000,
+      duracionMin: 30,
+    },
+    {
+      id: 'srv-5',
+      nombre: 'Afeitado de barba',
+      nombreCorto: 'Afeitado de barba',
+      categoria: 'Emprolijamiento de barba',
+      precio: 8000,
+      duracionMin: 10,
+    },
+    {
+      id: 'srv-6',
+      nombre: 'Global',
+      nombreCorto: 'Tintura global',
+      categoria: 'Tintura',
+      precio: 75000,
+      duracionMin: 75,
+    },
+    {
+      id: 'srv-7',
+      nombre: 'Mechas blancas/grises',
+      nombreCorto: 'Mechas blancas/grises',
+      categoria: 'Tintura',
+      precio: 60000,
+      duracionMin: 75,
+    },
+    {
+      id: 'srv-8',
+      nombre: 'Mechas rubias',
+      nombreCorto: 'Mechas rubias',
+      categoria: 'Tintura',
+      precio: 60000,
+      duracionMin: 75,
+    },
+  ];
+
+  /** La lista que viaja con el mensaje, o `undefined` si ese mensaje no lleva. */
+  function lista(salida: SalidaDeUnEjecutor): ListaInteractiva | undefined {
+    return componer(salida, CONTEXTO).lista;
+  }
+
+  const DE_LOS_OCHO = { resultado: 'ok', servicios: OCHO } as const;
+
+  it('son tres secciones, con las categorías como título y en el orden que vienen', () => {
+    const l = lista(DE_LOS_OCHO);
+
+    expect(l?.secciones.map((seccion) => seccion.titulo)).toEqual([
+      'Cortes de pelo',
+      'Emprolijamiento de barba',
+      'Tintura',
+    ]);
+    expect(l?.secciones.map((seccion) => seccion.filas.length)).toEqual([3, 2, 3]);
+  });
+
+  it('el título de la fila es el nombre corto, que no siempre es el nombre', () => {
+    // El motivo de que `nombreCorto` exista (D11): "Perfilado y arreglo de
+    // barba" son 28 caracteres y una fila acepta 24. Si acá apareciera el
+    // nombre largo, WhatsApp rechazaría el mensaje entero.
+    const perfilado = lista(DE_LOS_OCHO)
+      ?.secciones.flatMap((seccion) => seccion.filas)
+      .find((fila) => fila.id.endsWith('srv-4'));
+
+    expect(perfilado?.titulo).toBe('Perfilado de barba');
+    expect(perfilado?.titulo).not.toBe('Perfilado y arreglo de barba');
+  });
+
+  it('el id de cada fila lleva el prefijo que resuelve el atajo', () => {
+    // `srv:<id>` es lo que T45 resuelve sin pasar por Claude.
+    const filas = lista(DE_LOS_OCHO)?.secciones.flatMap((seccion) => seccion.filas) ?? [];
+
+    expect(filas).toHaveLength(8);
+    expect(filas.map((fila) => fila.id)).toEqual(OCHO.map((servicio) => `srv:${servicio.id}`));
+  });
+
+  it('la descripción de la fila dice duración y precio, leídos del servicio', () => {
+    const primera = lista(DE_LOS_OCHO)?.secciones[0]?.filas[0];
+
+    expect(primera?.descripcion).toContain('40 min');
+    expect(primera?.descripcion).toContain('$17.000');
+  });
+
+  it('el botón que la abre no es un mensaje: es una etiqueta corta', () => {
+    expect(lista(DE_LOS_OCHO)?.boton).toBe('Ver servicios');
+  });
+
+  it('el cuerpo del mensaje sigue teniendo los ocho con su precio', () => {
+    // Decisión del builder del 2026-11-03: los precios de una lista viven
+    // detrás del botón, así que el que no toca nada no ve ninguno. El cuerpo
+    // los lleva igual — la lista es un atajo y nunca la única vía (RNF-5).
+    const t = texto(DE_LOS_OCHO);
+
+    for (const servicio of OCHO) {
+      expect(t, `falta ${servicio.nombre}`).toContain(servicio.nombre);
+    }
+    expect(t).toContain('$17.000');
+    expect(t).toContain('$75.000');
+  });
+
+  it('un solo servicio no abre la lista', () => {
+    // RF-6.8: preguntó por uno concreto, el servicio ya quedó elegido por la
+    // propia pregunta y abrirle el catálogo sería hacerlo elegir de nuevo.
+    expect(lista({ resultado: 'ok', servicios: OCHO.slice(0, 1) })).toBeUndefined();
+  });
+
+  it('ningún otro mensaje lleva lista', () => {
+    expect(lista({ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: [] })).toBeUndefined();
+    expect(lista({ resultado: 'NEGOCIO_SIN_CONFIGURAR' })).toBeUndefined();
   });
 });
 

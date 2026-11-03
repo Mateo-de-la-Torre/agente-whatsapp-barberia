@@ -606,7 +606,7 @@ Cubre RF-2.2, RF-2.3, RF-3.1, RF-6.3 y RNF-5. Límites tomados de `restricciones
 | Momento | Tipo | Detalle |
 | :-- | :-- | :-- |
 | Saludo | **Texto** | Nunca un menú: RNF-5 lo prohíbe y ahí está el diferencial. Responde a lo que el cliente preguntó, sin pedirle datos antes (RF-1.1). |
-| Elegir servicio | **Lista** | 3 secciones por categoría, 8 filas. Título de fila = `nombreCorto` (≤ 24). Descripción = `"40 min · $17.000"` (≤ 72). |
+| Elegir servicio | **Lista** + texto | 3 secciones por categoría, 8 filas. Título de fila = `nombreCorto` (≤ 24). Descripción = `"40 min · $17.000"` (≤ 72). El cuerpo del mensaje lleva los ocho con su precio: en una lista el precio vive detrás del botón y el que no toca no ve ninguno. |
 | Elegir horario | **Texto** | De 3 a 5 horarios en el cuerpo del mensaje, con el día en relativo: *"Para mañana tengo 10:00, 12:00 y 16:40"*. Repartidos a lo largo del día si el cliente no pidió hora (RF-2.16). Cierra con la salida abierta: *"si te viene mejor otro día o otro horario, decime y me fijo"*. |
 | Confirmar | **Botones** | `"Confirmar"` y `"Ver otros horarios"` (18). |
 | Confirmación final, política y pedido de nombre | **Texto** | Demasiado largo para caber en otra cosa. Si el cliente no tiene nombre registrado, la última línea se lo pide, aclarando que el turno ya quedó agendado (RF-1.2). |
@@ -643,6 +643,8 @@ Authorization: Bearer <WHATSAPP_ACCESS_TOKEN>
 ```
 
 **Lista de servicios** — ocho filas sobre un máximo de diez, tres secciones. En `title` va `nombreCorto`, no `nombre`.
+
+**El `body` no es la línea corta que se ve abajo —decisión del builder, 2026-11-03.** En una lista de WhatsApp el precio vive adentro de la fila, detrás del botón "Ver servicios", así que con un cuerpo de una línea el cliente que no toca nada no ve **ningún** precio. Y ese es el cliente del que nace el producto: el que hoy no entra al link de Fresha por desconfianza o por no entenderlo. Así que el `body` lleva los ocho servicios agrupados por categoría con precio y duración —el mismo texto que se manda cuando no hay lista— y la lista queda como atajo. Es el innegociable de que los botones y listas nunca sean la única vía (RNF-5). El ejemplo de abajo conserva el cuerpo corto porque muestra la **forma** del payload; el texto real lo arma `compose.ts` (T42).
 
 ```json
 {

@@ -38,13 +38,16 @@ Además de texto, la API permite mandar tarjetas de contacto, imágenes, documen
 | Tipo | Límite | Uso en el proyecto |
 | :-- | :-- | :-- |
 | Botones de respuesta | 3 botones, título de 20 caracteres | Confirmar/cambiar y el sí/no de la cancelación. **No se usan para los horarios** (D18) |
-| Lista | 10 filas en total, 10 secciones, título de fila 24 caracteres, descripción 72 | Elegir servicio: 8 servicios en 3 secciones, entra justo |
+| Lista | 10 filas en total, 10 secciones, título de fila 24 caracteres, descripción 72, **título de sección 24**, texto del botón 20 | Elegir servicio: 8 servicios en 3 secciones, entra justo |
+
+**El título de sección son 24 y entra al borde —verificado el 2026-11-03.** La referencia de Meta lo dice así: *"Title of the section. Required if the message has more than one section. Max 24 characters."* Y una de las tres categorías del piloto, **"Emprolijamiento de barba", mide 24 justos**: si el barbero renombra una categoría con un carácter más, WhatsApp rechaza el mensaje entero. Lo mide un test contra la base (T42), no contra un fixture, para que el día que eso pase falle antes de salir.
+
+Los otros cuatro límites de la fila de arriba **ya no figuran en la referencia actual de Meta**, que para `rows` solo describe los campos. Vienen de cuando se escribió este documento y coinciden con lo que publican los proveedores; el título de fila 24 además está probado en producción ajena. Se dejan como son, anotando de dónde salen: si algún día un mensaje rebota por largo, esta es la línea a revisar.
 
 El límite de 10 filas es la razón por la que los horarios **no** pueden ofrecerse como lista: un martes tiene 14 turnos. Y desde D18 tampoco van como botones: se ofrecen de 3 a 5 en el texto del mensaje, repartidos a lo largo del día, lo que además esquiva los dos límites.
 
 ## 5. Números de teléfono
 El número del negocio puede ser un fijo o un prepago; solo tiene que poder recibir el código de verificación una vez. Conviene un chip prepago propio y no un número virtual: Meta rechaza algunos rangos de VoIP.
-
 
 ## 6. Chatwoot como bandeja de visualización
 
