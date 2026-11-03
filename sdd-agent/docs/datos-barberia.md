@@ -101,6 +101,22 @@ El barbero bloquea feriados, vacaciones y días sueltos como eventos en su Googl
 ## Convivencia con Fresha
 Durante el piloto, Fresha queda prendido en paralelo y sincronizado con el mismo Google Calendar. El agente lee ese calendario, así que un turno reservado por Fresha bloquea el horario y no se pisan.
 
+**Cómo sincroniza Fresha, exactamente —verificado en el centro de ayuda de Fresha el 2026-11-02.** Ofrece dos modos, y cuál esté prendido decide si la convivencia es segura:
+
+- **"Import events to calendar"**: trae los eventos de Google adentro de Fresha como tiempo bloqueado. **No** manda los turnos de Fresha a Google.
+- **"Two-way sync"**, que existe **solo con Google Calendar**: manda los turnos de Fresha a Google **y** trae los eventos externos de Google como tiempo bloqueado.
+
+El two-way es el único que cierra el círculo en los dos sentidos: con él prendido, **el evento que el agente escribe en Google Calendar le bloquea el horario a Fresha**, así que Fresha no puede vender un turno que el agente ya vendió. Sin él la protección es de un solo lado —nosotros no pisamos a Fresha, pero Fresha nos pisa a nosotros—, y es el lado peligroso, porque de este lado el turno ya se le confirmó a un cliente. Fuente: <https://www.fresha.com/help-center/knowledge-base/calendar/208-sync-your-fresha-calendar>.
+
+**Cuál tiene prendido no lo sabemos: es Q1b, y bloquea el piloto —no la 001.**
+
+**Dos límites que quedan incluso con el two-way prendido.**
+
+1. **Fresha sincroniza contra un calendario, no contra varios.** Si el agente escribe en un calendario aparte —"Barbería", como propone Q1 por portabilidad— y Fresha está colgado del principal, **Fresha no ve ni un turno del agente** y estamos otra vez en la protección de un solo lado. Mientras Fresha siga prendido, los dos tienen que escribir en el **mismo** calendario; el calendario aparte se gana el día que Fresha se apaga. La spec 003 decide contra cuál se escribe y no puede decidirlo sin la respuesta de Q1b.
+2. **Latencia.** Ninguna de estas sincronizaciones es instantánea. Dos personas pidiendo el mismo horario en el mismo minuto, una por Fresha y una por el agente, no se ven entre sí. No se arregla con código nuestro: es un argumento para que la convivencia sea **corta**, no para blindarla.
+
+**La convivencia es la rampa de salida de Fresha, no el estado del piloto.** Mientras conviva, el barbero paga Fresha **más** el agente: los USD 9 no son el precio del competidor, son el presupuesto que se libera el día que lo apaga. Y la convivencia se desarma casi sola —el canal de entrada real de Fresha hoy es el automático de WhatsApp que manda el link (ver *Pendientes*, al final de este documento), y ese automático lo reemplaza el agente—: Fresha queda como libro histórico y como la web donde reserva algún cliente suelto, así que el riesgo de doble reserva baja por volumen antes que por ingeniería. Conviene darle un criterio de salida explícito —por ejemplo, dos semanas seguidas sin un solo turno entrado por Fresha— y recién ahí cobrar el producto contra los 9 dólares liberados.
+
 **Qué ve hoy, y dónde —relevado en persona el 2026-11-02.** Fresha **tiene su propio calendario**, y ahí sí ve el nombre del cliente y un color distinto por cada servicio. Lo que **exporta** a Google Calendar es un bloque genérico ("Ocupado" / "Cita de Fresha") con hora de inicio y fin, sin nombre, teléfono ni servicio: para saber quién viene tiene que abrir Fresha. Ahí está la diferencia a favor del agente, y conviene no exagerarla al contarla: no es que Fresha no tenga el dato, es que no lo deja en el calendario. El agente escribe el evento completo —"Corte + Barba — Carlos Pérez (+54 9 341…)"— así que la jornada detallada se ve desde Google Calendar, que es la única pantalla que el barbero abre todos los días.
 
 **El color por servicio es lo único de esa pantalla que el agente todavía no iguala, y va —decisión del builder, 2026-11-02.** Google Calendar acepta un color por evento (`colorId`) y hay once colores para ocho servicios, así que entra uno por servicio. Se escribe en la spec 003, que es la del calendario; el mapa servicio → color es un dato de barbería como cualquier otro (principio 5), no una constante del código.

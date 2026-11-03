@@ -5,7 +5,10 @@
 ## Abiertas
 
 **Q1. Cuenta de Google para el calendario.** *(Bloquea la spec 003.)*
-Con qué cuenta de Google va a conectar el calendario, y si quiere los turnos en su calendario principal o en uno aparte llamado "Barbería". Aparte es mejor: lo prende y apaga para ver solo lo personal, y si algún día se va de la plataforma se lleva el calendario entero. Confirmar también que Fresha ya está sincronizando contra esa misma cuenta.
+Con qué cuenta de Google va a conectar el calendario, y confirmar que Fresha ya está sincronizando contra esa misma cuenta. Lo del calendario aparte llamado "Barbería" es mejor a la larga —lo prende y apaga para ver solo lo personal, y si algún día se va de la plataforma se lleva el calendario entero— pero **no se puede mientras Fresha siga prendido**: Fresha sincroniza contra un solo calendario, así que si el agente escribe en otro, Fresha no ve los turnos del agente y se los pisa. Durante la convivencia, los dos escriben en el mismo; el aparte se hace cuando Fresha se apaga. El detalle está en `datos-barberia.md`.
+
+**Q1b. ¿Qué modo de sincronización tiene prendido en Fresha?** *(Bloquea el piloto y la spec 003.)*
+Fresha tiene dos: uno que solo **trae** los eventos de Google adentro de Fresha, y el "two-way sync" que además **manda** los turnos de Fresha a Google. Solo el segundo hace que un turno del agente le bloquee el horario a Fresha; con el otro, **Fresha va a vender horarios que el agente ya vendió** y el cliente se entera cuando llega al local. Conviene mirarlo en la pantalla con él y no preguntárselo de memoria: es una casilla de configuración y nadie se acuerda cuál activó. Los dos modos, en `datos-barberia.md`.
 
 **Q2. ¿Cobra el 50 % en la práctica?**
 Cuando le cancelan sobre la hora, ¿efectivamente cobra la mitad o lo deja pasar? Si no lo cobra nunca, el agente no debería anunciarlo como regla dura en cada confirmación: le generaría fricción con sus clientes por algo que él no aplica. Afecta al texto de RF-3.3 de la 001, no a la lógica.
@@ -20,7 +23,7 @@ Ahora que corte+barba ocupa un solo turno de 40 minutos, sus horarios para ese s
 
 > Che [nombre], me quedaron cuatro cosas:
 >
-> 1. ¿Con qué cuenta de Google tenés el calendario? Te armaría un calendario aparte que se llame "Barbería", así lo prendés y apagás cuando quieras. ¿Fresha ya te tira los turnos a esa misma cuenta?
+> 1. ¿Con qué cuenta de Google tenés el calendario, y Fresha ya te tira los turnos a esa misma cuenta? Y hay una cosa que necesito mirar con vos en la pantalla de Fresha: en la configuración del calendario hay una sincronización "de ida y vuelta" (two-way). Si está prendida, los turnos que dé el bot le bloquean el horario a Fresha y no se pisan nunca; si está la otra, Fresha te puede vender un horario que el bot ya dio y el cliente se entera cuando llega. Son dos clics, pero mejor verlo juntos.
 > 2. Cuando alguien te cancela sobre la hora, ¿le cobrás el 50 % en serio o lo dejás pasar? Te lo pregunto porque el bot se lo va a avisar a cada cliente cuando saque turno, y si en la práctica no lo cobrás mejor no decirlo.
 > 3. ¿Cuántos turnos hacés por día más o menos? ¿Y cuál es el peor momento de la semana?
 > 4. El corte+barba lo tenías en 45 min y lo pasamos a 40, así ocupa un solo turno. Pero en tu lista ese servicio termina 18:40 y el corte simple 19:20. ¿Lo querés dejar así o tomás corte+barba también a las 19:20?
@@ -32,7 +35,8 @@ Quedan anotadas para no volver a preguntarlas. El detalle está en los documento
 | Tema | Resolución | Dónde quedó |
 | :-- | :-- | :-- |
 | Número de WhatsApp del negocio | Número nuevo; conserva el suyo, que pasa a ser el de administrador | `restricciones-whatsapp.md` |
-| Fresha durante el piloto | Queda prendido, sincronizado al mismo calendario; el agente lo lee y no se pisan | `datos-barberia.md` |
+| Fresha durante el piloto | Queda prendido y sincronizado al mismo calendario; el agente lo lee y no lo pisa. Que no nos pise **a nosotros** depende del modo de sincronización: es Q1b | `datos-barberia.md` |
+| Cómo sincroniza Fresha con Google | Dos modos; solo el "two-way sync" manda los turnos de Fresha a Google y además importa los externos. Verificado en su centro de ayuda, 2026-11-02 | `datos-barberia.md` |
 | Pausa de almuerzo | No es un horario declarado: es la ausencia de turnos entre el último de la mañana y las 14:00 | `datos-barberia.md` |
 | Feriados y vacaciones | Los bloquea en Google Calendar; si el evento tiene motivo, el agente se lo comunica al cliente | spec 003 |
 | Servicios | Son ocho, no hay más categorías | `datos-barberia.md` |
