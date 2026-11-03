@@ -101,7 +101,24 @@ El barbero bloquea feriados, vacaciones y días sueltos como eventos en su Googl
 ## Convivencia con Fresha
 Durante el piloto, Fresha queda prendido en paralelo y sincronizado con el mismo Google Calendar. El agente lee ese calendario, así que un turno reservado por Fresha bloquea el horario y no se pisan.
 
-Diferencia a favor del agente, que vale como argumento de venta: Fresha exporta al calendario un bloque genérico ("Ocupado" / "Cita de Fresha") con hora de inicio y fin, sin nombre del cliente, teléfono ni servicio. El agente escribe el evento completo — "Corte + Barba — Carlos Pérez (+54 9 341…)" —, así que el barbero ve su jornada detallada desde el calendario.
+**Qué ve hoy, y dónde —relevado en persona el 2026-11-02.** Fresha **tiene su propio calendario**, y ahí sí ve el nombre del cliente y un color distinto por cada servicio. Lo que **exporta** a Google Calendar es un bloque genérico ("Ocupado" / "Cita de Fresha") con hora de inicio y fin, sin nombre, teléfono ni servicio: para saber quién viene tiene que abrir Fresha. Ahí está la diferencia a favor del agente, y conviene no exagerarla al contarla: no es que Fresha no tenga el dato, es que no lo deja en el calendario. El agente escribe el evento completo —"Corte + Barba — Carlos Pérez (+54 9 341…)"— así que la jornada detallada se ve desde Google Calendar, que es la única pantalla que el barbero abre todos los días.
+
+**El color por servicio es lo único de esa pantalla que el agente todavía no iguala, y va —decisión del builder, 2026-11-02.** Google Calendar acepta un color por evento (`colorId`) y hay once colores para ocho servicios, así que entra uno por servicio. Se escribe en la spec 003, que es la del calendario; el mapa servicio → color es un dato de barbería como cualquier otro (principio 5), no una constante del código.
+
+**Cuánto paga: USD 9 por mes.** Es el precio contra el que compite el producto.
+
+**Cómo bloquea un horario que no puede atender: crea un turno falso** y lo pone en ese horario. Vale conocer el hábito: el equivalente en el agente es un evento en Google Calendar (spec 003), y él ya está acostumbrado a resolverlo creando algo en la agenda, no configurando nada en una pantalla de ajustes.
+
+**El no-show se lo recuerda:** si marca que un cliente faltó, Fresha se lo muestra la próxima vez que ese cliente pida turno. El agente va más lejos (001b): registra el 100 % como deuda y no le da turno nuevo hasta que la salde.
+
+## Lo que no le gusta de Fresha
+Relevado en persona el 2026-11-02, en una charla sin intención de vender: lo nombró él, sin que se lo preguntaran.
+
+**Marcar los asistidos a mano, todas las noches.** Al terminar la jornada tiene que marcar uno por uno los turnos a los que el cliente vino.
+
+**Para qué los marca, y qué mira exactamente —contestado el 2026-11-02.** A fin de mes cuenta **los turnos realizados por servicio, la ganancia por servicio y la cantidad de clientes nuevos**. Fresha trae ese reporte, pero **lo hace a mano igual, y el motivo es el dolor de arriba**: no confía en los asistidos que marcó, porque la mayoría de las veces se olvida de marcarlos. O sea que el reporte de Fresha no le falla por cómo está hecho sino porque el dato que lo alimenta depende de que él se acuerde todas las noches.
+
+Las dos cosas se cruzan con algo que el agente ya tiene decidido y conviene verlo junto: **RF-2.5 de la 001b da por cumplido todo turno cuyo horario ya pasó, y el agente nunca le pregunta si el cliente asistió** —marcar un no-show es siempre iniciativa suya—. O sea que el trabajo de todas las noches desaparece sin agregar nada: el valor por omisión es "vino" y él solo avisa las faltas. Y como los turnos cumplidos quedan en la base, el recuento de fin de mes deja de necesitar trabajo manual: lo que falta no es el dato sino quién lo muestra, y los reportes están hoy fuera de alcance de la 001b. **La contracara, que no hay que perder de vista:** una falta que el barbero no avise queda contada como turno hecho, así que el recuento es tan bueno como su hábito de avisarlas.
 
 ## Parámetros de agenda
 - Ventana de reserva: desde 1 hora después del momento actual hasta 14 días adelante.

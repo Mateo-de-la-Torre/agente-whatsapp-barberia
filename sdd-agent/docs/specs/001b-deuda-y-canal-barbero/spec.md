@@ -81,7 +81,7 @@ Misma notación EARS que la 001. Los RF de esta spec conviven con los de la 001;
 - Cobro online de deudas o turnos: el dinero se arregla en persona.
 - Pagos parciales de una deuda.
 - Bloquear horarios personales del barbero desde el chat.
-- Reportes o estadísticas del negocio (facturación, clientes frecuentes, huecos).
+- Reportes o estadísticas del negocio (facturación, clientes frecuentes, huecos). **Hay un pedido real detrás, con alcance ya relevado — 2026-11-02.** El barbero hace a mano el recuento de fin de mes —turnos realizados por servicio, ganancia por servicio y clientes nuevos— y lo hace a mano **aunque Fresha traiga el reporte**, porque no confía en los asistidos: se olvida de marcarlos. RF-2.5 ataca la causa, no el síntoma: con el valor por omisión en "cumplido", olvidarse no rompe nada y el dato queda bien sin que él lo toque. Mostrarlo sigue siendo una spec aparte, todavía sin número, y las tres métricas ya están definidas.
 - Que el barbero agende, mueva o cancele turnos de clientes desde el chat.
 - Edición de servicios y precios (spec 004).
 - Más de un administrador por barbería.
@@ -97,6 +97,7 @@ Misma notación EARS que la 001. Los RF de esta spec conviven con los de la 001;
 
 **Resueltas:**
 - El canal del barbero es WhatsApp desde su propio número, en lenguaje natural, sin comandos ni panel.
+- **RF-2.5 quedó validado con el barbero (relevado el 2026-11-02).** Lo que más le molesta de Fresha es tener que marcar a mano, cada noche, los turnos a los que el cliente vino. El agente invierte el valor por omisión —todo turno pasado se da por cumplido y el barbero solo avisa las faltas—, así que ese trabajo desaparece sin que haya que agregar nada. Dos cosas que el relevamiento suma y conviene no perder: él marca los asistidos **para** tener el recuento de fin de mes, así que el valor por omisión tiene que ser correcto o el recuento sale mal; y la contracara es que una falta que no avise queda contada como turno hecho. Lo segundo no cambia el requisito —avisar una falta es un mensaje y marcar treinta asistencias son treinta— pero sí el texto con el que el agente le confirma un no-show tardío.
 - Cliente con deuda: no se le agenda; se le avisa el monto y se lo deriva al barbero. El barbero marca la deuda como saldada, le da el turno y lo arreglan en persona.
 - No-show: 100 % del precio del servicio. Cancelación tardía: 50 %. Ambos generan deuda pendiente.
 - Las deudas se acumulan en un saldo único por cliente y barbería.

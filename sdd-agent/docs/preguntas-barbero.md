@@ -1,6 +1,6 @@
 # Preguntas abiertas para el barbero
 
-Última actualización: 2026-09-26. Lo ya respondido no vive acá: está aplicado en `datos-barberia.md`, `restricciones-whatsapp.md` y las specs. Las conversaciones con el barbero las maneja el builder (brief: la relación humana queda bajo su control).
+Última actualización: 2026-11-02. Lo ya respondido no vive acá: está aplicado en `datos-barberia.md`, `restricciones-whatsapp.md` y las specs. Las conversaciones con el barbero las maneja el builder (brief: la relación humana queda bajo su control).
 
 ## Abiertas
 
@@ -42,3 +42,11 @@ Quedan anotadas para no volver a preguntarlas. El detalle está en los documento
 | Derivación | El agente manda el contacto del barbero y deja de responder; se levanta sola a las 12 h | spec 001 |
 | Cómo le habla el barbero al agente | Desde su número personal, en lenguaje natural | spec 001b |
 | WhatsApp vs. Fresha | Sin dato exacto, pero hoy responde los mensajes con un automático que manda el link de Fresha, y parte de los clientes no entra al link por desconfianza o por no entenderlo | `datos-barberia.md` |
+| Cuánto paga por Fresha | USD 9 por mes | `datos-barberia.md` |
+| Qué ve en el calendario de Fresha | Nombre del cliente y un color por servicio, pero eso vive adentro de Fresha: a Google Calendar exporta un bloque genérico | `datos-barberia.md` |
+| Cómo se bloquea un horario hoy | Crea un turno falso en Fresha y lo pone ahí | `datos-barberia.md` |
+| Qué hace Fresha con un no-show | Se lo recuerda la próxima vez que ese cliente pida turno | `datos-barberia.md` |
+| Marcar los asistidos | Es lo que más le molesta de Fresha: uno por uno, todas las noches. El agente invierte el valor por omisión (RF-2.5 de la 001b) | spec 001b |
+| Qué cuenta a fin de mes | Turnos realizados por servicio, ganancia por servicio y cantidad de clientes nuevos | `datos-barberia.md` |
+| Por qué no usa el reporte de Fresha | No confía en los asistidos, porque la mayoría de las veces se olvida de marcarlos | `datos-barberia.md` |
+| Color por servicio en el calendario | Va, un color por servicio (decisión del builder, 2026-11-02) | `datos-barberia.md`, spec 003 |
