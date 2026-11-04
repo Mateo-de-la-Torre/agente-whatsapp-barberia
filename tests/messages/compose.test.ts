@@ -3,9 +3,9 @@ import {
   componer,
   diaEnPalabras,
   type ContextoDelTexto,
-  type ListaInteractiva,
   type SalidaDeUnEjecutor,
 } from '../../src/messages/compose';
+import type { BotonDeRespuesta, ListaInteractiva } from '../../src/messages/mensaje';
 import type { ServicioDelCatalogo } from '../../src/agent/executors/listar-servicios';
 import type { Penalidad, Politica } from '../../src/domain/policy';
 
@@ -292,6 +292,206 @@ describe('los códigos que ofrecen alternativas', () => {
     // Principio 3: nunca inventar disponibilidad. Sin alternativas reales, la
     // única salida honesta es el barbero.
     expect(texto({ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: [] })).toMatch(/barbero/i);
+  });
+});
+
+describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
+  /** Escrita acá a propósito: si el texto del cierre cambia, este test avisa. */
+  const SALIDA_ABIERTA_ESPERADA = 'Si te viene mejor otro día u otro horario, decime y me fijo.';
+
+  /** Dos del martes 27 y dos del jueves 29: una tanda que cruza días. */
+  const DOS_DIAS = [
+    ...HORARIOS,
+    { inicio: new Date('2026-10-29T12:20:00.000Z'), fecha: '2026-10-29', hora: '09:20' },
+    { inicio: new Date('2026-10-29T17:00:00.000Z'), fecha: '2026-10-29', hora: '14:00' },
+  ];
+
+  /** Los cinco mensajes que ofrecen horarios. El `ok` es el camino feliz. */
+  const LOS_CINCO: SalidaDeUnEjecutor[] = [
+    { resultado: 'ok', servicio: CORTE, horarios: HORARIOS },
+    { resultado: 'DIA_SIN_ATENCION', servicio: CORTE, horarios: HORARIOS, diasQueAtiende: [2, 3] },
+    {
+      resultado: 'SLOT_NO_VALIDO',
+      servicio: CORTE,
+      porque: 'fuera_de_la_grilla',
+      horarios: HORARIOS,
+    },
+    { resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: HORARIOS },
+    { resultado: 'FECHA_FUERA_DE_VENTANA', cuando: 'muy_lejana', ultimaFecha: '2026-11-09' },
+  ];
+
+  it('el fallo de T39 no vuelve: el día se nombra y la fecha cruda no aparece', () => {
+    // En la pasada adversaria de T39 este mensaje contestó "Ese día no atiendo.
+    // Lo que tengo: 2026-10-27 09:20 · …" y dos mensajes después **el modelo se
+    // corrigió solo**: "me equivoqué antes: los horarios que te pasé son del
+    // martes 27, no del lunes". Si al modelo lo desorienta, al cliente también.
+    const t = texto({
+      resultado: 'DIA_SIN_ATENCION',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      diasQueAtiende: [2, 3],
+    });
+
+    expect(t).toContain('mañana');
+    expect(t).not.toContain('2026-');
+  });
+
+  it('ningún mensaje que ofrece horarios muestra una fecha en números', () => {
+    for (const salida of LOS_CINCO) {
+      expect(texto(salida), `${salida.resultado} trae una fecha cruda`).not.toContain('2026-');
+    }
+  });
+
+  it('nombra el día como corresponda: hoy, mañana o el día de la semana', () => {
+    const hoy = [{ inicio: AHORA, fecha: '2026-10-26', hora: '18:00' }];
+    const enTresDias = [
+      { inicio: new Date('2026-10-29T12:20:00.000Z'), fecha: '2026-10-29', hora: '09:20' },
+    ];
+
+    expect(texto({ resultado: 'ok', servicio: CORTE, horarios: hoy })).toContain('hoy');
+    expect(texto({ resultado: 'ok', servicio: CORTE, horarios: HORARIOS })).toContain('mañana');
+    expect(texto({ resultado: 'ok', servicio: CORTE, horarios: enTresDias })).toContain(
+      'el jueves',
+    );
+  });
+
+  it('una tanda que cruza días va en un renglón por día, cada hora con el suyo', () => {
+    const t = texto({ resultado: 'ok', servicio: CORTE, horarios: DOS_DIAS });
+    const renglones = t.split('\n').filter((linea) => /\d\d:\d\d/.test(linea));
+
+    expect(renglones).toHaveLength(2);
+    // Cada renglón nombra su día y solo sus horas.
+    const [primero, segundo] = renglones as [string, string];
+    expect(primero).toContain('mañana');
+    expect(primero).toContain('14:00');
+    expect(primero).toContain('14:40');
+    expect(primero).not.toContain('09:20');
+    expect(segundo).toContain('el jueves');
+    expect(segundo).toContain('09:20');
+    expect(segundo).not.toContain('14:40');
+  });
+
+  it('las horas de un día se leen como las diría una persona, con "y" al final', () => {
+    const t = texto({ resultado: 'ok', servicio: CORTE, horarios: HORARIOS });
+
+    expect(t).toContain('14:00 y 14:40');
+  });
+
+  it('cierra dejando abierta la salida de otro día u otro horario', () => {
+    // RF-2.4: el cliente nunca queda atrapado en la tanda que se le ofreció.
+    for (const salida of LOS_CINCO) {
+      expect(texto(salida), `${salida.resultado} no deja salida`).toMatch(/otro día|otro horario/i);
+    }
+  });
+
+  it('la salida abierta va separada por un renglón en blanco, en todos', () => {
+    // Este test existe porque el espaciado se arregló **leyendo** los seis
+    // mensajes y no corriendo los tests: los que pasaban por `conLoQueHay`
+    // dejaban el blanco y los otros no. Un test no ve cómo se lee un mensaje,
+    // pero sí puede fijar lo que ya se vio.
+    for (const salida of LOS_CINCO) {
+      expect(texto(salida), `${salida.resultado} pega la salida a la oferta`).toContain(
+        `\n\n${SALIDA_ABIERTA_ESPERADA}`,
+      );
+    }
+  });
+
+  it('cuando no queda nada no se ofrece otro día: se derivó', () => {
+    // Ofrecerle "decime otro día" después de haberlo mandado con el barbero
+    // sería pedirle que siga hablando con quien ya dejó de responderle.
+    const t = texto({ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: [] });
+
+    expect(t).toMatch(/barbero/i);
+    expect(t).not.toMatch(/me fijo/i);
+  });
+
+  it('la fecha fuera de ventana dice el último día en palabras', () => {
+    // Decisión del builder del 2026-11-02: este mensaje empieza a salir de
+    // verdad desde T46, cuando el límite deje de explicarlo el modelo.
+    const t = texto({
+      resultado: 'FECHA_FUERA_DE_VENTANA',
+      cuando: 'muy_lejana',
+      ultimaFecha: '2026-11-09',
+    });
+
+    expect(t).toContain('el lunes 9');
+    expect(t).not.toContain('2026-11-09');
+  });
+
+  it('aguanta cinco horarios, aunque hoy el tope sea tres', () => {
+    // El tope vive en MAX_HORARIOS_OFRECIDOS y queda en 3 por si vuelven los
+    // botones, que aceptan 3 como máximo (decisión del builder, 2026-11-03).
+    // El texto no tiene que cambiar el día que suba.
+    const cinco = [
+      ...HORARIOS,
+      { inicio: new Date('2026-10-27T18:20:00.000Z'), fecha: '2026-10-27', hora: '15:20' },
+      { inicio: new Date('2026-10-27T19:00:00.000Z'), fecha: '2026-10-27', hora: '16:00' },
+      { inicio: new Date('2026-10-27T19:40:00.000Z'), fecha: '2026-10-27', hora: '16:40' },
+    ];
+    const t = texto({ resultado: 'ok', servicio: CORTE, horarios: cinco });
+
+    for (const horario of cinco) {
+      expect(t, `falta ${horario.hora}`).toContain(horario.hora);
+    }
+    expect(t).toContain('16:00 y 16:40');
+  });
+});
+
+describe('los botones que quedaron después de D18 (RF-3.1, RF-5.2)', () => {
+  /** Los botones del mensaje, o `undefined` si ese mensaje no lleva. */
+  function botones(salida: SalidaDeUnEjecutor): BotonDeRespuesta[] | undefined {
+    return componer(salida, CONTEXTO).botones;
+  }
+
+  const LA_PROPUESTA = { resultado: 'ok', propuesta: PROPUESTA } as const;
+  const EL_AVISO = {
+    resultado: 'AVISO_DE_CANCELACION',
+    turno: TURNO_ACTIVO,
+    penalidad: CON_CARGO,
+  } as const;
+
+  it('la propuesta ofrece confirmar y cambiar', () => {
+    expect(botones(LA_PROPUESTA)).toEqual([
+      { id: 'confirmar', titulo: 'Confirmar' },
+      { id: 'cambiar', titulo: 'Ver otros horarios' },
+    ]);
+  });
+
+  it('el aviso de cancelación ofrece el sí y el no', () => {
+    // Los dos ids son nuevos y T45 tiene que resolverlos: un botón que nadie
+    // interpreta no hace nada.
+    expect(botones(EL_AVISO)).toEqual([
+      { id: 'cancelar:si', titulo: 'Sí, cancelar' },
+      { id: 'cancelar:no', titulo: 'No, dejarlo' },
+    ]);
+  });
+
+  it('ningún mensaje pasa los límites de WhatsApp', () => {
+    // 3 botones y 20 caracteres de título: restricciones-whatsapp.md.
+    for (const salida of [LA_PROPUESTA, EL_AVISO]) {
+      const delMensaje = botones(salida) ?? [];
+      expect(delMensaje.length, salida.resultado).toBeLessThanOrEqual(3);
+      for (const boton of delMensaje) {
+        expect(
+          boton.titulo.length,
+          `"${boton.titulo}" tiene ${boton.titulo.length}`,
+        ).toBeLessThanOrEqual(20);
+      }
+    }
+  });
+
+  it('el texto sigue pidiendo lo mismo, para el que escribe en vez de tocar', () => {
+    // RNF-5: el botón es un atajo y nunca la única vía.
+    expect(texto(LA_PROPUESTA)).toMatch(/confirmame/i);
+    expect(texto(EL_AVISO)).toContain('¿Te lo cancelo?');
+  });
+
+  it('los mensajes que no piden una decisión no llevan botones', () => {
+    expect(botones({ resultado: 'ok', servicio: CORTE, horarios: HORARIOS })).toBeUndefined();
+    expect(
+      botones({ resultado: 'CANCELADO', turno: TURNO_ACTIVO, penalidad: SIN_CARGO }),
+    ).toBeUndefined();
+    expect(botones({ resultado: 'SIN_TURNO' })).toBeUndefined();
   });
 });
 

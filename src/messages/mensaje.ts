@@ -1,0 +1,65 @@
+import type { ResultadoDeEjecucion } from '../conversation/orchestrator';
+
+/**
+ * La forma de lo que se le manda al cliente: el texto, y las piezas
+ * interactivas cuando el mensaje las tiene.
+ *
+ * Viven acá y no en `compose.ts` porque son dos cosas distintas: cómo se
+ * **escribe** un mensaje es del compositor, y qué **forma** tiene un mensaje de
+ * WhatsApp lo fija la plataforma. T44 arma los payloads a partir de estos tipos
+ * sin tener que importar el compositor, y los límites de cada campo son los de
+ * `restricciones-whatsapp.md`, medidos por tests contra los datos reales.
+ *
+ * El archivo nace en T43: T42 dejó anotado que con los botones *"los dos tipos
+ * se mudan juntos a un archivo propio"*, y con una sola forma interactiva
+ * hacerlo antes habría sido la carpeta que nadie pidió.
+ */
+
+/** Una fila de la lista interactiva de servicios. */
+export interface FilaDeLista {
+  /** `srv:<id>` — el prefijo que T45 resuelve sin pasar por Claude. */
+  id: string;
+  /** `Servicio.nombreCorto`: máximo 24 caracteres. */
+  titulo: string;
+  /** "40 min · $17.000": máximo 72. */
+  descripcion: string;
+}
+
+export interface SeccionDeLista {
+  /** La categoría, tal como la tiene la base. Máximo 24 caracteres. */
+  titulo: string;
+  filas: FilaDeLista[];
+}
+
+export interface ListaInteractiva {
+  /** La etiqueta del botón que la abre, no un mensaje: máximo 20 caracteres. */
+  boton: string;
+  secciones: SeccionDeLista[];
+}
+
+/**
+ * Un botón de respuesta rápida. Son los dos pares que sobrevivieron a D18:
+ * confirmar/cambiar la propuesta, y el sí/no de la cancelación. Los horarios
+ * **no** usan botones —el techo de 3 opciones de 20 caracteres convertía la
+ * conversación en un formulario— y van en el texto del mensaje.
+ */
+export interface BotonDeRespuesta {
+  /** Lo que T45 resuelve sin pasar por Claude: `confirmar`, `cancelar:si`… */
+  id: string;
+  /** Máximo 20 caracteres, y como mucho 3 botones en un mensaje. */
+  titulo: string;
+}
+
+/**
+ * Lo que lee el cliente, con las formas interactivas que ese mensaje tenga.
+ *
+ * Extiende `ResultadoDeEjecucion` en vez de reemplazarlo, así el ciclo sigue
+ * leyendo `{ resultado, texto }` sin cambiar una línea: hoy el puerto `Enviar`
+ * lleva texto y nada más, y quien manda lo interactivo es T44. Mientras tanto
+ * `texto` ya dice todo lo que dicen la lista y los botones, que es lo que RNF-5
+ * pide que siempre funcione igual.
+ */
+export interface MensajeAlCliente extends ResultadoDeEjecucion {
+  lista?: ListaInteractiva;
+  botones?: BotonDeRespuesta[];
+}

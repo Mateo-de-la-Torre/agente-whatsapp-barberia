@@ -607,13 +607,15 @@ Cubre RF-2.2, RF-2.3, RF-3.1, RF-6.3 y RNF-5. Límites tomados de `restricciones
 | :-- | :-- | :-- |
 | Saludo | **Texto** | Nunca un menú: RNF-5 lo prohíbe y ahí está el diferencial. Responde a lo que el cliente preguntó, sin pedirle datos antes (RF-1.1). |
 | Elegir servicio | **Lista** + texto | 3 secciones por categoría, 8 filas. Título de fila = `nombreCorto` (≤ 24). Descripción = `"40 min · $17.000"` (≤ 72). El cuerpo del mensaje lleva los ocho con su precio: en una lista el precio vive detrás del botón y el que no toca no ve ninguno. |
-| Elegir horario | **Texto** | De 3 a 5 horarios en el cuerpo del mensaje, con el día en relativo: *"Para mañana tengo 10:00, 12:00 y 16:40"*. Repartidos a lo largo del día si el cliente no pidió hora (RF-2.16). Cierra con la salida abierta: *"si te viene mejor otro día o otro horario, decime y me fijo"*. |
+| Elegir horario | **Texto** | De 3 a 5 horarios en el cuerpo del mensaje —hoy **3**: ver la nota de abajo—, con el día en relativo y **un renglón por día**, porque la tanda puede cruzar días. Repartidos a lo largo del día si el cliente no pidió hora (RF-2.16). Cierra con la salida abierta: *"si te viene mejor otro día u otro horario, decime y me fijo"*. |
 | Confirmar | **Botones** | `"Confirmar"` y `"Ver otros horarios"` (18). |
 | Confirmación final, política y pedido de nombre | **Texto** | Demasiado largo para caber en otra cosa. Si el cliente no tiene nombre registrado, la última línea se lo pide, aclarando que el turno ya quedó agendado (RF-1.2). |
 | Cancelación con penalidad | **Botones** | `"Sí, cancelar"` y `"No, dejarlo"`. |
 | Derivación | **Tarjeta de contacto** + texto | El contacto del barbero y una línea explicando. |
 
 **El camino del precio (RF-6.8 a RF-6.11).** Una pregunta por el precio de un servicio concreto se responde en **texto**, no con la lista: el servicio ya quedó elegido por la propia pregunta. El mismo mensaje cierra ofreciendo el turno ("¿buscabas algún día en particular?"), así que la conversación entra directo al paso de los horarios salteándose la selección de servicio. Una pregunta por precios en general sí abre la lista, porque todavía no hay servicio. Si el cliente ignora la oferta o dice que no, no se repite: `Conversacion` marca que ya se ofreció y el prompt no vuelve a proponerla en esa conversación (RF-6.10).
+
+**El tope real es 3 y no 5 —decisión del builder, 2026-11-03.** `MAX_HORARIOS_OFRECIDOS` vale 3 y se queda ahí a propósito: un mensaje de botones acepta **3 opciones como máximo**, así que mientras el tope sea 3 volver a los botones es cambiar una constante, y subirlo a 5 cerraría esa puerta. El texto que escribe T43 aguanta 5 sin cambios —hay un test—, así que el día que se decida subirlo no hay nada más que hacer.
 
 **Por qué los horarios van en texto y no en botones.** Con botones el techo son 3 opciones de 20 caracteres, y la conversación se vuelve un formulario de tres casilleros: si ninguno sirve, el cliente tiene que salirse del camino que le ofrecimos. En texto entran 5, se pueden repartir a lo largo del día y el mismo mensaje puede ofrecer y preguntar a la vez —*"para mañana tengo 10:00, 12:00 y 16:40; si te viene mejor otro día, decime"*—, que es el modo en que una persona contesta esto por WhatsApp. Es el diferencial de RNF-5 llevado hasta el final. Lo que se paga está en D18.
 

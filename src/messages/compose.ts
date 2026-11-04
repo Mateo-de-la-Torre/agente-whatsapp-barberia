@@ -1,6 +1,6 @@
-import type { ResultadoDeEjecucion } from '../conversation/orchestrator';
+import type { BotonDeRespuesta, ListaInteractiva, MensajeAlCliente } from './mensaje';
 import { textoPolitica } from '../domain/policy';
-import { aLocal, aUtc, fechasEntre, type Fecha } from '../domain/time';
+import { aLocal, aUtc, fechasEntre, type Fecha, type Hora } from '../domain/time';
 import type {
   HorarioOfrecido,
   SalidaBuscarDisponibilidad,
@@ -78,48 +78,35 @@ const DIAS_HASTA_AMBIGUO = 7;
  */
 export const TEXTO_ARGUMENTOS_INVALIDOS = 'No me quedó claro eso último. ¿Me lo escribís de nuevo?';
 
-/**
- * Una fila de la lista interactiva. Los tres límites son de WhatsApp y no
- * nuestros: están en `restricciones-whatsapp.md` y los mide un test contra los
- * servicios reales, porque un título de más rebota el mensaje entero.
- */
-export interface FilaDeLista {
-  /** `srv:<id>` — el prefijo que T45 resuelve sin pasar por Claude. */
-  id: string;
-  /** `Servicio.nombreCorto`: máximo 24 caracteres. */
-  titulo: string;
-  /** "40 min · $17.000": máximo 72. */
-  descripcion: string;
-}
-
-export interface SeccionDeLista {
-  /** La categoría, tal como la tiene la base. Máximo 24 caracteres. */
-  titulo: string;
-  filas: FilaDeLista[];
-}
-
-export interface ListaInteractiva {
-  /** La etiqueta del botón que la abre, no un mensaje: máximo 20 caracteres. */
-  boton: string;
-  secciones: SeccionDeLista[];
-}
-
-/**
- * Lo que lee el cliente, con la forma interactiva cuando el mensaje la tiene.
- *
- * Extiende `ResultadoDeEjecucion` en vez de reemplazarlo, así el ciclo sigue
- * leyendo `{ resultado, texto }` sin cambiar una línea: hoy el puerto `Enviar`
- * lleva texto y nada más, y quien manda la lista de verdad es T44. Mientras
- * tanto `texto` ya dice todo lo que dice la lista, que es la mitad de RF-2.2
- * —"aceptando igualmente que el cliente escriba el servicio en texto"— y el
- * innegociable de que lo interactivo sea un atajo.
- */
-export interface MensajeAlCliente extends ResultadoDeEjecucion {
-  lista?: ListaInteractiva;
-}
-
 /** La etiqueta del botón que abre la lista de servicios. */
 const BOTON_SERVICIOS = 'Ver servicios';
+
+/**
+ * Los dos pares de botones que quedaron después de D18.
+ *
+ * Los ids de la propuesta los fija la sección 6 del plan. Los de la
+ * cancelación nacen acá, con el mismo patrón `prefijo:valor` de `srv:<id>`, y
+ * **T45 tiene que resolverlos**: un botón que nadie interpreta no hace nada.
+ */
+const BOTONES_PROPUESTA: BotonDeRespuesta[] = [
+  { id: 'confirmar', titulo: 'Confirmar' },
+  { id: 'cambiar', titulo: 'Ver otros horarios' },
+];
+
+const BOTONES_CANCELACION: BotonDeRespuesta[] = [
+  { id: 'cancelar:si', titulo: 'Sí, cancelar' },
+  { id: 'cancelar:no', titulo: 'No, dejarlo' },
+];
+
+/**
+ * El cierre de todo mensaje que ofrece horarios (RF-2.3, RF-2.4).
+ *
+ * Sin esta línea el cliente queda atrapado en la tanda que se le ofreció: si
+ * ninguno de los tres le sirve, no sabe que puede pedir otra cosa. Es la mitad
+ * de RF-2.4 y lo que convierte la oferta en una conversación en vez de un
+ * formulario de tres casilleros.
+ */
+const SALIDA_ABIERTA = 'Si te viene mejor otro día u otro horario, decime y me fijo.';
 
 export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): MensajeAlCliente {
   const mensaje: MensajeAlCliente = {
@@ -130,6 +117,14 @@ export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto)
   // Un servicio solo no abre la lista: la pregunta ya lo eligió (RF-6.8).
   if (salida.resultado === 'ok' && 'servicios' in salida && salida.servicios.length > 1) {
     mensaje.lista = listaDeServicios(salida.servicios);
+  }
+
+  // Los botones van solo donde hay una decisión que tomar. El texto de los dos
+  // casos pide lo mismo por escrito, así que tocar es un atajo (RNF-5).
+  if (salida.resultado === 'ok' && 'propuesta' in salida) {
+    mensaje.botones = BOTONES_PROPUESTA;
+  } else if (salida.resultado === 'AVISO_DE_CANCELACION') {
+    mensaje.botones = BOTONES_CANCELACION;
   }
 
   return mensaje;
@@ -230,13 +225,20 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
   }
 
   if (salida.resultado === 'FECHA_FUERA_DE_VENTANA') {
-    return salida.cuando === 'pasada'
-      ? 'Ese día ya pasó. ¿Para cuándo lo querés?'
-      : `Todavía no tomo turnos para tan lejos: por ahora hasta el ${salida.ultimaFecha}.`;
+    if (salida.cuando === 'pasada') return 'Ese día ya pasó. ¿Para cuándo lo querés?';
+
+    // El límite lo dice el sistema y no el modelo (RF-2.17, decisión del
+    // 2026-11-02): el día en palabras, porque "2026-11-16" no se lee, y la
+    // pregunta al final, porque sin ella el cliente no sabe qué hacer. Este
+    // mensaje empieza a salir de verdad desde T46.
+    return (
+      `Todavía no tomo turnos para tan lejos: por ahora hasta ` +
+      `${diaEnPalabras(salida.ultimaFecha, contexto)}.\n\n${SALIDA_ABIERTA}`
+    );
   }
 
   if (salida.resultado === 'DIA_SIN_ATENCION') {
-    return `Ese día no atiendo. Lo que tengo: ${enHorarios(salida.horarios)}`;
+    return ofreciendo('Ese día no atiendo. Lo que tengo:', salida.horarios, contexto);
   }
 
   if (salida.resultado === 'SLOT_NO_VALIDO') {
@@ -245,11 +247,11 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
         ? 'Para ese momento no puedo tomarte turno.'
         : 'Ese horario no lo tengo.';
 
-    return `${aviso} ${conLoQueHay(salida.horarios)}`;
+    return `${aviso} ${conLoQueHay(salida.horarios, contexto)}`;
   }
 
   if (salida.resultado === 'SLOT_OCUPADO') {
-    return `Justo me lo ganaron. ${conLoQueHay(salida.horarios)}`;
+    return `Justo me lo ganaron. ${conLoQueHay(salida.horarios, contexto)}`;
   }
 
   if (salida.resultado === 'YA_TIENE_TURNO') {
@@ -266,7 +268,7 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
   }
 
   if (salida.resultado === 'PROPUESTA_VENCIDA') {
-    return `Ese horario ya quedó viejo. ${conLoQueHay(salida.horarios)}`;
+    return `Ese horario ya quedó viejo. ${conLoQueHay(salida.horarios, contexto)}`;
   }
 
   if (salida.resultado === 'SIN_TURNO') {
@@ -375,7 +377,8 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
   }
 
   if ('horarios' in salida) {
-    return `Para ${salida.servicio.nombre} tengo ${enHorarios(salida.horarios)}`;
+    // El camino feliz de RF-2.3, y el mensaje que más se ve.
+    return ofreciendo(`Para ${salida.servicio.nombre} tengo:`, salida.horarios, contexto);
   }
 
   return enCatalogo(salida.servicios);
@@ -386,20 +389,65 @@ function juntar(lineas: (string | null)[]): string {
   return lineas.filter((linea): linea is string => linea !== null).join('\n');
 }
 
-/** Lo que queda cuando el horario pedido no se puede. Sin alternativas, no se miente. */
-function conLoQueHay(horarios: HorarioOfrecido[]): string {
+/**
+ * Lo que queda cuando el horario pedido no se puede. Sin alternativas, no se
+ * miente: se deriva, y **no** se cierra con la salida abierta —ofrecerle "decime
+ * otro día" a quien acabamos de mandar con el barbero sería pedirle que siga
+ * hablando con quien ya dejó de responderle.
+ */
+function conLoQueHay(horarios: HorarioOfrecido[], contexto: ContextoDelTexto): string {
   return horarios.length === 0
     ? 'Y no me queda nada cerca, así que te paso con el barbero.'
-    : `Lo que tengo: ${enHorarios(horarios)}`;
+    : ofreciendo('Lo que tengo:', horarios, contexto);
 }
 
 /**
- * Los horarios con la fecha cruda y todo. Nombrar el día en relativo acá, repartir
- * de 3 a 5 y cerrar dejando abierta la salida de otro día es **T43**: el ayudante
- * que hace falta —`diaEnPalabras`— ya está escrito arriba.
+ * Encabezado, la oferta en renglones, y la salida abierta separada por un
+ * renglón en blanco. Lo usan los seis mensajes que ofrecen horarios, para que
+ * no haya dos que se espacien distinto: con los textos a la vista se ve
+ * enseguida, y en un test no se ve nunca.
  */
-function enHorarios(horarios: HorarioOfrecido[]): string {
-  return horarios.map((horario) => `${horario.fecha} ${horario.hora}`).join(' · ');
+function ofreciendo(
+  encabezado: string,
+  horarios: HorarioOfrecido[],
+  contexto: ContextoDelTexto,
+): string {
+  return `${encabezado}\n${enOferta(horarios, contexto)}\n\n${SALIDA_ABIERTA}`;
+}
+
+/**
+ * La oferta de horarios: un renglón por día, con el día nombrado como lo diría
+ * una persona (RF-2.3).
+ *
+ * La fecha en números no se lee, y hay registro de que desorienta **al propio
+ * modelo**: en la pasada adversaria de T39 ofreció horarios de un día distinto
+ * del que le habían pedido y se corrigió solo dos mensajes después. Si al
+ * modelo le pasa, al cliente también.
+ *
+ * Un renglón por día y no todo en una frase porque una tanda puede cruzar días
+ * —`repartirPorDia` completa con el siguiente cuando un día no llena el cupo— y
+ * en una frase larga el día queda lejos de sus horas, que es exactamente la
+ * confusión que esto viene a sacar.
+ */
+function enOferta(horarios: HorarioOfrecido[], contexto: ContextoDelTexto): string {
+  const porDia = new Map<Fecha, Hora[]>();
+  for (const horario of horarios) {
+    const delDia = porDia.get(horario.fecha) ?? [];
+    delDia.push(horario.hora);
+    porDia.set(horario.fecha, delDia);
+  }
+
+  return [...porDia]
+    .map(([fecha, horas]) => `${diaEnPalabras(fecha, contexto)} ${enHoras(horas)}`)
+    .join('\n');
+}
+
+/** "14:00", "14:00 y 14:40", "10:00, 12:40 y 16:00": como se lee en voz alta. */
+function enHoras(horas: Hora[]): string {
+  if (horas.length <= 1) return horas.join('');
+
+  const ultima = horas[horas.length - 1] as Hora;
+  return `${horas.slice(0, -1).join(', ')} y ${ultima}`;
 }
 
 /**
