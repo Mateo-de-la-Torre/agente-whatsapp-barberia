@@ -35,12 +35,12 @@ const CAMPO_MENSAJES = 'messages';
 // de los campos que buscamos. Descartarla aparte era una condición que ningún
 // test podía distinguir, porque el chequeo del campo que viene después la
 // alcanza igual.
-function esObjeto(valor: unknown): valor is Record<string, unknown> {
+export function esObjeto(valor: unknown): valor is Record<string, unknown> {
   return typeof valor === 'object' && valor !== null;
 }
 
 /** El valor si es una cadena con algo adentro. Una cadena vacía no identifica nada. */
-function cadena(valor: unknown): string | undefined {
+export function cadena(valor: unknown): string | undefined {
   return typeof valor === 'string' && valor.length > 0 ? valor : undefined;
 }
 

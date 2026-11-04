@@ -5,6 +5,7 @@ import {
   leerHistorial,
   type EntradaDelHistorial,
 } from './historial';
+import type { MensajeAlCliente, MensajeParaMandar } from '../messages/mensaje';
 import { clasificarRemitente, type BarberiaDelMensaje } from './remitente';
 import { abrirConversacion, type EstadoConversacion } from './state';
 
@@ -78,20 +79,32 @@ export type DecisionDelAgente =
 
 export type Agente = (contexto: ContextoDelAgente) => Promise<DecisionDelAgente>;
 
-export interface ResultadoDeEjecucion {
-  /** `ok`, `SLOT_OCUPADO`, `AGENDA_LLENA`… Va tal cual a `EventoAgente.resultado`. */
-  resultado: string;
-  /** Lo que se le dice al cliente. */
-  texto: string;
-}
+/**
+ * Vive en `src/messages/mensaje.ts` desde T44 y se re-exporta acá: es el tipo
+ * que devuelven los ejecutores y lo importan por este camino desde T29.
+ */
+export type { ResultadoDeEjecucion } from '../messages/mensaje';
 
+/**
+ * Un ejecutor devuelve el mensaje entero, con la lista o los botones que ese
+ * mensaje tenga (T42, T43). Antes decía `ResultadoDeEjecucion` y lo
+ * interactivo viajaba sin que los tipos lo vieran: el ciclo lo habría tirado
+ * a la basura sin que nada fallara.
+ */
 export type Ejecutor = (
   decision: Extract<DecisionDelAgente, { tipo: 'funcion' }>,
   contexto: ContextoDelAgente,
-) => Promise<ResultadoDeEjecucion>;
+) => Promise<MensajeAlCliente>;
 
-/** Mandarle un mensaje al cliente. Lo real llega en T44. */
-export type Enviar = (telefono: string, texto: string) => Promise<void>;
+/**
+ * Mandarle un mensaje al cliente. Lo real es `crearEnvioPorWhatsApp` (T44);
+ * el simulador lo imprime y los tests lo cuentan.
+ *
+ * Lleva el mensaje y no un texto: la lista de servicios y los botones son
+ * parte de lo que se manda, y el `phone_number_id` de la barbería no viaja
+ * por acá porque queda atado al crear el envío.
+ */
+export type Enviar = (telefono: string, mensaje: MensajeParaMandar) => Promise<void>;
 
 export interface PuertosDelCiclo {
   db: BaseDelCiclo;
@@ -158,7 +171,7 @@ export async function ejecutarCiclo(
     // `EventoAgente` y no puede: no hay conversación de la que colgarlo, y
     // tampoco hubo decisión del agente que registrar.
     if (remitente.tipo === 'administrador') {
-      await enviar(telefono, TEXTO_ADMINISTRADOR);
+      await enviar(telefono, { texto: TEXTO_ADMINISTRADOR });
       return { tipo: 'administrador' };
     }
 
@@ -185,15 +198,17 @@ export async function ejecutarCiclo(
     };
 
     decision = await agente(contexto);
-    const { resultado, texto } =
+    const mensaje: MensajeAlCliente =
       decision.tipo === 'respuesta'
         ? { resultado: 'ok', texto: decision.texto }
         : await ejecutar(decision, contexto);
+    const { resultado, texto } = mensaje;
 
     // Primero se contesta y después se registra: lo que no puede faltar es la
     // respuesta. Si el registro falla, el catch lo anota como error y el cliente
     // ya tiene lo suyo.
-    await enviar(telefono, texto);
+    // El mensaje entero: si trae lista o botones, salen con él (T42, T43).
+    await enviar(telefono, mensaje);
     respondido = true;
 
     // Si hubo función, al historial va la llamada completa y no solo el texto:
@@ -232,7 +247,7 @@ export async function ejecutarCiclo(
     // dejarlo propagar solo haría que el job reintente para siempre.
     if (!respondido) {
       try {
-        await enviar(telefono, TEXTO_ERROR);
+        await enviar(telefono, { texto: TEXTO_ERROR });
       } catch (fallaDelAviso) {
         console.warn('[orchestrator] tampoco se pudo avisar del error', fallaDelAviso);
       }

@@ -1,3 +1,4 @@
+import type { MensajeParaMandar } from '../messages/mensaje';
 import type { ResultadoDeLaSesion } from './sesion';
 
 /**
@@ -6,9 +7,13 @@ import type { ResultadoDeLaSesion } from './sesion';
  * Son las dos cosas que en un teléfono no se pueden ver, y por las que D16 lo
  * prefiere antes que un número de prueba:
  *
- * 1. **El mensaje con su largo en caracteres.** Los límites de Meta son duros
- *    —20 un botón, 24 el título de una fila, 72 su descripción— y en el teléfono
- *    un texto que se pasa no se ve: se ve recortado, o no llega.
+ * 1. **El mensaje con su largo en caracteres, pieza por pieza.** Los límites de
+ *    Meta son duros —20 un botón, 24 el título de una fila o de una sección, 72
+ *    su descripción, 1024 el cuerpo de un mensaje interactivo— y en el teléfono
+ *    un texto que se pasa no se ve: se ve recortado, o no llega. Desde T44 el
+ *    puerto lleva el mensaje entero, así que la lista de servicios (T42) y los
+ *    botones (T43) se dibujan acá con el largo de cada título y una marca cuando
+ *    alguno se pasa. Es la deuda que esta misma tarea había dejado anotada.
  * 2. **En qué rama terminó el ciclo.** En WhatsApp un "no contestó" se ve igual
  *    sea una conversación derivada (RF-6.5), el barbero escribiendo por el canal
  *    del cliente (RF-6.12) o un error interno. Acá se distinguen, con el RF al
@@ -27,14 +32,104 @@ export function largoEnCaracteres(texto: string): number {
   return [...texto].length;
 }
 
-/** Un mensaje que habría salido por WhatsApp. El envío real es T44. */
-export function formatearEnviado(telefono: string, texto: string): string {
-  const cuerpo = texto
+/**
+ * Los límites de `restricciones-whatsapp.md` que se pueden medir sobre un
+ * mensaje ya armado. Están acá y no en el cliente porque acá es donde una
+ * persona los lee antes de que el mensaje salga a un teléfono de verdad.
+ */
+const LIMITES = {
+  cuerpoInteractivo: 1024,
+  botonDeLista: 20,
+  tituloDeSeccion: 24,
+  tituloDeFila: 24,
+  descripcionDeFila: 72,
+  tituloDeBoton: 20,
+} as const;
+
+/** Un mensaje que habría salido por WhatsApp, con sus piezas interactivas. */
+export function formatearEnviado(telefono: string, mensaje: MensajeParaMandar): string {
+  const cuerpo = mensaje.texto
     .split('\n')
     .map((linea) => `${SANGRIA}${linea}`)
     .join('\n');
 
-  return `← a ${telefono} · ${contar(texto)}\n${cuerpo}`;
+  return [`← a ${telefono} · ${contar(mensaje.texto)}`, cuerpo, ...piezas(mensaje)].join('\n');
+}
+
+/**
+ * La lista y los botones, dibujados con el largo de cada título.
+ *
+ * Un mensaje sin nada interactivo no agrega una sola línea: la mayoría de los
+ * mensajes son texto (D18) y el simulador se lee de corrido.
+ */
+function piezas(mensaje: MensajeParaMandar): string[] {
+  const { lista, botones } = mensaje;
+  if (lista === undefined && botones === undefined) return [];
+
+  const lineas = [
+    // El cuerpo de un mensaje interactivo tiene un tope propio, y el texto del
+    // catálogo lleva los ocho servicios con su precio (T42): si se pasa, Meta
+    // rechaza el mensaje entero y no solo la lista. Se mide y no se repite: el
+    // texto ya se lee completo arriba.
+    `${SANGRIA}${midiendo('el cuerpo', mensaje.texto, LIMITES.cuerpoInteractivo)}`,
+  ];
+
+  if (lista !== undefined) {
+    const filas = lista.secciones.flatMap((seccion) => seccion.filas);
+    lineas.push(
+      `${SANGRIA}lista · ${conLargo('botón', lista.boton, LIMITES.botonDeLista)} · ` +
+        `${lista.secciones.length} secciones, ${filas.length} filas`,
+    );
+
+    for (const seccion of lista.secciones) {
+      lineas.push(
+        `${SANGRIA}${SANGRIA}${conLargo('sección', seccion.titulo, LIMITES.tituloDeSeccion)}`,
+      );
+      for (const fila of seccion.filas) {
+        lineas.push(
+          `${SANGRIA}${SANGRIA}${SANGRIA}${fila.id} · ` +
+            `${conLargo('título', fila.titulo, LIMITES.tituloDeFila)} · ` +
+            `${conLargo('descripción', fila.descripcion, LIMITES.descripcionDeFila)}`,
+        );
+      }
+    }
+  }
+
+  if (botones !== undefined) {
+    // El tope de 3 es el motivo por el que los horarios no van en botones (D18):
+    // si alguna vez aparece un cuarto, es un mensaje que WhatsApp rechaza.
+    lineas.push(`${SANGRIA}botones · ${botones.length} de 3 como máximo`);
+    for (const boton of botones) {
+      lineas.push(
+        `${SANGRIA}${SANGRIA}${boton.id} · ` +
+          `${conLargo('título', boton.titulo, LIMITES.tituloDeBoton)}`,
+      );
+    }
+  }
+
+  return lineas;
+}
+
+/**
+ * Un campo con su largo, y la marca si se pasó del límite. La marca es el
+ * punto: en el teléfono, un título de 25 caracteres no se ve largo, no se ve.
+ */
+function conLargo(campo: string, valor: string, limite: number): string {
+  return `${campo} "${valor}" (${largoEnCaracteres(valor)})${pasado(valor, limite)}`;
+}
+
+/**
+ * Lo mismo, pero sin repetir el valor: para el cuerpo del mensaje, que son
+ * cientos de caracteres y ya se leen completos arriba. Correr el simulador fue
+ * lo que mostró que imprimirlo dos veces tapaba todo lo demás.
+ */
+function midiendo(campo: string, valor: string, limite: number): string {
+  return `${campo} mide ${largoEnCaracteres(valor)} de ${limite}` + `${pasado(valor, limite)}`;
+}
+
+/** La marca de que un campo no entra. Vacía cuando entra. */
+function pasado(valor: string, limite: number): string {
+  return largoEnCaracteres(valor) > limite ? ` ⚠ se pasa del límite de ${limite}` : '';
 }
 
 /** En qué terminó el mensaje que se acaba de mandar. */

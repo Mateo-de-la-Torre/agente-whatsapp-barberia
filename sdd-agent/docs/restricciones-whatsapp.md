@@ -39,12 +39,38 @@ Además de texto, la API permite mandar tarjetas de contacto, imágenes, documen
 | :-- | :-- | :-- |
 | Botones de respuesta | 3 botones, título de 20 caracteres | Confirmar/cambiar y el sí/no de la cancelación. **No se usan para los horarios** (D18) |
 | Lista | 10 filas en total, 10 secciones, título de fila 24 caracteres, descripción 72, **título de sección 24**, texto del botón 20 | Elegir servicio: 8 servicios en 3 secciones, entra justo |
+| Cuerpo del mensaje | **1024 caracteres** (encabezado 60, pie 60) | El catálogo entero va en el cuerpo de la lista (T42) y mide **375**: entra cómodo, y un test contra la base lo mide (T44) |
+
+**El cuerpo de un mensaje interactivo son 1024 —verificado el 2026-11-04.** La guía de mensajes interactivos de Meta y su página de límites lo dicen así, junto con 60 para el encabezado y el pie y 20 para el texto del botón. Importa por una decisión de T42: los ocho servicios con su precio van **en el cuerpo** para que el cliente que no toca la lista los vea igual (RNF-5), así que ese texto es lo que compite contra el tope. Hoy mide 375 y lo mide un test contra la base, no un fixture. Si se pasara, WhatsApp rechaza el mensaje **entero** y no solo la lista.
+
+> El tope de un mensaje de **texto** suelto, en cambio, no tiene fuente oficial: los proveedores publican 4096 y alguno dice 2000. No se usa para nada —ningún texto del agente se acerca— y queda anotado como lo que es, un número sin confirmar.
 
 **El título de sección son 24 y entra al borde —verificado el 2026-11-03.** La referencia de Meta lo dice así: *"Title of the section. Required if the message has more than one section. Max 24 characters."* Y una de las tres categorías del piloto, **"Emprolijamiento de barba", mide 24 justos**: si el barbero renombra una categoría con un carácter más, WhatsApp rechaza el mensaje entero. Lo mide un test contra la base (T42), no contra un fixture, para que el día que eso pase falle antes de salir.
 
 Los otros cuatro límites de la fila de arriba **ya no figuran en la referencia actual de Meta**, que para `rows` solo describe los campos. Vienen de cuando se escribió este documento y coinciden con lo que publican los proveedores; el título de fila 24 además está probado en producción ajena. Se dejan como son, anotando de dónde salen: si algún día un mensaje rebota por largo, esta es la línea a revisar.
 
 El límite de 10 filas es la razón por la que los horarios **no** pueden ofrecerse como lista: un martes tiene 14 turnos. Y desde D18 tampoco van como botones: se ofrecen de 3 a 5 en el texto del mensaje, repartidos a lo largo del día, lo que además esquiva los dos límites.
+
+### Códigos de error al enviar, y qué se reintenta
+
+**Los topes de Meta no llegan como HTTP 429.** Llegan como **HTTP 400 con un `error.code`** en el cuerpo, así que la decisión de reintentar se toma por código y no por status —el status solo alcanza para los 5xx—. Es lo que implementa `src/webhook/whatsapp.client.ts` (T44).
+
+| Código | Qué es | ¿Se reintenta? |
+| :-- | :-- | :-- |
+| `4` | tope de llamadas de la app | **Sí** |
+| `80007` | tope de la cuenta de WhatsApp Business | **Sí** |
+| `130429` | tope de throughput del número | **Sí** |
+| `131056` | demasiados mensajes a ese mismo destinatario | **Sí** |
+| 5xx | Meta contestó que no lo procesó | **Sí** |
+| `131026` | el número no recibe (no usa WhatsApp, no aceptó los términos, app vieja) | No |
+| `131048` | bloqueo por calidad del número emisor | No |
+| `131047` | la ventana de 24 h se cerró: hace falta una plantilla (spec 002) | No |
+| `190` | token vencido | No |
+| timeout | **ambiguo: el mensaje puede haber salido igual** | No |
+
+**Por qué el timeout no se reintenta —decisión del builder, 2026-11-04.** La Cloud API no tiene clave de idempotencia: si el mensaje salió y el reintento también, el cliente lee dos veces lo mismo y no hay forma de saberlo. Entre duplicarle la respuesta y que el ciclo registre el fallo y le avise (RNF-2), se eligió lo segundo. Un reintento y nada más, igual que el cliente de Claude.
+
+> Procedencia: los códigos y su significado están en la referencia de Meta y en las de varios proveedores; **la política de reintento la define este proyecto**, porque Meta documenta qué pasó pero no qué hacer. Verificado el 2026-11-04. Mismo criterio que el resto del documento: si algún día un mensaje se duplica o no sale, esta es la tabla a revisar.
 
 ## 5. Números de teléfono
 El número del negocio puede ser un fijo o un prepago; solo tiene que poder recibir el código de verificación una vez. Conviene un chip prepago propio y no un número virtual: Meta rechaza algunos rangos de VoIP.

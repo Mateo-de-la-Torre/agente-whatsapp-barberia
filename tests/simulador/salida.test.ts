@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { MensajeParaMandar } from '../../src/messages/mensaje';
 import {
   formatearBienvenida,
   formatearEnviado,
@@ -19,6 +20,20 @@ import {
  * muestre.
  */
 
+/** Una lista como la que arma `componer` para el catálogo (T42). */
+const CON_LISTA: MensajeParaMandar = {
+  texto: 'Estos son los servicios, con su precio.',
+  lista: {
+    boton: 'Ver servicios',
+    secciones: [
+      {
+        titulo: 'Cortes de pelo',
+        filas: [{ id: 'srv:srv-a1', titulo: 'Corte de pelo', descripcion: '40 min · $17.000' }],
+      },
+    ],
+  },
+};
+
 describe('largoEnCaracteres', () => {
   it('cuenta lo que una persona llamaría un carácter', () => {
     expect(largoEnCaracteres('hola')).toBe(4);
@@ -38,23 +53,25 @@ describe('largoEnCaracteres', () => {
 
 describe('formatearEnviado', () => {
   it('dice a qué número habría salido', () => {
-    expect(formatearEnviado('543415551234', 'hola')).toContain('543415551234');
+    expect(formatearEnviado('543415551234', { texto: 'hola' })).toContain('543415551234');
   });
 
   it('muestra el texto', () => {
-    expect(formatearEnviado('543415551234', 'hola, ¿cómo andás?')).toContain('hola, ¿cómo andás?');
+    expect(formatearEnviado('543415551234', { texto: 'hola, ¿cómo andás?' })).toContain(
+      'hola, ¿cómo andás?',
+    );
   });
 
   it('muestra el largo en caracteres', () => {
     // Lo que la tarea pide ver: es lo que no se puede medir en el teléfono.
-    const salida = formatearEnviado('543415551234', 'hola');
+    const salida = formatearEnviado('543415551234', { texto: 'hola' });
 
     expect(salida).toContain('4');
     expect(salida).toMatch(/caracteres|carácter/);
   });
 
   it('cuenta el largo del texto, no del teléfono ni del adorno', () => {
-    const salida = formatearEnviado('543415551234', 'ñandú');
+    const salida = formatearEnviado('543415551234', { texto: 'ñandú' });
 
     expect(salida).toContain('5 caracteres');
   });
@@ -62,11 +79,96 @@ describe('formatearEnviado', () => {
   it('un mensaje de varias líneas sale todo indentado', () => {
     // Para que se distinga de lo que tecleó el usuario cuando se lee el
     // historial de la consola.
-    const salida = formatearEnviado('543415551234', 'primera\nsegunda');
+    const salida = formatearEnviado('543415551234', { texto: 'primera\nsegunda' });
     const cuerpo = salida.split('\n').slice(1);
 
     expect(cuerpo).toHaveLength(2);
     for (const linea of cuerpo) expect(linea.startsWith('  ')).toBe(true);
+  });
+
+  it('un mensaje de texto no agrega ni una línea', () => {
+    // La mayoría son texto (D18): si cada uno arrastrara su cuadro de límites,
+    // el simulador dejaría de leerse de corrido.
+    const salida = formatearEnviado('543415551234', { texto: 'hola' });
+
+    expect(salida.split('\n')).toHaveLength(2);
+  });
+
+  describe('las piezas interactivas, que en el teléfono no se pueden medir', () => {
+    it('la lista sale con su botón, sus secciones y sus filas', () => {
+      const salida = formatearEnviado('543415551234', CON_LISTA);
+
+      expect(salida).toContain('Ver servicios');
+      expect(salida).toContain('Cortes de pelo');
+      expect(salida).toContain('srv:srv-a1');
+      expect(salida).toContain('Corte de pelo');
+      expect(salida).toContain('40 min · $17.000');
+    });
+
+    it('cada título sale con su largo', () => {
+      // Es para lo que existe el simulador: 'Corte de pelo' mide 13 de los 24
+      // que permite una fila, y en el teléfono eso no se ve.
+      const salida = formatearEnviado('543415551234', CON_LISTA);
+
+      expect(salida).toContain('"Corte de pelo" (13)');
+      expect(salida).toContain('"Ver servicios" (13)');
+    });
+
+    it('marca el título que se pasa del límite', () => {
+      // Lo que D16 dice que el teléfono no muestra: un título de 25 no se ve
+      // largo, no se ve. Meta rechaza el mensaje entero.
+      const largo = 'Corte de pelo con barba y bigote';
+      const salida = formatearEnviado('543415551234', {
+        ...CON_LISTA,
+        lista: {
+          boton: 'Ver servicios',
+          secciones: [
+            {
+              titulo: 'Cortes de pelo',
+              filas: [{ id: 'srv:x', titulo: largo, descripcion: '40 min' }],
+            },
+          ],
+        },
+      });
+
+      expect(salida).toContain('se pasa del límite de 24');
+    });
+
+    it('los botones salen con su id y su título', () => {
+      // El id es lo que T45 va a resolver sin pasar por Claude: verlo acá es lo
+      // que permite probar el atajo escribiéndolo.
+      const salida = formatearEnviado('543415551234', {
+        texto: '¿Confirmo?',
+        botones: [
+          { id: 'confirmar', titulo: 'Confirmar' },
+          { id: 'cambiar', titulo: 'Ver otros horarios' },
+        ],
+      });
+
+      expect(salida).toContain('confirmar');
+      expect(salida).toContain('"Ver otros horarios" (18)');
+      expect(salida).toContain('2 de 3 como máximo');
+    });
+
+    it('mide el cuerpo contra el tope de un mensaje interactivo', () => {
+      // El cuerpo de la lista lleva los ocho servicios con precio (T42). Si se
+      // pasa de 1024, Meta rechaza el mensaje entero y no solo la lista.
+      const salida = formatearEnviado('543415551234', { ...CON_LISTA, texto: 'x'.repeat(1025) });
+
+      expect(salida).toContain('se pasa del límite de 1024');
+    });
+
+    it('el cuerpo se mide y no se repite', () => {
+      // Esto lo encontró correr el simulador y leer la salida, no un test: la
+      // línea del cuerpo imprimía los 375 caracteres del catálogo **otra vez**,
+      // debajo del mensaje que ya estaba impreso, y tapaba la lista entera. El
+      // arreglo fue primero y este test vino después.
+      const salida = formatearEnviado('543415551234', CON_LISTA);
+      const veces = salida.split(CON_LISTA.texto).length - 1;
+
+      expect(veces, 'el cuerpo tiene que aparecer una sola vez').toBe(1);
+      expect(salida).toContain(`el cuerpo mide ${[...CON_LISTA.texto].length} de 1024`);
+    });
   });
 });
 

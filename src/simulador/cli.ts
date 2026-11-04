@@ -118,8 +118,8 @@ async function conversar(): Promise<void> {
         db: prisma,
         agente,
         ejecutar: crearEjecutor(prisma),
-        enviar: async (destino, texto) => {
-          console.log(formatearEnviado(destino, texto));
+        enviar: async (destino, mensaje) => {
+          console.log(formatearEnviado(destino, mensaje));
         },
       },
       barberia,

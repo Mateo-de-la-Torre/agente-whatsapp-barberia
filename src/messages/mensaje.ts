@@ -1,5 +1,3 @@
-import type { ResultadoDeEjecucion } from '../conversation/orchestrator';
-
 /**
  * La forma de lo que se le manda al cliente: el texto, y las piezas
  * interactivas cuando el mensaje las tiene.
@@ -9,6 +7,13 @@ import type { ResultadoDeEjecucion } from '../conversation/orchestrator';
  * WhatsApp lo fija la plataforma. T44 arma los payloads a partir de estos tipos
  * sin tener que importar el compositor, y los límites de cada campo son los de
  * `restricciones-whatsapp.md`, medidos por tests contra los datos reales.
+ *
+ * Desde T44 acá vive además `ResultadoDeEjecucion`, que antes estaba en
+ * `orchestrator.ts`. Se mudó para que la dependencia vaya en una sola
+ * dirección: el ciclo necesita saber qué forma tiene un mensaje para poder
+ * mandarlo, y si además este archivo importara del ciclo quedaría un ciclo de
+ * tipos. `orchestrator.ts` lo re-exporta, así que quien lo importaba de ahí
+ * sigue sin cambiar una línea.
  *
  * El archivo nace en T43: T42 dejó anotado que con los botones *"los dos tipos
  * se mudan juntos a un archivo propio"*, y con una sola forma interactiva
@@ -51,15 +56,34 @@ export interface BotonDeRespuesta {
 }
 
 /**
- * Lo que lee el cliente, con las formas interactivas que ese mensaje tenga.
+ * Lo que viaja al canal: el texto y las piezas interactivas, y nada más.
  *
- * Extiende `ResultadoDeEjecucion` en vez de reemplazarlo, así el ciclo sigue
- * leyendo `{ resultado, texto }` sin cambiar una línea: hoy el puerto `Enviar`
- * lleva texto y nada más, y quien manda lo interactivo es T44. Mientras tanto
- * `texto` ya dice todo lo que dicen la lista y los botones, que es lo que RNF-5
- * pide que siempre funcione igual.
+ * Sin `resultado` a propósito: el código que va a `EventoAgente` es asunto del
+ * ciclo y el que manda el mensaje no tiene por qué verlo. Es lo que recibe el
+ * puerto `Enviar` desde T44.
  */
-export interface MensajeAlCliente extends ResultadoDeEjecucion {
+export interface MensajeParaMandar {
+  texto: string;
   lista?: ListaInteractiva;
   botones?: BotonDeRespuesta[];
 }
+
+/** Lo que devuelve un ejecutor: el código del resultado y lo que se le dice. */
+export interface ResultadoDeEjecucion {
+  /** `ok`, `SLOT_OCUPADO`, `AGENDA_LLENA`… Va tal cual a `EventoAgente.resultado`. */
+  resultado: string;
+  /** Lo que se le dice al cliente. */
+  texto: string;
+}
+
+/**
+ * Lo que lee el cliente, con las formas interactivas que ese mensaje tenga.
+ *
+ * Es las dos cosas a la vez: lo que el ciclo registra y lo que sale por el
+ * canal. Por eso extiende los dos tipos en vez de repetir sus campos, y por eso
+ * se le puede pasar entero a `enviar`, que solo mira lo que le incumbe.
+ *
+ * `texto` siempre dice todo lo que dicen la lista y los botones: es lo que
+ * RNF-5 pide que funcione igual para el cliente que escribe en vez de tocar.
+ */
+export interface MensajeAlCliente extends ResultadoDeEjecucion, MensajeParaMandar {}

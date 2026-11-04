@@ -241,7 +241,31 @@ describe('orchestrator.ts', () => {
       const { puertosDelCiclo, resultado } = correr({ ejecutar });
       await resultado;
 
-      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, 'tenemos a las 10');
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, {
+        resultado: 'ok',
+        texto: 'tenemos a las 10',
+      });
+    });
+
+    prueba('la lista y los botones del compositor llegan al envío', async () => {
+      // Hasta T44 el puerto llevaba solo el texto, así que la lista de T42 y los
+      // botones de T43 viajaban sin que los tipos los vieran: el ciclo los
+      // podía tirar a la basura y ningún test se iba a enterar.
+      await llegaUnMensaje();
+      const botones = [{ id: 'confirmar', titulo: 'Confirmar' }];
+      const ejecutar: Ejecutor = vi.fn(async () => ({
+        resultado: 'ok',
+        texto: '¿Confirmo?',
+        botones,
+      }));
+
+      const { puertosDelCiclo, resultado } = correr({ ejecutar });
+      await resultado;
+
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(
+        CLIENTE,
+        expect.objectContaining({ botones }),
+      );
     });
 
     prueba('la respuesta queda en el historial, para el próximo mensaje', async () => {
@@ -331,7 +355,10 @@ describe('orchestrator.ts', () => {
       expect(fila?.argumentos).toBeNull();
       expect(fila?.origen).toBe('claude');
       // El texto sale tal cual: una respuesta directa no pasa por el ejecutor.
-      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, 'hola!');
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, {
+        resultado: 'ok',
+        texto: 'hola!',
+      });
     });
 
     prueba('registra la función con sus argumentos y el resultado del ejecutor', async () => {
@@ -456,7 +483,7 @@ describe('orchestrator.ts', () => {
       expect(await resultado).toEqual({ tipo: 'administrador' });
       expect(await eventos()).toHaveLength(0);
       expect(await contarClientes()).toBe(0);
-      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(ADMIN, TEXTO_ADMINISTRADOR);
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(ADMIN, { texto: TEXTO_ADMINISTRADOR });
     });
 
     prueba('el barbero no llega al agente', async () => {
@@ -518,7 +545,7 @@ describe('orchestrator.ts', () => {
       const { puertosDelCiclo, resultado } = correr({ agente });
 
       expect((await resultado).tipo).toBe('error');
-      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, TEXTO_ERROR);
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, { texto: TEXTO_ERROR });
     });
 
     prueba('si el ejecutor explota, se le avisa al cliente y queda el evento', async () => {
@@ -531,7 +558,7 @@ describe('orchestrator.ts', () => {
       const { puertosDelCiclo, resultado } = correr({ ejecutar });
       await resultado;
 
-      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, TEXTO_ERROR);
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, { texto: TEXTO_ERROR });
       expect((await eventos())[0]?.resultado).toBe('ERROR_INTERNO');
     });
 
@@ -587,7 +614,7 @@ describe('orchestrator.ts', () => {
       const { puertosDelCiclo, resultado } = correr({ db });
 
       expect(await resultado).toEqual({ tipo: 'error', eventoId: null });
-      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, TEXTO_ERROR);
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, { texto: TEXTO_ERROR });
       expect(await eventos()).toHaveLength(0);
     });
 

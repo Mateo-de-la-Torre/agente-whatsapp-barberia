@@ -722,7 +722,9 @@ Guayacán 2271, Funes
 }
 ```
 
-La respuesta de cualquiera de estos trae el `wamid` del mensaje enviado, que se registra junto al `EventoAgente` del ciclo.
+La respuesta de cualquiera de estos trae el `wamid` del mensaje enviado.
+
+**Dos correcciones de T44 —decisiones del builder, 2026-11-04.** (1) El `wamid` **no** se guarda junto al `EventoAgente`: esa tabla no tiene columna y nada de la spec 001 lo lee —sirve para rastrear un mensaje con el soporte de Meta y para los acuses de entrega, que son de la 002—, así que va al log y la columna queda anotada. (2) De los cuatro payloads de arriba salen **tres**: la tarjeta de contacto necesita el nombre del barbero y ninguna columna lo tiene, así que se arma en T47, que es la que la usa. Los motivos completos están en T44 y T47 de `tasks.md`.
 
 **Validación del horario elegido.** El horario que el cliente escribe —"las 10", "la primera", "11 y veinte"— lo resuelve Claude contra la lista que se le acaba de ofrecer, y el ejecutor lo coteja contra `Conversacion.horariosOfrecidos` antes de preparar nada. Un instante que no esté ahí se trata como propuesta vencida y se revalida disponibilidad: es el caso límite del cliente que contesta tarde, y también el candado contra un horario inventado por el modelo. Los ids que sí siguen viniendo de un botón (`srv:<uuid>`, `confirmar`, `cambiar`) se validan igual, contra el catálogo y contra la propuesta vigente.
 

@@ -1,5 +1,288 @@
-// Funciones para mandar mensajes al cliente vía WhatsApp Cloud API
-// (respuestas del agente y recordatorios).
-// TODO: sendMessage(to: string, text: string) usando env.whatsappAccessToken y env.whatsappPhoneNumberId
+import type { Enviar } from '../conversation/orchestrator';
+import type { MensajeParaMandar } from '../messages/mensaje';
+import { cadena, esObjeto } from './whatsapp.parser';
+import { telefonoCanonico } from './telefono';
 
-export {};
+/**
+ * El envío por la WhatsApp Cloud API (T44): lo que hace que el agente conteste
+ * de verdad.
+ *
+ * Es el último maniquí que se va. Hasta acá el ciclo entero funcionaba —el
+ * webhook, la cola, el agente, los ejecutores, los textos— y la respuesta se
+ * imprimía en consola. Con esto, un mensaje del cliente entra por `whatsapp.routes.ts`
+ * y la contestación le llega al teléfono.
+ *
+ * Dos cosas gobiernan este archivo:
+ *
+ * 1. **La forma del payload la fija Meta**, y está documentada en la sección 6
+ *    del plan. Un `type` equivocado o un campo de más hace que WhatsApp rechace
+ *    el mensaje entero, y en el teléfono eso se ve igual que un agente que no
+ *    contesta. Por eso `armarPayload` se exporta aparte: la forma se verifica
+ *    sin tocar la red.
+ * 2. **Reintentar puede ser peor que fallar.** La Cloud API no tiene clave de
+ *    idempotencia: si un mensaje salió y el reintento también, el cliente lee
+ *    dos veces lo mismo. Así que solo se reintenta lo que Meta dijo que no
+ *    procesó —ver `CODIGOS_QUE_SE_REINTENTAN`— y nunca un timeout.
+ *
+ * El `fetch` y la espera entran **por parámetro**, como la clave del SDK de
+ * Claude en `claude.client.ts`: así no hay camino desde un test hasta la red ni
+ * a una variable de entorno, y `npm test` corre sin configurar nada.
+ */
+
+/** La versión de la Graph API contra la que se escribió el payload del plan. */
+export const VERSION_GRAPH = 'v21.0';
+
+const BASE_GRAPH = 'https://graph.facebook.com';
+
+/**
+ * Lo que se espera a que Meta conteste. Es más generoso que los 8 s del modelo
+ * porque acá no hay nadie mirando una pantalla: el cliente ya escribió y lo que
+ * falta es que su mensaje salga.
+ */
+export const TIMEOUT_MILISEGUNDOS = 10_000;
+
+/** Un reintento, igual que el cliente de Claude. Ver la nota de arriba. */
+export const REINTENTOS = 1;
+
+/** Lo que se espera antes del reintento. Corto: hay un cliente esperando. */
+export const ESPERA_ENTRE_INTENTOS_MS = 500;
+
+/**
+ * Los errores que se reintentan, por `error.code` de la Graph API.
+ *
+ * **Los topes de Meta no llegan como HTTP 429**: llegan como HTTP 400 con el
+ * código adentro del cuerpo, así que la decisión se toma por código y no por
+ * status. Los cuatro son topes de velocidad —de la app, de la cuenta, del
+ * número y del par emisor/destinatario—: el mensaje no se procesó y volver a
+ * intentarlo en medio segundo es lo correcto.
+ *
+ * Los que **no** están y no es un olvido: `131026` (el número no recibe),
+ * `131048` (bloqueo por calidad del número) y `131047` (la ventana de 24 h se
+ * cerró y hace falta una plantilla, que es de la spec 002). Reintentar
+ * cualquiera de esos tres da exactamente el mismo error.
+ *
+ * Procedencia: `restricciones-whatsapp.md`, sección de códigos de error.
+ */
+export const CODIGOS_QUE_SE_REINTENTAN: ReadonlySet<number> = new Set([
+  4, // tope de llamadas de la app
+  80007, // tope de la cuenta de WhatsApp Business
+  130429, // tope de throughput del número
+  131056, // demasiados mensajes a ese mismo destinatario
+]);
+
+/**
+ * Un fallo que Meta reportó. Lleva lo necesario para entender qué pasó sin
+ * tener que volver a mirar el cuerpo: el status, su `error.code` —que es lo que
+ * se busca en la tabla de `restricciones-whatsapp.md`— y el `fbtrace_id`, que
+ * es lo que Meta pide para rastrear un pedido en sus propios logs.
+ *
+ * El token **no** entra acá: este error termina en el log del ciclo.
+ */
+export class ErrorDeWhatsApp extends Error {
+  constructor(
+    readonly status: number,
+    readonly codigo: number | null,
+    readonly fbtraceId: string | null,
+    deMeta: string | null,
+  ) {
+    super(
+      `WhatsApp rechazó el mensaje (HTTP ${status}` +
+        `${codigo === null ? '' : `, código ${codigo}`}): ${deMeta ?? 'sin detalle'}`,
+    );
+    this.name = 'ErrorDeWhatsApp';
+  }
+}
+
+export interface PuertosDelEnvio {
+  /** El token de la Graph API. Nunca se loguea ni viaja en el cuerpo. */
+  accessToken: string;
+  /**
+   * El `phone_number_id` **de esta barbería**, que sale de
+   * `Barberia.whatsappPhoneNumberId` y no de una variable de entorno: es el dato
+   * por el que el webhook enruta el mensaje entrante, y es por inquilino.
+   */
+  phoneNumberId: string;
+  /** Por omisión el `fetch` de Node 22. Entra por parámetro para los tests. */
+  fetch?: typeof globalThis.fetch;
+  /** La espera entre intentos. Por parámetro para no dormir en los tests. */
+  esperar?: (ms: number) => Promise<void>;
+}
+
+/**
+ * El payload que se le manda a Meta, con la forma de la sección 6 del plan.
+ *
+ * El texto va al cuerpo en los tres casos: es el mismo que se manda cuando no
+ * hay nada interactivo, así que el cliente que no toca nada no se pierde nada
+ * (RNF-5). Si llegaran lista y botones a la vez —hoy imposible, `componer` pone
+ * una cosa o la otra— gana la lista, y hay un test que lo fija.
+ */
+export function armarPayload(
+  telefono: string,
+  mensaje: MensajeParaMandar,
+): Record<string, unknown> {
+  const sobre = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    // La forma del `wa_id`, que es la única que Meta reconoce (D12).
+    to: telefonoCanonico(telefono),
+  };
+
+  if (mensaje.lista !== undefined) {
+    return {
+      ...sobre,
+      type: 'interactive',
+      interactive: {
+        type: 'list',
+        body: { text: mensaje.texto },
+        action: {
+          button: mensaje.lista.boton,
+          sections: mensaje.lista.secciones.map((seccion) => ({
+            title: seccion.titulo,
+            rows: seccion.filas.map((fila) => ({
+              id: fila.id,
+              title: fila.titulo,
+              description: fila.descripcion,
+            })),
+          })),
+        },
+      },
+    };
+  }
+
+  if (mensaje.botones !== undefined) {
+    return {
+      ...sobre,
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: { text: mensaje.texto },
+        action: {
+          buttons: mensaje.botones.map((boton) => ({
+            type: 'reply',
+            reply: { id: boton.id, title: boton.titulo },
+          })),
+        },
+      },
+    };
+  }
+
+  // `preview_url: false` a propósito: varios textos llevan la dirección de la
+  // barbería, y con la vista previa encendida WhatsApp le pega un mapa debajo a
+  // un mensaje que ya es largo.
+  return { ...sobre, type: 'text', text: { preview_url: false, body: mensaje.texto } };
+}
+
+/**
+ * El envío de verdad, listo para pasarle al ciclo como puerto `Enviar`.
+ *
+ * Se arma **una vez por barbería**: el `phone_number_id` queda atado acá, así
+ * `Enviar` sigue llevando `(telefono, mensaje)` y el ciclo no se enteró de que
+ * el proyecto es multi-tenant.
+ */
+export function crearEnvioPorWhatsApp(puertos: PuertosDelEnvio): Enviar {
+  const pedir = puertos.fetch ?? globalThis.fetch;
+  const esperar =
+    puertos.esperar ?? ((ms: number) => new Promise<void>((listo) => setTimeout(listo, ms)));
+  const url = `${BASE_GRAPH}/${VERSION_GRAPH}/${puertos.phoneNumberId}/messages`;
+
+  return async (telefono, mensaje) => {
+    const payload = armarPayload(telefono, mensaje);
+
+    for (let intento = 0; ; intento += 1) {
+      try {
+        const wamid = await unIntento(pedir, url, puertos.accessToken, payload);
+
+        // Ni el teléfono ni el token: el `wamid` es lo único con lo que se puede
+        // rastrear un mensaje, y es lo único que hace falta. Mismo criterio que
+        // el log del barbero en T28.
+        console.log(
+          `[whatsapp] salió un mensaje ${String(payload.type)} · ${wamid ?? 'sin wamid'}`,
+        );
+
+        return;
+      } catch (error) {
+        if (intento >= REINTENTOS || !seReintenta(error)) throw error;
+
+        console.warn(`[whatsapp] falló el envío y se reintenta una vez: ${describir(error)}`);
+        await esperar(ESPERA_ENTRE_INTENTOS_MS);
+      }
+    }
+  };
+}
+
+/** Un POST. Devuelve el `wamid` si vino, y tira `ErrorDeWhatsApp` si Meta rechazó. */
+async function unIntento(
+  pedir: typeof globalThis.fetch,
+  url: string,
+  accessToken: string,
+  payload: Record<string, unknown>,
+): Promise<string | null> {
+  const respuesta = await pedir(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    // Sin esto, un Meta que no contesta deja el job colgado y el lock de la
+    // conversación tomado.
+    signal: AbortSignal.timeout(TIMEOUT_MILISEGUNDOS),
+  });
+
+  const cuerpo = await leerJson(respuesta);
+
+  if (!respuesta.ok) throw errorDeLaRespuesta(respuesta.status, cuerpo);
+
+  // El mensaje salió: el 200 lo dice. Que no venga el `wamid` no es un fallo,
+  // porque nadie lo necesita para contestar: sirve para rastrear.
+  const mensajes = esObjeto(cuerpo) ? cuerpo.messages : undefined;
+  const primero = Array.isArray(mensajes) ? mensajes[0] : undefined;
+
+  return (esObjeto(primero) ? cadena(primero.id) : undefined) ?? null;
+}
+
+/**
+ * El cuerpo, si es JSON. Un 502 de un proxy delante de Meta devuelve HTML, y
+ * explotar al leerlo perdería el error de verdad.
+ */
+async function leerJson(respuesta: Response): Promise<unknown> {
+  try {
+    return await respuesta.json();
+  } catch {
+    return undefined;
+  }
+}
+
+function errorDeLaRespuesta(status: number, cuerpo: unknown): ErrorDeWhatsApp {
+  const error = esObjeto(cuerpo) && esObjeto(cuerpo.error) ? cuerpo.error : undefined;
+  const codigo = typeof error?.code === 'number' ? error.code : null;
+
+  return new ErrorDeWhatsApp(
+    status,
+    codigo,
+    (error === undefined ? undefined : cadena(error.fbtrace_id)) ?? null,
+    (error === undefined ? undefined : cadena(error.message)) ?? null,
+  );
+}
+
+/**
+ * Solo lo que Meta contestó, y solo si dijo que no lo procesó.
+ *
+ * Un timeout o una conexión cortada **no** se reintentan: son los únicos casos
+ * en los que el mensaje puede haber salido igual, y duplicarle la respuesta al
+ * cliente es peor que que el ciclo registre el fallo y le avise (RNF-2).
+ */
+function seReintenta(error: unknown): boolean {
+  if (!(error instanceof ErrorDeWhatsApp)) return false;
+
+  return (
+    error.status >= 500 || (error.codigo !== null && CODIGOS_QUE_SE_REINTENTAN.has(error.codigo))
+  );
+}
+
+/** Para el log del reintento: sin el cuerpo del mensaje y sin el token. */
+function describir(error: unknown): string {
+  return error instanceof ErrorDeWhatsApp
+    ? `HTTP ${error.status}, código ${error.codigo ?? 'sin código'}`
+    : 'un fallo de red';
+}

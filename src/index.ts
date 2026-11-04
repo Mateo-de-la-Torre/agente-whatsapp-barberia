@@ -10,6 +10,7 @@ import { ejecutarCiclo } from './conversation/orchestrator';
 import { prisma } from './db/prisma';
 import { redis } from './db/redis';
 import type { ClaveConversacion } from './types';
+import { crearEnvioPorWhatsApp } from './webhook/whatsapp.client';
 import { crearRouterWhatsapp } from './webhook/whatsapp.routes';
 
 const app = express();
@@ -65,7 +66,14 @@ const agente = crearAgenteDeClaude({
 async function correrCiclo(clave: ClaveConversacion, ciclo: { sesionNueva: boolean; ahora: Date }) {
   const barberia = await prisma.barberia.findUnique({
     where: { id: clave.barberiaId },
-    select: { id: true, telefonoAdmin: true, zonaHoraria: true },
+    // El último campo es para mandar: el `phone_number_id` es por inquilino y
+    // es el que dice desde qué número sale la respuesta.
+    select: {
+      id: true,
+      telefonoAdmin: true,
+      zonaHoraria: true,
+      whatsappPhoneNumberId: true,
+    },
   });
 
   if (barberia === null) {
@@ -79,11 +87,14 @@ async function correrCiclo(clave: ClaveConversacion, ciclo: { sesionNueva: boole
       db: prisma,
       agente,
       ejecutar: crearEjecutor(prisma),
-      // El último maniquí de T29. Hasta T44 la respuesta se imprime: el número
-      // de WhatsApp todavía no existe (T52) y nada sale para afuera.
-      enviar: async (telefono, texto) => {
-        console.log(`[enviar] (todavía no sale de verdad, T44) a ${telefono}: ${texto}`);
-      },
+      // Ya no hay maniquíes: la respuesta sale por la Cloud API (T44). Se arma
+      // por ciclo y no una sola vez como el agente, porque el número desde el
+      // que se manda es el de **esta** barbería; es un closure sobre `fetch`, no
+      // un pool de conexiones que valga la pena conservar.
+      enviar: crearEnvioPorWhatsApp({
+        accessToken: env.whatsapp.accessToken,
+        phoneNumberId: barberia.whatsappPhoneNumberId,
+      }),
     },
     barberia,
     { telefono: clave.telefono, ...ciclo },

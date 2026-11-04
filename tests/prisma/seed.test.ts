@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { listaDeServicios } from '../../src/messages/compose';
+import { componer, listaDeServicios } from '../../src/messages/compose';
 
 /**
  * Verifica que los datos del piloto hayan quedado cargados como dice
@@ -125,6 +125,37 @@ describe('datos del piloto', () => {
         `"${fila.descripcion}" tiene ${fila.descripcion.length}`,
       ).toBeLessThanOrEqual(72);
     }
+  });
+
+  /**
+   * El cuerpo del mensaje de la lista, contra el tope de un interactivo (T44).
+   *
+   * No es el mismo límite que el de un texto suelto: el cuerpo de un mensaje
+   * interactivo tope en 1024 caracteres, y T42 decidió meter ahí los ocho
+   * servicios con su precio para que el cliente que no toca la lista los vea
+   * igual. Si se pasa, WhatsApp rechaza el mensaje **entero**, no la lista.
+   * Entra cómodo hoy; el día que el barbero cargue nombres largos o un noveno
+   * servicio, esto falla antes de que rebote un mensaje.
+   */
+  pruebaConBase('el cuerpo de la lista entra en el tope de un interactivo', async () => {
+    const barberia = await prisma.barberia.findFirstOrThrow();
+    const servicios = await prisma.servicio.findMany({
+      where: { activo: true },
+      orderBy: { orden: 'asc' },
+    });
+
+    const mensaje = componer(
+      {
+        resultado: 'ok',
+        servicios: servicios.map((s) => ({ ...s, precio: s.precio.toNumber() })),
+      },
+      { ahora: new Date(), zonaHoraria: barberia.zonaHoraria },
+    );
+
+    const largo = [...mensaje.texto].length;
+
+    expect(mensaje.lista, 'los ocho servicios tienen que abrir la lista').toBeDefined();
+    expect(largo, `el cuerpo mide ${largo}`).toBeLessThanOrEqual(1024);
   });
 
   pruebaConBase('solo las tinturas ocupan dos bloques', async () => {
