@@ -509,3 +509,65 @@ describe('la propuesta que está esperando el sí (T40)', () => {
     expect(prompt).not.toMatch(/confirmar_turno/);
   });
 });
+
+describe('de dónde salen los precios (RF-6.8, principio 3)', () => {
+  it('ya no manda copiar el precio de la lista de arriba', () => {
+    // El hallazgo de T46: la lista de servicios está en el prompt para que
+    // pueda mandar el `servicio_id` sin una llamada previa, pero decía "los
+    // precios de la lista de arriba", así que el modelo contestaba el precio de
+    // memoria y el ejecutor **no corría nunca**. Es el mismo problema que tenía
+    // la ventana de reserva antes de RF-2.17: un camino escrito que en
+    // producción no se ejecuta, y con él se pierde la oferta del día.
+    //
+    // **Y la corrección no nombra la herramienta**, porque el prompt no nombra
+    // ninguna (T33) y hay un test que lo vigila acá abajo. No hace falta: la
+    // descripción de `listar_servicios` ya dice que es la única fuente de
+    // precios y que se usa "también cuando los servicios ya estén más arriba en
+    // estas instrucciones". Lo único roto era que el prompt decía lo contrario.
+    const prompt = promptDeFunes();
+
+    // El patrón y no la frase: un mutante que decía *"un precio sale de la
+    // lista de arriba"* pasaba con la frase literal, y es el singular de la
+    // misma instrucción rota. El punto corta, así que la frase de hoy —que
+    // nombra la lista en otra oración— no cae acá.
+    expect(prompt).not.toMatch(/precios?[^.]{0,40}de la lista de arriba/i);
+    expect(prompt).toMatch(/no se copia de ella/);
+  });
+
+  it('la lista sigue estando, con los ids, que es para lo que está', () => {
+    const prompt = promptDeFunes();
+
+    expect(prompt).toContain('SERVICIOS');
+    expect(prompt).toContain('srv-1');
+  });
+});
+
+describe('no insistir con el turno (RF-6.10)', () => {
+  function conMarca(turnoOfrecido: boolean): string {
+    return armarSystemPrompt({
+      barberia: FUNES,
+      servicios: SERVICIOS,
+      ahora: AHORA,
+      turnoOfrecido,
+    });
+  }
+
+  it('con la marca puesta le dice que no vuelva a ofrecerlo', () => {
+    // La mitad del prompt. La otra la pone el código, que no agrega la pregunta
+    // por el día al segundo precio: las dos son necesarias porque el modelo
+    // también ofrece turnos por su cuenta, en una `respuesta_directa`.
+    const prompt = conMarca(true);
+
+    expect(prompt).toMatch(/no vuelvas a ofrec|no le insistas|no insistas/i);
+  });
+
+  it('sin la marca no dice nada de eso', () => {
+    // Es el caso normal, y el prompt no se llena de instrucciones que no
+    // aplican: la misma regla que la propuesta esperando el sí.
+    expect(conMarca(false)).not.toMatch(/no vuelvas a ofrec|no le insistas|no insistas/i);
+  });
+
+  it('la marca por omisión es que no se ofreció nada', () => {
+    expect(promptDeFunes()).not.toMatch(/no vuelvas a ofrec/i);
+  });
+});

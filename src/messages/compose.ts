@@ -79,6 +79,14 @@ const DIAS_HASTA_AMBIGUO = 7;
 export const TEXTO_ARGUMENTOS_INVALIDOS = 'No me quedó claro eso último. ¿Me lo escribís de nuevo?';
 
 /**
+ * La frase del barbero, literal de `datos-barberia.md`: *"q dia te viene
+ * bien?"*. Está sola, y no dentro del mensaje que la usa, porque la usan dos:
+ * el que tocó un servicio de la lista (T45) y el que preguntó un precio
+ * (RF-6.8). Escrita dos veces, un día el barbero cambia una sola.
+ */
+export const PREGUNTA_CUANDO = '¿Qué día y a qué hora te viene bien?';
+
+/**
  * Cuando el cliente elige un servicio de la lista (T45).
  *
  * **Se le pregunta el día antes de ofrecerle horarios —decisión del builder,
@@ -91,7 +99,7 @@ export const TEXTO_ARGUMENTOS_INVALIDOS = 'No me quedó claro eso último. ¿Me 
  * tocó (T24), así que cuando conteste el día, el modelo tiene las dos mitades
  * y llama a `buscar_disponibilidad` con el servicio y la fecha juntos.
  */
-export const TEXTO_PEDIR_CUANDO = 'Dale. ¿Qué día y a qué hora te viene bien?';
+export const TEXTO_PEDIR_CUANDO = `Dale. ${PREGUNTA_CUANDO}`;
 
 /** La etiqueta del botón que abre la lista de servicios. */
 const BOTON_SERVICIOS = 'Ver servicios';
@@ -124,6 +132,17 @@ const BOTONES_PROPUESTA: BotonDeRespuesta[] = [
  * formulario de tres casilleros.
  */
 const SALIDA_ABIERTA = 'Si te viene mejor otro día u otro horario, decime y me fijo.';
+
+/**
+ * El cierre del catálogo entero (RF-6.9).
+ *
+ * RF-6.9 pide mostrarle la lista "y esperar a que elija uno", y un mensaje
+ * que termina en el último precio no le dice que puede elegir. Es la misma
+ * regla que T43 puso en la oferta de horarios: ningún mensaje cierra sin
+ * salida. No es la oferta de RF-6.8 —no le ofrece un turno, le pregunta cuál
+ * de los ocho—, así que no gasta la única oferta que RF-6.10 permite.
+ */
+const CIERRE_DEL_CATALOGO = '¿Cuál te interesa?';
 
 export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): MensajeAlCliente {
   const mensaje: MensajeAlCliente = {
@@ -283,6 +302,20 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     return '¿Qué turno querés que te confirme? Decime el día y te paso los horarios.';
   }
 
+  if (salida.resultado === 'YA_CONFIRMADO') {
+    const { turno } = salida;
+
+    // El que volvió a tocar "Confirmar" cuando ya tenía el turno. Antes caía
+    // en `SIN_PROPUESTA` y leía *"¿Qué turno querés que te confirme?"*, que a
+    // alguien que acaba de agendar lo desconcierta y encima lo invita a sacar
+    // otro. Los datos son los mismos que escribe `TURNO_ACTIVO`.
+    return juntar([
+      `Ya tenés el turno confirmado: ${turno.servicio.nombre} ` +
+        `${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}.`,
+      'Si lo querés cambiar o cancelar, decime.',
+    ]);
+  }
+
   if (salida.resultado === 'PROPUESTA_VENCIDA') {
     return `Ese horario ya quedó viejo. ${conLoQueHay(salida.horarios, contexto)}`;
   }
@@ -397,7 +430,7 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     return ofreciendo(`Para ${salida.servicio.nombre} tengo:`, salida.horarios, contexto);
   }
 
-  return enCatalogo(salida.servicios);
+  return enCatalogo(salida.servicios, salida.ofrecerDia);
 }
 
 /** Las líneas que quedaron, una por renglón. Las vacías no ocupan lugar. */
@@ -475,11 +508,19 @@ function enHoras(horas: Hora[]): string {
  * al link de Fresha—, así que los ocho precios van en el cuerpo del mensaje y
  * la lista queda como atajo (decisión del builder, 2026-11-03; RNF-5).
  */
-function enCatalogo(servicios: ServicioDelCatalogo[]): string {
+function enCatalogo(servicios: ServicioDelCatalogo[], ofrecerDia: boolean): string {
   const uno = servicios[0];
   if (servicios.length === 1 && uno !== undefined) {
-    // RF-6.8: preguntó por uno concreto, así que no se le abre el catálogo.
-    return `${uno.nombre} sale ${enPesos(uno.precio)} y dura ${uno.duracionMin} minutos.`;
+    // RF-6.8: preguntó por uno concreto, así que no se le abre el catálogo y
+    // no se le vuelve a pedir que elija el servicio —ya quedó elegido por la
+    // pregunta—. Y el mensaje **ofrece el día**: el que pregunta un precio
+    // casi siempre pregunta para sacar turno, y cerrar acá lo obligaba a
+    // arrancar de nuevo. Si corresponde ofrecerlo lo decidió el ejecutor,
+    // que es el único que vio el estado (RF-6.10).
+    return juntar([
+      `${uno.nombre} sale ${enPesos(uno.precio)} y dura ${uno.duracionMin} minutos.`,
+      ofrecerDia ? PREGUNTA_CUANDO : null,
+    ]);
   }
 
   const bloques = [...porCategoria(servicios)].map(
@@ -493,7 +534,7 @@ function enCatalogo(servicios: ServicioDelCatalogo[]): string {
         .join('\n'),
   );
 
-  return ['Estos son los servicios:', ...bloques].join('\n\n');
+  return ['Estos son los servicios:', ...bloques, CIERRE_DEL_CATALOGO].join('\n\n');
 }
 
 function enPesos(precio: number): string {

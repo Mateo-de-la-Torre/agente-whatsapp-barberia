@@ -560,6 +560,8 @@ El `id` lo escribimos nosotros al armar la lista. `shortcuts.ts` lo parte en pre
 
 **Dos correcciones de T45 —decisiones del builder, 2026-11-04.** (1) Tocar una fila **pregunta el día y la hora** en vez de buscar disponibilidad: la fila dice qué quiere y no cuándo, y el servicio no se pierde porque el historial guarda el título que el cliente tocó. (2) **El par de botones de la cancelación se fue**, con sus dos ids: en WhatsApp un botón no vence y un "Sí, cancelar" viejo cancelaría el turno de hoy con un cargo del que nunca se le avisó. La cancelación se confirma por texto. Los motivos completos están en T45 de `tasks.md`.
 
+**Y la lista no terminó queriendo decir dos cosas —T46, 2026-11-04.** T45 dejó anotado el riesgo: con la lista abierta para contestar precios, tocar una fila significaría "decime el precio de este". No pasa, porque el cuerpo del mensaje lleva **los ocho precios** (decisión del 2026-11-03): la lista no esconde ninguno, así que tocar una fila solo puede significar "quiero este". No hubo que agregar un prefijo `pre:<id>` ni tocar `shortcuts.ts`.
+
 #### Respuesta de botón
 
 ```json
@@ -615,7 +617,11 @@ Cubre RF-2.2, RF-2.3, RF-3.1, RF-6.3 y RNF-5. Límites tomados de `restricciones
 | Cancelación con penalidad | **Botones** | `"Sí, cancelar"` y `"No, dejarlo"`. |
 | Derivación | **Tarjeta de contacto** + texto | El contacto del barbero y una línea explicando. |
 
-**El camino del precio (RF-6.8 a RF-6.11).** Una pregunta por el precio de un servicio concreto se responde en **texto**, no con la lista: el servicio ya quedó elegido por la propia pregunta. El mismo mensaje cierra ofreciendo el turno ("¿buscabas algún día en particular?"), así que la conversación entra directo al paso de los horarios salteándose la selección de servicio. Una pregunta por precios en general sí abre la lista, porque todavía no hay servicio. Si el cliente ignora la oferta o dice que no, no se repite: `Conversacion` marca que ya se ofreció y el prompt no vuelve a proponerla en esa conversación (RF-6.10).
+**El camino del precio (RF-6.8 a RF-6.11).** Una pregunta por el precio de un servicio concreto se responde en **texto**, no con la lista: el servicio ya quedó elegido por la propia pregunta. El mismo mensaje cierra ofreciendo el turno —*"¿Qué día y a qué hora te viene bien?"*, la frase del barbero—, así que la conversación entra directo al paso de los horarios salteándose la selección de servicio. Una pregunta por precios en general sí abre la lista, porque todavía no hay servicio, y cierra preguntando cuál le interesa. Si el cliente ignora la oferta o dice que no, no se repite: `Conversacion.turnoOfrecido` marca que ya se ofreció, el ejecutor no vuelve a agregar la pregunta y el prompt tampoco la propone (RF-6.10).
+
+**Lo que faltaba no era el camino, era que corriera —T46, 2026-11-04.** El ejecutor ya aceptaba `servicio_id` desde T35, pero el prompt decía *"los precios de la lista de arriba"*, así que el modelo contestaba el precio de memoria en una `respuesta_directa` y el compositor —el único que escribe la oferta del día— no se llegaba a ejecutar. Es el mismo problema que tenía la ventana de reserva (RF-2.17). La corrección **no nombra la herramienta**, porque el prompt no nombra ninguna (T33) y la descripción de `listar_servicios` ya dice que es la única fuente de precios: lo único roto era que el prompt decía lo contrario.
+
+**Y la tarea se partió en dos —decisión del builder, 2026-11-04.** T46 quedó con el camino del precio (RF-6.8, RF-6.9, RF-6.10), que se verifica con tests y con el simulador, y **T46b** con la política de derivación (RF-6.1, RF-6.1b, RF-6.11) y la ventana de reserva (RF-2.17), que son prompt y descripciones de herramientas y se verifican conversando. Los motivos están en `tasks.md`.
 
 **El tope real es 3 y no 5 —decisión del builder, 2026-11-03.** `MAX_HORARIOS_OFRECIDOS` vale 3 y se queda ahí a propósito: un mensaje de botones acepta **3 opciones como máximo**, así que mientras el tope sea 3 volver a los botones es cambiar una constante, y subirlo a 5 cerraría esa puerta. El texto que escribe T43 aguanta 5 sin cambios —hay un test—, así que el día que se decida subirlo no hay nada más que hacer.
 

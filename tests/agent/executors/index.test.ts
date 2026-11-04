@@ -170,6 +170,39 @@ describe('lo que llega bien se ejecuta', () => {
     expect(salida.texto).toContain('Corte de pelo');
   });
 
+  prueba('un precio puntual ofrece el día y lo deja anotado (RF-6.8, RF-6.10)', async () => {
+    // Que esto pase por el despachador es el punto: el ejecutor necesita la
+    // conversación y la marca, y las dos salen de `contexto.estado`, que es lo
+    // único que el despachador tiene a mano.
+    await prisma.conversacion.update({
+      where: { id: ids.conversacion },
+      data: { turnoOfrecido: false },
+    });
+
+    const salida = await despachar('listar_servicios', { servicio_id: ids.corte });
+
+    expect(salida.resultado).toBe('ok');
+    expect(salida.texto).toContain('$');
+    expect(salida.texto).toMatch(/qué día/i);
+
+    const conversacion = await prisma.conversacion.findUnique({
+      where: { id: ids.conversacion },
+      select: { turnoOfrecido: true },
+    });
+    expect(conversacion?.turnoOfrecido).toBe(true);
+  });
+
+  prueba('con la marca puesta el precio sale sin la oferta (RF-6.10)', async () => {
+    const salida = await despachar(
+      'listar_servicios',
+      { servicio_id: ids.corte },
+      { estado: { ...contexto().estado, turnoOfrecido: true } },
+    );
+
+    expect(salida.texto).toContain('$');
+    expect(salida.texto).not.toMatch(/qué día/i);
+  });
+
   prueba('buscar_disponibilidad ofrece horarios de la grilla declarada', async () => {
     const salida = await despachar('buscar_disponibilidad', { servicio_id: ids.corte });
 

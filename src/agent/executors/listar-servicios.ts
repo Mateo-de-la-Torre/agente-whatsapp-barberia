@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import { marcarTurnoOfrecido } from '../../conversation/state';
 
 /**
  * El catálogo: la única fuente de precios del sistema (RF-6.11).
@@ -13,10 +14,16 @@ import type { PrismaClient } from '@prisma/client';
  * Sin argumentos devuelve la lista entera —la de RF-2.2 y RF-6.9—; con
  * `servicio_id`, uno solo, que es lo que alimenta la respuesta de precio
  * puntual de RF-6.8 sin tirarle las ocho filas encima.
+ *
+ * **Y en el caso puntual también escribe** (T46): RF-6.8 pide que ese mensaje
+ * ofrezca el día, y RF-6.10 que esa oferta se haga una sola vez por
+ * conversación. Quien decide es este ejecutor y no el compositor, por lo
+ * mismo que con `horariosOfrecidos` en `buscar_disponibilidad`: el ejecutor es
+ * el único que vio el estado, y el compositor es puro y no puede leer nada.
  */
 
-/** Lo único que este ejecutor necesita de Prisma. */
-export type BaseDeServicios = Pick<PrismaClient, 'servicio'>;
+/** Lo único que este ejecutor necesita de Prisma. `conversacion` es la marca. */
+export type BaseDeServicios = Pick<PrismaClient, 'servicio' | 'conversacion'>;
 
 /**
  * Un servicio como se le muestra al cliente.
@@ -37,13 +44,31 @@ export interface ServicioDelCatalogo {
 }
 
 export type SalidaListarServicios =
-  | { resultado: 'ok'; servicios: ServicioDelCatalogo[] }
+  | {
+      resultado: 'ok';
+      servicios: ServicioDelCatalogo[];
+      /**
+       * Si el mensaje tiene que preguntarle el día (RF-6.8). En `false`
+       * cuando es la lista entera —eso es contestarle, no ofrecerle un
+       * turno— y cuando ya se le ofreció en esta conversación (RF-6.10).
+       */
+      ofrecerDia: boolean;
+    }
   | { resultado: 'NEGOCIO_SIN_CONFIGURAR' }
   | { resultado: 'SERVICIO_INEXISTENTE' };
 
+/** Lo que este ejecutor necesita del ciclo. */
+export interface ContextoListarServicios {
+  barberiaId: string;
+  /** La marca de RF-6.10 se guarda acá, como `horariosOfrecidos`. */
+  conversacionId: string;
+  /** Lo que el ciclo ya leyó de Postgres: si ya se le ofreció un turno. */
+  turnoOfrecido: boolean;
+}
+
 export async function listarServicios(
   db: BaseDeServicios,
-  contexto: { barberiaId: string },
+  contexto: ContextoListarServicios,
   argumentos: { servicio_id?: string },
 ): Promise<SalidaListarServicios> {
   // Una sola consulta y el filtro en memoria: son ocho filas, y leerlas todas
@@ -71,14 +96,26 @@ export async function listarServicios(
     precio: fila.precio.toNumber(),
   }));
 
-  if (argumentos.servicio_id === undefined) return { resultado: 'ok', servicios };
+  // La lista entera no ofrece ningún turno: mostrarle los precios a quien
+  // preguntó "¿cuánto sale todo?" es contestarle (RF-6.9). La oferta que
+  // RF-6.10 cuenta es la de RF-6.8, la del precio puntual.
+  if (argumentos.servicio_id === undefined) {
+    return { resultado: 'ok', servicios, ofrecerDia: false };
+  }
 
   // El `where` de arriba ya acotó a esta barbería, así que un id de otra —o uno
   // inventado por el modelo— no está en `filas` y cae acá. El aislamiento no
   // depende de que el modelo se porte bien.
   const pedido = servicios.find((servicio) => servicio.id === argumentos.servicio_id);
+  if (pedido === undefined) return { resultado: 'SERVICIO_INEXISTENTE' };
 
-  return pedido === undefined
-    ? { resultado: 'SERVICIO_INEXISTENTE' }
-    : { resultado: 'ok', servicios: [pedido] };
+  // RF-6.10. El código no puede distinguir "no contestó la oferta" de "dijo
+  // que no", y no le hace falta: si hubiera aceptado, ya estaría en el flujo
+  // de reserva con `buscar_disponibilidad` corriendo. Alcanza con no ofrecer
+  // dos veces. El reseteo por sesión es lo que lo vuelve "en esa
+  // conversación" y no "para siempre".
+  const ofrecerDia = !contexto.turnoOfrecido;
+  if (ofrecerDia) await marcarTurnoOfrecido(db, contexto.conversacionId);
+
+  return { resultado: 'ok', servicios: [pedido], ofrecerDia };
 }

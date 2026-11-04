@@ -92,7 +92,22 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
         );
         if (!leido.success) return invalidos();
 
-        return componer(await listarServicios(db, donde, leido.data), paraElTexto);
+        // La conversación y la marca además de la barbería: este ejecutor
+        // decide si el precio puntual ofrece el día y deja anotado que lo
+        // ofreció (RF-6.8, RF-6.10), como `buscar_disponibilidad` con lo que
+        // ofreció. Las dos cosas salen del estado que el ciclo ya leyó.
+        return componer(
+          await listarServicios(
+            db,
+            {
+              barberiaId: contexto.barberia.id,
+              conversacionId: contexto.estado.id,
+              turnoOfrecido: contexto.estado.turnoOfrecido,
+            },
+            leido.data,
+          ),
+          paraElTexto,
+        );
       }
 
       case 'buscar_disponibilidad': {

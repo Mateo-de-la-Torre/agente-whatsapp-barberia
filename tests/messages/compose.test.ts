@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   componer,
   diaEnPalabras,
+  PREGUNTA_CUANDO,
   type ContextoDelTexto,
   type SalidaDeUnEjecutor,
 } from '../../src/messages/compose';
@@ -202,6 +203,46 @@ describe('la confirmación del turno (RF-3.1, RF-3.3, RF-1.2)', () => {
     });
 
     expect(t).toContain('Benja');
+  });
+});
+
+describe('el que vuelve a tocar "Confirmar" y ya tiene el turno', () => {
+  /**
+   * En WhatsApp el botón sigue ahí después de confirmar, y al confirmar la
+   * propuesta se borra —si quedara, un "dale" posterior agendaría dos veces—.
+   * Así que ese toque llegaba a `SIN_PROPUESTA` y leía *"¿Qué turno querés que
+   * te confirme?"*, que para alguien que acaba de agendar es desconcertante y
+   * encima lo invita a sacar otro (anotado en T45).
+   */
+  const yaEsta: SalidaDeUnEjecutor = { resultado: 'YA_CONFIRMADO', turno: TURNO_ACTIVO };
+
+  it('le dice que ya lo tiene, con el servicio, el día y la hora', () => {
+    const t = texto(yaEsta);
+
+    expect(t).toContain('Corte de pelo');
+    expect(t).toContain('mañana');
+    expect(t).toContain('14:00');
+  });
+
+  it('no le pregunta qué turno quiere ni le ofrece sacar uno', () => {
+    // Es la diferencia entera con `SIN_PROPUESTA`: ahí ofrecerle sacar un
+    // turno es la salida, y acá sería empujarlo a un segundo turno.
+    const t = texto(yaEsta);
+
+    expect(t).not.toMatch(/qué turno/i);
+    expect(t).not.toMatch(/te paso los horarios/i);
+  });
+
+  it('el día va en palabras, no en números', () => {
+    expect(texto(yaEsta)).not.toContain('2026-10-27');
+  });
+
+  it('sin propuesta y sin turno sigue diciendo lo de antes', () => {
+    // El texto viejo no estaba mal: estaba mal el caso en el que salía. A
+    // quien no tiene ningún turno, ofrecerle sacarlo es exactamente la salida.
+    const t = texto({ resultado: 'SIN_PROPUESTA' });
+
+    expect(t).toMatch(/qué turno/i);
   });
 });
 
@@ -519,19 +560,54 @@ describe('el catálogo (RF-6.8, RF-6.9)', () => {
 
   it('un solo servicio responde el precio y la duración, sin abrir la lista', () => {
     // RF-6.8: preguntó por uno concreto, así que no se le muestra el catálogo.
-    const t = texto({ resultado: 'ok', servicios: [corte] });
+    const t = texto({ resultado: 'ok', servicios: [corte], ofrecerDia: true });
 
     expect(t).toContain('$17.000');
     expect(t).toContain('40');
     expect(t).not.toContain('Barba');
   });
 
+  it('el precio puntual ofrece el día en el mismo mensaje (RF-6.8)', () => {
+    // La mitad que faltaba: el que pregunta un precio casi siempre pregunta
+    // para sacar turno, y el mensaje cerraba sin ofrecerle nada.
+    const t = texto({ resultado: 'ok', servicios: [corte], ofrecerDia: true });
+
+    expect(t).toContain(PREGUNTA_CUANDO);
+  });
+
+  it('no le vuelve a pedir que elija el servicio (RF-6.8)', () => {
+    // "El servicio ya quedó determinado por la pregunta": ni la lista ni una
+    // repregunta por el servicio.
+    const mensaje = componer({ resultado: 'ok', servicios: [corte], ofrecerDia: true }, CONTEXTO);
+
+    expect(mensaje.lista).toBeUndefined();
+    expect(mensaje.texto).not.toContain('Cuál');
+  });
+
+  it('con la oferta ya hecha contesta el precio y no la repite (RF-6.10)', () => {
+    // Lo decidió el ejecutor, que es el que vio el estado; acá solo se
+    // escribe. No insistir no es dejar de contestar: el precio sigue saliendo.
+    const t = texto({ resultado: 'ok', servicios: [corte], ofrecerDia: false });
+
+    expect(t).toContain('$17.000');
+    expect(t).not.toContain(PREGUNTA_CUANDO);
+  });
+
   it('varios servicios se agrupan por categoría', () => {
-    const t = texto({ resultado: 'ok', servicios: [corte, barba] });
+    const t = texto({ resultado: 'ok', servicios: [corte, barba], ofrecerDia: false });
 
     expect(t).toContain('Pelo');
     expect(t).toContain('Barba');
     expect(t).toContain('$9.000');
+  });
+
+  it('el catálogo entero cierra preguntando cuál quiere (RF-6.9)', () => {
+    // RF-6.9 pide "esperar a que elija uno", y un mensaje que termina en el
+    // último precio no le dice que puede elegir. Es la misma regla que T43
+    // puso en la oferta de horarios: ningún mensaje cierra sin salida.
+    const t = texto({ resultado: 'ok', servicios: [corte, barba], ofrecerDia: false });
+
+    expect(t.trimEnd().endsWith('?')).toBe(true);
   });
 });
 
@@ -616,7 +692,7 @@ describe('la lista interactiva de servicios (RF-2.2)', () => {
     return componer(salida, CONTEXTO).lista;
   }
 
-  const DE_LOS_OCHO = { resultado: 'ok', servicios: OCHO } as const;
+  const DE_LOS_OCHO = { resultado: 'ok', servicios: OCHO, ofrecerDia: false } as const;
 
   it('son tres secciones, con las categorías como título y en el orden que vienen', () => {
     const l = lista(DE_LOS_OCHO);
@@ -676,7 +752,9 @@ describe('la lista interactiva de servicios (RF-2.2)', () => {
   it('un solo servicio no abre la lista', () => {
     // RF-6.8: preguntó por uno concreto, el servicio ya quedó elegido por la
     // propia pregunta y abrirle el catálogo sería hacerlo elegir de nuevo.
-    expect(lista({ resultado: 'ok', servicios: OCHO.slice(0, 1) })).toBeUndefined();
+    expect(
+      lista({ resultado: 'ok', servicios: OCHO.slice(0, 1), ofrecerDia: true }),
+    ).toBeUndefined();
   });
 
   it('ningún otro mensaje lleva lista', () => {
@@ -697,6 +775,7 @@ describe('RNF-4: el texto es para WhatsApp, que no entiende Markdown', () => {
     { resultado: 'SIN_TURNO' },
     { resultado: 'TURNO_YA_PASO' },
     { resultado: 'SIN_PROPUESTA' },
+    { resultado: 'YA_CONFIRMADO', turno: TURNO_ACTIVO },
     { resultado: 'AGENDA_LLENA', servicio: CORTE },
     { resultado: 'ok', servicio: CORTE, horarios: HORARIOS },
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO_ACTIVO, penalidad: CON_CARGO },

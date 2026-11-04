@@ -191,6 +191,10 @@ export function crearAgenteDeClaude(puertos: PuertosDelAgente): Agente {
         // ciclo ya la leyó de Postgres: es un dato de estado como la hora, y
         // sin él el modelo no sabe que hay algo esperando el sí.
         propuesta: contexto.estado.propuesta,
+        // La marca de RF-6.10, del mismo estado y por el mismo motivo: sin
+        // ella el modelo vuelve a ofrecer el turno en una `respuesta_directa`,
+        // donde ningún ejecutor puede frenarlo.
+        turnoOfrecido: contexto.estado.turnoOfrecido,
       }),
       tools: HERRAMIENTAS_DEL_SDK,
       // Una función por mensaje, que es lo que el ciclo ejecuta. Sin esto el

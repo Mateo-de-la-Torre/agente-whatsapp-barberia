@@ -18,10 +18,21 @@ let hayBase = false;
 
 const PREFIJO = 'test-listar-';
 const marca = `${PREFIJO}${Date.now()}`;
-const ids = { barberia: '', otra: '', corte: '', afeitado: '', viejo: '', deLaOtra: '' };
+const ids = {
+  barberia: '',
+  otra: '',
+  corte: '',
+  afeitado: '',
+  viejo: '',
+  deLaOtra: '',
+  cliente: '',
+  conversacion: '',
+};
 
 async function borrarBarberias(barberias: string[]) {
   if (barberias.length === 0) return;
+  await prisma.conversacion.deleteMany({ where: { barberiaId: { in: barberias } } });
+  await prisma.cliente.deleteMany({ where: { barberiaId: { in: barberias } } });
   await prisma.servicio.deleteMany({ where: { barberiaId: { in: barberias } } });
   await prisma.barberia.deleteMany({ where: { id: { in: barberias } } });
 }
@@ -115,6 +126,18 @@ beforeAll(async () => {
     })
   ).id;
 
+  ids.cliente = (
+    await prisma.cliente.create({
+      data: { barberiaId: ids.barberia, telefono: `${marca}-cliente` },
+    })
+  ).id;
+
+  ids.conversacion = (
+    await prisma.conversacion.create({
+      data: { barberiaId: ids.barberia, clienteId: ids.cliente },
+    })
+  ).id;
+
   ids.deLaOtra = (
     await prisma.servicio.create({
       data: {
@@ -136,6 +159,36 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
+/**
+ * Lo que el ejecutor necesita del ciclo. Lleva la conversación porque este
+ * ejecutor **escribe** cuando ofrece el día (RF-6.10), igual que
+ * `buscar_disponibilidad` escribe lo que ofreció.
+ */
+function contexto(opciones: { turnoOfrecido?: boolean } = {}) {
+  return {
+    barberiaId: ids.barberia,
+    conversacionId: ids.conversacion,
+    turnoOfrecido: opciones.turnoOfrecido ?? false,
+  };
+}
+
+/** La marca como quedó en Postgres, que es lo que el próximo ciclo va a leer. */
+async function marcaGuardada(): Promise<boolean> {
+  const { turnoOfrecido } = await prisma.conversacion.findUniqueOrThrow({
+    where: { id: ids.conversacion },
+    select: { turnoOfrecido: true },
+  });
+
+  return turnoOfrecido;
+}
+
+async function ponerMarca(valor: boolean) {
+  await prisma.conversacion.update({
+    where: { id: ids.conversacion },
+    data: { turnoOfrecido: valor },
+  });
+}
+
 function prueba(nombre: string, fn: () => Promise<void>) {
   it(nombre, async (ctx) => {
     if (!hayBase) ctx.skip('falta Postgres: levantalo con `docker compose up -d`');
@@ -145,7 +198,7 @@ function prueba(nombre: string, fn: () => Promise<void>) {
 
 describe('sin argumentos: la lista entera (RF-2.2, RF-6.9)', () => {
   prueba('devuelve los activos de esa barbería', async () => {
-    const salida = await listarServicios(prisma, { barberiaId: ids.barberia }, {});
+    const salida = await listarServicios(prisma, contexto(), {});
 
     expect(salida.resultado).toBe('ok');
     if (salida.resultado !== 'ok') return;
@@ -156,7 +209,7 @@ describe('sin argumentos: la lista entera (RF-2.2, RF-6.9)', () => {
   });
 
   prueba('el desactivado no está (RF-2.5)', async () => {
-    const salida = await listarServicios(prisma, { barberiaId: ids.barberia }, {});
+    const salida = await listarServicios(prisma, contexto(), {});
 
     if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
     expect(salida.servicios.map((servicio) => servicio.id)).not.toContain(ids.viejo);
@@ -165,14 +218,14 @@ describe('sin argumentos: la lista entera (RF-2.2, RF-6.9)', () => {
   prueba('respeta el `orden` configurado, no el alfabético', async () => {
     // Quién va primero en la lista es configuración de la barbería (RF-2.5),
     // no una decisión de este archivo.
-    const salida = await listarServicios(prisma, { barberiaId: ids.barberia }, {});
+    const salida = await listarServicios(prisma, contexto(), {});
 
     if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
     expect(salida.servicios[0]?.id).toBe(ids.afeitado);
   });
 
   prueba('cada uno trae lo que la lista de WhatsApp necesita (T42)', async () => {
-    const salida = await listarServicios(prisma, { barberiaId: ids.barberia }, {});
+    const salida = await listarServicios(prisma, contexto(), {});
 
     if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
     expect(salida.servicios[1]).toEqual({
@@ -188,7 +241,7 @@ describe('sin argumentos: la lista entera (RF-2.2, RF-6.9)', () => {
   prueba('el precio es un número, no el Decimal de Prisma', async () => {
     // Un Decimal llega al compositor como objeto y se imprime "[object
     // Object]" en el mensaje, o peor, redondeado por otra biblioteca.
-    const salida = await listarServicios(prisma, { barberiaId: ids.barberia }, {});
+    const salida = await listarServicios(prisma, contexto(), {});
 
     if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
     for (const servicio of salida.servicios) {
@@ -199,7 +252,7 @@ describe('sin argumentos: la lista entera (RF-2.2, RF-6.9)', () => {
   prueba('no filtra los bloques, que son de la agenda y no del cliente', async () => {
     // `bloques` es cuánto ocupa en la grilla; al cliente se le dice
     // `duracionMin`. Que no salga de acá evita que termine en un mensaje.
-    const salida = await listarServicios(prisma, { barberiaId: ids.barberia }, {});
+    const salida = await listarServicios(prisma, contexto(), {});
 
     if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
     expect(salida.servicios[0]).not.toHaveProperty('bloques');
@@ -209,11 +262,7 @@ describe('sin argumentos: la lista entera (RF-2.2, RF-6.9)', () => {
 
 describe('con `servicio_id`: uno solo, para un precio puntual (RF-6.8)', () => {
   prueba('devuelve ese y ninguno más', async () => {
-    const salida = await listarServicios(
-      prisma,
-      { barberiaId: ids.barberia },
-      { servicio_id: ids.corte },
-    );
+    const salida = await listarServicios(prisma, contexto(), { servicio_id: ids.corte });
 
     if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
     expect(salida.servicios).toHaveLength(1);
@@ -221,21 +270,13 @@ describe('con `servicio_id`: uno solo, para un precio puntual (RF-6.8)', () => {
   });
 
   prueba('uno que no existe da SERVICIO_INEXISTENTE (RF-6.11)', async () => {
-    const salida = await listarServicios(
-      prisma,
-      { barberiaId: ids.barberia },
-      { servicio_id: 'no-existe' },
-    );
+    const salida = await listarServicios(prisma, contexto(), { servicio_id: 'no-existe' });
 
     expect(salida.resultado).toBe('SERVICIO_INEXISTENTE');
   });
 
   prueba('uno desactivado tampoco se puede pedir por id', async () => {
-    const salida = await listarServicios(
-      prisma,
-      { barberiaId: ids.barberia },
-      { servicio_id: ids.viejo },
-    );
+    const salida = await listarServicios(prisma, contexto(), { servicio_id: ids.viejo });
 
     expect(salida.resultado).toBe('SERVICIO_INEXISTENTE');
   });
@@ -243,11 +284,7 @@ describe('con `servicio_id`: uno solo, para un precio puntual (RF-6.8)', () => {
   prueba('el de OTRA barbería no se puede leer ni con el id exacto', async () => {
     // El aislamiento multi-tenant no puede depender de que el modelo se porte
     // bien: el id podría venir de una conversación anterior o inventado.
-    const salida = await listarServicios(
-      prisma,
-      { barberiaId: ids.barberia },
-      { servicio_id: ids.deLaOtra },
-    );
+    const salida = await listarServicios(prisma, contexto(), { servicio_id: ids.deLaOtra });
 
     expect(salida.resultado).toBe('SERVICIO_INEXISTENTE');
   });
@@ -268,7 +305,7 @@ describe('una barbería sin servicios cargados', () => {
     });
 
     try {
-      const salida = await listarServicios(prisma, { barberiaId: vacia.id }, {});
+      const salida = await listarServicios(prisma, { ...contexto(), barberiaId: vacia.id }, {});
 
       expect(salida.resultado).toBe('NEGOCIO_SIN_CONFIGURAR');
     } finally {
@@ -290,7 +327,7 @@ describe('una barbería sin servicios cargados', () => {
     try {
       const salida = await listarServicios(
         prisma,
-        { barberiaId: vacia.id },
+        { ...contexto(), barberiaId: vacia.id },
         { servicio_id: ids.corte },
       );
 
@@ -298,5 +335,71 @@ describe('una barbería sin servicios cargados', () => {
     } finally {
       await borrarBarberias([vacia.id]);
     }
+  });
+});
+
+describe('la oferta del día se hace una sola vez (RF-6.8, RF-6.10)', () => {
+  /**
+   * Quién decide si se ofrece el día es este ejecutor y no el compositor, por lo
+   * mismo que con `horariosOfrecidos`: el ejecutor es el único que vio el estado.
+   * El compositor es puro y no puede leer la base ni escribir en ella.
+   */
+  prueba('un precio puntual la ofrece, y queda anotado que se ofreció', async () => {
+    await ponerMarca(false);
+
+    const salida = await listarServicios(prisma, contexto(), { servicio_id: ids.corte });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.ofrecerDia).toBe(true);
+    expect(await marcaGuardada()).toBe(true);
+  });
+
+  prueba('con la marca puesta no la vuelve a ofrecer', async () => {
+    // RF-6.10. El código no puede distinguir "no contestó" de "dijo que no", y
+    // no le hace falta: si hubiera aceptado, ya estaría en el flujo de reserva
+    // con `buscar_disponibilidad` corriendo. Alcanza con no ofrecer dos veces.
+    await ponerMarca(true);
+
+    const salida = await listarServicios(prisma, contexto({ turnoOfrecido: true }), {
+      servicio_id: ids.corte,
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.ofrecerDia).toBe(false);
+  });
+
+  prueba('el precio igual se contesta cuando ya no se ofrece el día', async () => {
+    // No insistir es no volver a ofrecer el turno, no dejar de responder: el
+    // precio sale de la base las veces que lo pregunte.
+    await ponerMarca(true);
+
+    const salida = await listarServicios(prisma, contexto({ turnoOfrecido: true }), {
+      servicio_id: ids.corte,
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.servicios[0]?.precio).toBe(17000.5);
+  });
+
+  prueba('la lista entera no ofrece el día ni marca nada', async () => {
+    // Mostrarle los precios a quien preguntó "¿cuánto sale todo?" es
+    // contestarle, no ofrecerle un turno: la oferta de RF-6.10 es la de RF-6.8.
+    await ponerMarca(false);
+
+    const salida = await listarServicios(prisma, contexto(), {});
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.ofrecerDia).toBe(false);
+    expect(await marcaGuardada()).toBe(false);
+  });
+
+  prueba('un servicio que no existe no marca nada', async () => {
+    // Nunca se le ofreció nada: marcar acá le gastaría la única oferta de la
+    // conversación a cambio de un mensaje que no ofreció ningún turno.
+    await ponerMarca(false);
+
+    await listarServicios(prisma, contexto(), { servicio_id: 'no-existe' });
+
+    expect(await marcaGuardada()).toBe(false);
   });
 });

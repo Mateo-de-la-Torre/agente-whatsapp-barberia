@@ -5,6 +5,7 @@ import type { Politica } from '../../domain/policy';
 import { aLocal, type Fecha, type Hora } from '../../domain/time';
 import type { PropuestaPendiente } from '../../conversation/state';
 import type { HorarioOfrecido } from './buscar-disponibilidad';
+import { turnoQueViene, type TurnoActivo } from './consultar-turno';
 import {
   alternativasA,
   bloquesDelCandidato,
@@ -72,8 +73,15 @@ export type SalidaConfirmarTurno =
       /** RF-1.2: al cliente nuevo se le pide el nombre. RF-1.3: no condiciona nada. */
       pedirNombre: boolean;
     }
-  /** No hubo `preparar_turno` antes. Es el candado de D3. */
+  /** No hubo `preparar_turno` antes **y no tiene turno**. Es el candado de D3. */
   | { resultado: 'SIN_PROPUESTA' }
+  /**
+   * No hay propuesta porque ya confirmó: volvió a tocar el botón (T46).
+   *
+   * Lleva el turno porque el mensaje lo nombra. Es la misma forma que
+   * `TURNO_ACTIVO`, y a propósito: el dato que se le muestra es el mismo.
+   */
+  | { resultado: 'YA_CONFIRMADO'; turno: TurnoActivo }
   /** Pasó demasiado tiempo. Trae alternativas para no dejarlo sin salida. */
   | {
       resultado: 'PROPUESTA_VENCIDA';
@@ -108,7 +116,25 @@ export async function confirmarTurno(
 ): Promise<SalidaConfirmarTurno> {
   const propuesta = contexto.propuesta;
   if (propuesta === null) {
-    return { resultado: 'SIN_PROPUESTA' };
+    // Sin propuesta hay dos clientes distintos, y hasta T46 los dos leían lo
+    // mismo: el que nunca pidió nada —al que corresponde ofrecerle un turno—
+    // y el que **ya lo tiene** y volvió a tocar "Confirmar", porque en
+    // WhatsApp el botón sigue ahí y al confirmar la propuesta se borra. A ese
+    // segundo, "¿Qué turno querés que te confirme?" lo desconcierta y encima
+    // lo invita a sacar otro.
+    //
+    // La lectura no es una consulta nueva: `turnoQueViene` ya estaba
+    // exportada para que `cancelar_turno` la reusara, y cae solo en este
+    // camino, que es el que no agenda nada.
+    const leido = await turnoQueViene(db, {
+      barberiaId: contexto.barberiaId,
+      clienteId: contexto.clienteId,
+      ahora: contexto.ahora,
+    });
+
+    return leido === null
+      ? { resultado: 'SIN_PROPUESTA' }
+      : { resultado: 'YA_CONFIRMADO', turno: leido.turno };
   }
 
   const lectura = await leerAgendaDelServicio(db, contexto.barberiaId, propuesta.servicioId);

@@ -332,6 +332,25 @@ describe('lo que se le manda al modelo', () => {
     expect(pedido().system).toContain('confirmar_turno');
   });
 
+  it('el prompt lleva la marca de que ya se ofreció un turno (RF-6.10)', async () => {
+    // Lo mismo que la propuesta: el estado lo lee el ciclo y acá solo viaja.
+    // Sin esto, el modelo vuelve a ofrecer el turno por su cuenta en una
+    // `respuesta_directa`, donde el código no tiene nada que decir.
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('dale!')] }));
+
+    await agente({ ...CONTEXTO, estado: { ...CONTEXTO.estado, turnoOfrecido: true } });
+
+    expect(pedido().system).toMatch(/no vuelvas a ofrec/i);
+  });
+
+  it('sin la marca el prompt no la nombra', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    expect(pedido().system).not.toMatch(/no vuelvas a ofrec/i);
+  });
+
   it('llama una sola vez por ciclo', async () => {
     // El ciclo registra un `EventoAgente` con una latencia; dos llamadas
     // adentro serían el doble de espera y de gasto sin que se note en la fila.

@@ -148,6 +148,7 @@ describe('datos del piloto', () => {
       {
         resultado: 'ok',
         servicios: servicios.map((s) => ({ ...s, precio: s.precio.toNumber() })),
+        ofrecerDia: false,
       },
       { ahora: new Date(), zonaHoraria: barberia.zonaHoraria },
     );

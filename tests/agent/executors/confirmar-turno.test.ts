@@ -326,6 +326,66 @@ describe('sin propuesta no se agenda nada (D3, RF-3.6)', () => {
   });
 });
 
+describe('sin propuesta pero con turno: YA_CONFIRMADO', () => {
+  /**
+   * El toque del botón viejo, que es el caso real: en WhatsApp "Confirmar"
+   * sigue ahí después de confirmar, y la propuesta ya se borró —si quedara, un
+   * "dale" posterior agendaría dos veces—. Hasta T46 ese toque contestaba
+   * `SIN_PROPUESTA`, o sea *"¿Qué turno querés que te confirme?"* a alguien que
+   * acababa de agendar.
+   *
+   * El turno se lee con `turnoQueViene`, que ya estaba exportada para que
+   * `cancelar_turno` la reusara: no hay consulta nueva, y la que hay cae solo
+   * en este camino, que es el raro.
+   */
+  prueba('se le dice que ya lo tiene, con el turno adentro', async () => {
+    const confirmada = await prepararYConfirmar();
+    if (confirmada.resultado !== 'ok') throw new Error('se esperaba ok al confirmar');
+
+    const devuelta = await confirmar({ propuesta: null });
+
+    expect(devuelta.resultado).toBe('YA_CONFIRMADO');
+    if (devuelta.resultado !== 'YA_CONFIRMADO') return;
+    expect(devuelta.turno.id).toBe(confirmada.turno.id);
+    expect(devuelta.turno.hora).toBe('14:00');
+    expect(devuelta.turno.servicio.nombre).toBe('Corte de pelo');
+  });
+
+  prueba('no crea un segundo turno ni toca el que hay', async () => {
+    await prepararYConfirmar();
+    await confirmar({ propuesta: null });
+
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(1);
+    expect(await prisma.bloqueOcupado.count({ where: { barberiaId: ids.barberia } })).toBe(1);
+  });
+
+  prueba('el precio es el del turno, no el que el servicio tenga hoy', async () => {
+    // Lo que ya hace `turnoQueViene`: a quien tiene turno se le dice lo que
+    // va a pagar él. Si el barbero sube el precio, este mensaje no cambia.
+    await prepararYConfirmar();
+    await prisma.servicio.update({ where: { id: ids.corte }, data: { precio: 99000 } });
+
+    try {
+      const devuelta = await confirmar({ propuesta: null });
+
+      if (devuelta.resultado !== 'YA_CONFIRMADO') throw new Error('se esperaba YA_CONFIRMADO');
+      expect(devuelta.turno.servicio.precio).toBe(17000);
+    } finally {
+      await prisma.servicio.update({ where: { id: ids.corte }, data: { precio: 17000 } });
+    }
+  });
+
+  prueba('un turno de otro cliente no cuenta', async () => {
+    // `turnoQueViene` sale de la conversación y no de lo que diga el modelo,
+    // así que nadie puede ver el turno de otro.
+    await prepararYConfirmar();
+
+    const devuelta = await confirmarTurno(prisma, contexto({ propuesta: null, clienteId: 'otro' }));
+
+    expect(devuelta.resultado).toBe('SIN_PROPUESTA');
+  });
+});
+
 describe('el recorrido completo crea el turno y sus bloques (RF-3.2)', () => {
   prueba('un turno confirmado y un bloque', async () => {
     const salida = await prepararYConfirmar();

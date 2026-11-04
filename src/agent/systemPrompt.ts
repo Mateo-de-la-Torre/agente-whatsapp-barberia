@@ -82,6 +82,8 @@ export function armarSystemPrompt(datos: {
   ahora: Date;
   /** La que dejó `preparar_turno` y todavía espera el sí (T40). */
   propuesta?: PropuestaPendiente | null;
+  /** `Conversacion.turnoOfrecido`: ya se le ofreció y no avanzó (RF-6.10). */
+  turnoOfrecido?: boolean;
 }): string {
   const { barberia, servicios, ahora } = datos;
   const local = aLocal(ahora, barberia.zonaHoraria);
@@ -115,8 +117,11 @@ export function armarSystemPrompt(datos: {
       'cliente con los cuatro asteriscos a la vista, y lo mismo pasa con `##` y con los links ' +
       'entre corchetes. Para resaltar un precio o una hora, la negrita de WhatsApp es un solo ' +
       'asterisco de cada lado.\n' +
-      '- No inventes nunca un horario, un precio ni una política. Los horarios salen de las ' +
-      'herramientas y los precios de la lista de arriba; si algo no está, no lo supongas.\n' +
+      '- No inventes nunca un horario, un precio ni una política: los tres salen de las ' +
+      'herramientas, también el precio. La lista de arriba está para que sepas de qué se ' +
+      'habla y para que puedas pasar el id sin una llamada previa; **un precio no se copia ' +
+      'de ella**, ni siquiera cuando el cliente pregunta por uno solo. Si algo no está, no ' +
+      'lo supongas.\n' +
       '- Si el cliente se queja, insulta, pide hablar con una persona o pide algo que no está ' +
       'en la lista, no improvises una solución: derivá. Al derivar, contá el motivo con las ' +
       'palabras del cliente y no agregues ningún detalle que él no haya dicho: ese texto lo lee ' +
@@ -130,6 +135,8 @@ export function armarSystemPrompt(datos: {
       'se puede preparar otro.',
 
     esperando,
+
+    datos.turnoOfrecido === true ? YA_SE_LE_OFRECIO : null,
   ]
     .filter((bloque): bloque is string => bloque !== null)
     .join('\n\n');
@@ -170,6 +177,22 @@ function textoPropuesta(
     'resumen y el turno nunca queda tomado. Si quiere otro día u otro horario, buscá de nuevo.'
   );
 }
+
+/**
+ * La mitad de RF-6.10 que le toca al prompt.
+ *
+ * La otra la pone el código: `listar_servicios` no vuelve a agregar la
+ * pregunta por el día. Las dos hacen falta, porque el modelo también ofrece
+ * turnos por su cuenta en una `respuesta_directa`, donde no hay ejecutor ni
+ * compositor que lo frene.
+ *
+ * Solo aparece cuando la marca está puesta, como el bloque de la propuesta:
+ * una instrucción que no aplica es ruido que compite con las que sí.
+ */
+const YA_SE_LE_OFRECIO =
+  'UN TURNO QUE YA LE OFRECISTE\n' +
+  'En esta conversación ya le ofreciste avanzar a un turno y no avanzó. **No vuelvas a ' +
+  'ofrecérselo**: contestale lo que pregunte y nada más. Si lo pide él, seguí normal.';
 
 const SIN_SERVICIOS =
   'SERVICIOS\n' +
