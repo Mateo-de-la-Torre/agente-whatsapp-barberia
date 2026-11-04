@@ -35,11 +35,28 @@ export interface MensajePendiente {
    * conversación dejen de ser intercambiables.
    */
   sesionNueva: boolean;
+  /**
+   * El `id` del botón o de la fila que el cliente tocó, si tocó uno. Es lo
+   * que resuelve el atajo de T45 sin pasar por Claude.
+   *
+   * Viaja por acá **y no por el historial**, que guarda a propósito el
+   * título y no el `id` (ver `textoParaHistorial`), y tampoco por el job,
+   * cuyo payload son la barbería y el teléfono: es el mismo camino y el
+   * mismo motivo que `sesionNueva`.
+   *
+   * **Opcional, y no es cosmético:** `interpretar` descarta lo que no
+   * valida. Si el campo fuera obligatorio, al desplegar, cada pendiente que
+   * ya está en Redis se volvería ilegible y esos clientes no recibirían
+   * respuesta nunca (RNF-2). Es el mismo cuidado que el esquema del
+   * historial tomó en T40.
+   */
+  idRespuesta?: string | null;
 }
 
 const esquemaPendiente = z.object({
   waMessageId: z.string().min(1),
   sesionNueva: z.boolean(),
+  idRespuesta: z.string().min(1).nullish(),
 });
 
 /** Lo pendiente de atender de una conversación. */
@@ -63,6 +80,18 @@ function clavePendientes({ barberiaId, telefono }: ClaveConversacion): string {
  * contestar y el cliente se quedaría esperando, cuando lo que corresponde es
  * decirle que por ahora solo por texto.
  */
+/**
+ * El `id` del botón o de la fila, cuando el mensaje fue uno.
+ *
+ * Es la contracara de `textoParaHistorial`: de un botón, el historial se
+ * queda con el título —que es lo que el cliente diría— y el pendiente con el
+ * `id` —que es lo que el atajo de T45 entiende—. Las dos mitades del mismo
+ * toque, cada una donde sirve.
+ */
+function idDeLaRespuesta(mensaje: MensajeEntranteNormalizado): string | null {
+  return mensaje.tipo === 'boton' || mensaje.tipo === 'lista' ? mensaje.idRespuesta : null;
+}
+
 export function textoParaHistorial(mensaje: MensajeEntranteNormalizado): string {
   switch (mensaje.tipo) {
     case 'texto':
@@ -97,7 +126,11 @@ export async function anotarEnBandeja(
     .multi()
     .rpush(
       clavePendientes(clave),
-      JSON.stringify({ waMessageId: mensaje.waMessageId, sesionNueva: alta.sesionNueva }),
+      JSON.stringify({
+        waMessageId: mensaje.waMessageId,
+        sesionNueva: alta.sesionNueva,
+        idRespuesta: idDeLaRespuesta(mensaje),
+      }),
     )
     // El mismo vencimiento que el historial (D5b): un pendiente que nadie
     // atendió en 48 h es de una conversación que ya no existe.

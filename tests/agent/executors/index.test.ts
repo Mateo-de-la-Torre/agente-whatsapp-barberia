@@ -132,6 +132,7 @@ function contexto(sobre: Partial<ContextoDelAgente> = {}): ContextoDelAgente {
       horariosOfrecidos: null,
     },
     mensajes: [],
+    idRespuesta: null,
     ahora: AHORA,
     ...sobre,
   };

@@ -147,6 +147,26 @@ describe('procesarMensaje', () => {
     expect(mensajes.map((m) => m.texto)).toEqual(['Sí, dale']);
   });
 
+  it('y el id del botón llega al ciclo, igual que en producción', async () => {
+    // La otra mitad del toque: el título al historial, el `id` al ciclo. Y
+    // llega por la misma pieza que en producción, porque el simulador reusa
+    // `procesarBandeja` y no tiene su propia versión (D16). Esto es lo que hace
+    // que `/boton confirmar` se pueda probar sin Meta y sin túnel.
+    const correrCiclo = cicloFalso();
+    const boton: MensajeEntranteNormalizado = {
+      phoneNumberId: 'simulador',
+      waMessageId: `${PREFIJO}4`,
+      telefono: TELEFONO,
+      tipo: 'boton',
+      idRespuesta: 'confirmar',
+      titulo: 'Confirmar',
+    };
+
+    await procesarMensaje(BARBERIA, boton, { correrCiclo });
+
+    expect(correrCiclo.mock.calls[0]?.[1].idRespuesta).toBe('confirmar');
+  });
+
   it('el mismo id dos veces no corre un segundo ciclo', async () => {
     // La deduplicación de T24, por el mismo camino que la usa el webhook.
     const correrCiclo = cicloFalso();

@@ -27,7 +27,7 @@ export interface PuertosDeLaBandeja {
   /** Un ciclo del orquestador (T29) para esta conversación. */
   correrCiclo: (
     clave: ClaveConversacion,
-    ciclo: { sesionNueva: boolean; ahora: Date },
+    ciclo: { sesionNueva: boolean; idRespuesta: string | null; ahora: Date },
   ) => Promise<unknown>;
 }
 
@@ -72,7 +72,20 @@ export async function procesarBandeja(
     // y mirar solo el último dejaría los contadores sin resetear nunca (RF-6.10).
     const sesionNueva = pendientes.some((pendiente) => pendiente.sesionNueva);
 
-    await puertos.correrCiclo(clave, { sesionNueva, ahora: new Date() });
+    // **El último pendiente, no el primero**, y es una regla y no tres: lo
+    // que vale es lo último que el cliente hizo. Si tocó "Confirmar" y
+    // después escribió, el último es texto y **no hay atajo**: decide Claude,
+    // que ve las dos cosas en el historial. Es el lado seguro, porque lo que
+    // escribió puede cambiar lo que el botón significaba. Si tocó dos
+    // botones, gana el segundo. La lista está ordenada del más viejo al más
+    // nuevo (`leerPendientes`), así que el último es el de la punta.
+    const ultimo = pendientes[pendientes.length - 1];
+
+    await puertos.correrCiclo(clave, {
+      sesionNueva,
+      idRespuesta: ultimo?.idRespuesta ?? null,
+      ahora: new Date(),
+    });
     await quitarPendientes(clave, pendientes.length);
 
     return { estado: 'procesado', mensajes: pendientes.length };

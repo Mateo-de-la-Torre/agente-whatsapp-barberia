@@ -28,7 +28,7 @@ Se respeta el mapa de `AGENTS.md`. `[nuevo]` se crea, `[completar]` ya existe co
 | `src/conversation/state.ts` `[nuevo]` | Lee y escribe el estado de la conversación en Postgres: derivación, repreguntas, propuesta pendiente. Levanta la derivación vencida y **resetea los contadores cuando arranca una sesión nueva**. | RF-6.2, RF-6.5, RF-6.6, RF-6.10 |
 | `src/conversation/historial.ts` `[nuevo]` | Historial de mensajes en Redis con TTL deslizante de 48 h, y deduplicación por `waMessageId`. **Es quien define si la sesión es nueva**: si la clave no existía, lo es. Al derivar o ante un error, vuelca el intercambio a `TranscripcionConversacion`. | RNF-6, RF-6.10, caso límite de duplicado |
 | `src/conversation/orchestrator.ts` `[nuevo]` | El ciclo completo: resolver barbería y cliente, atajos deterministas, llamar a Claude, ejecutar la función, componer y enviar la respuesta. Es el único que coordina. Escribe un `EventoAgente` por ciclo **siempre**, haya habido función o no. | Todos |
-| `src/conversation/shortcuts.ts` `[nuevo]` | Respuestas de botón y de lista se resuelven sin pasar por Claude: el `id` del botón ya dice qué hacer. Alcanza al servicio, a confirmar/cambiar y al sí/no de la cancelación; **los horarios no, que van en texto** (RF-2.3). Si el cliente escribe en vez de tocar, el texto sigue el camino normal hacia Claude. | RF-2.2, RF-3.1, RF-5.2 |
+| `src/conversation/shortcuts.ts` `[nuevo]` | Respuestas de botón y de lista se resuelven sin pasar por Claude: el `id` del botón ya dice qué hacer. Alcanza al servicio —que pregunta el día— y a confirmar/cambiar; **los horarios no, que van en texto** (RF-2.3), **y la cancelación tampoco** (T45). Si el cliente escribe en vez de tocar, el texto sigue el camino normal hacia Claude. | RF-2.2, RF-3.1 |
 | `src/conversation/remitente.ts` `[nuevo]` | Clasifica de quién viene el mensaje antes de cualquier otra cosa: cliente, o número de administrador de esa barbería. El mensaje del barbero no crea cliente, no crea conversación y no llega a Claude. | RF-6.12 |
 
 ### Agente
@@ -558,6 +558,8 @@ Orden de procesamiento:
 
 El `id` lo escribimos nosotros al armar la lista. `shortcuts.ts` lo parte en prefijo y objeto, y resuelve sin pasar por Claude.
 
+**Dos correcciones de T45 —decisiones del builder, 2026-11-04.** (1) Tocar una fila **pregunta el día y la hora** en vez de buscar disponibilidad: la fila dice qué quiere y no cuándo, y el servicio no se pierde porque el historial guarda el título que el cliente tocó. (2) **El par de botones de la cancelación se fue**, con sus dos ids: en WhatsApp un botón no vence y un "Sí, cancelar" viejo cancelaría el turno de hoy con un cargo del que nunca se le avisó. La cancelación se confirma por texto. Los motivos completos están en T45 de `tasks.md`.
+
 #### Respuesta de botón
 
 ```json
@@ -621,7 +623,7 @@ Cubre RF-2.2, RF-2.3, RF-3.1, RF-6.3 y RNF-5. Límites tomados de `restricciones
 
 **Ninguno de los horarios le sirve (RF-2.4).** El cliente nunca queda atrapado: escribe "¿tenés algo más temprano?" o "¿y el jueves?", eso va a Claude como cualquier texto, y una nueva llamada a `buscar_disponibilidad` con otra preferencia devuelve la tanda siguiente. Elegir también es escribir: "las 10", "la primera", "11 y veinte". El modelo elige de la lista que se acaba de ofrecer y el backend valida contra `Conversacion.horariosOfrecidos` antes de preparar nada; lo que no esté ahí se trata como propuesta vencida y se revalida disponibilidad. Es la misma validación que tenía el `id` del botón, con la entrada en texto.
 
-**La respuesta escrita siempre vale.** El `id` de cada botón y fila codifica la acción y el objeto (`srv:<uuid>`, `confirmar`, `cambiar`). Cuando llega una respuesta interactiva, `shortcuts.ts` la resuelve directo contra ese id: es determinista, no cuesta una llamada a Claude y no puede malinterpretarse. Cuando llega texto, va a Claude como cualquier otro mensaje. **Los dos caminos terminan en el mismo ejecutor**, así que nunca hay una función que solo se pueda alcanzar tocando un botón.
+**La respuesta escrita siempre vale.** El `id` de cada botón y fila codifica la acción y el objeto (`srv:<uuid>`, `confirmar`, `cambiar`; los tres únicos que quedaron, ver T45). Cuando llega una respuesta interactiva, `shortcuts.ts` la resuelve directo contra ese id: es determinista, no cuesta una llamada a Claude y no puede malinterpretarse. Cuando llega texto, va a Claude como cualquier otro mensaje. **Los dos caminos terminan en el mismo ejecutor**, así que nunca hay una función que solo se pueda alcanzar tocando un botón.
 
 ### Payloads de salida
 

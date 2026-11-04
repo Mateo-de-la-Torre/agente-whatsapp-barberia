@@ -7,6 +7,7 @@ import { anotarEnBandeja } from './conversation/bandeja';
 import { cerrarColaBandeja, encolar } from './conversation/inbox.queue';
 import { cerrarWorkerBandeja, crearWorkerBandeja } from './conversation/inbox.worker';
 import { ejecutarCiclo } from './conversation/orchestrator';
+import { crearAgenteConAtajos } from './conversation/shortcuts';
 import { prisma } from './db/prisma';
 import { redis } from './db/redis';
 import type { ClaveConversacion } from './types';
@@ -48,11 +49,13 @@ app.use(
  * levanta y el error la nombra, en vez de descubrirlo con el primer cliente que
  * escriba.
  */
-const agente = crearAgenteDeClaude({
-  mensajes: crearClienteDelSdk({ apiKey: env.anthropicApiKey }),
-  leerDatos: leerDatosDeLaBarberia(prisma),
-  modelo: env.anthropicModel,
-});
+const agente = crearAgenteConAtajos(
+  crearAgenteDeClaude({
+    mensajes: crearClienteDelSdk({ apiKey: env.anthropicApiKey }),
+    leerDatos: leerDatosDeLaBarberia(prisma),
+    modelo: env.anthropicModel,
+  }),
+);
 
 /**
  * Un ciclo para la conversación que el worker levantó de la cola.
@@ -63,7 +66,10 @@ const agente = crearAgenteDeClaude({
  * todo el resto: el que coordina recibe lo que necesita, y el único que sabe de
  * dónde sale es `index.ts`.
  */
-async function correrCiclo(clave: ClaveConversacion, ciclo: { sesionNueva: boolean; ahora: Date }) {
+async function correrCiclo(
+  clave: ClaveConversacion,
+  ciclo: { sesionNueva: boolean; idRespuesta: string | null; ahora: Date },
+) {
   const barberia = await prisma.barberia.findUnique({
     where: { id: clave.barberiaId },
     // El último campo es para mandar: el `phone_number_id` es por inquilino y

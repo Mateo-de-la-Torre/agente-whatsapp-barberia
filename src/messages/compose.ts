@@ -78,24 +78,41 @@ const DIAS_HASTA_AMBIGUO = 7;
  */
 export const TEXTO_ARGUMENTOS_INVALIDOS = 'No me quedó claro eso último. ¿Me lo escribís de nuevo?';
 
+/**
+ * Cuando el cliente elige un servicio de la lista (T45).
+ *
+ * **Se le pregunta el día antes de ofrecerle horarios —decisión del builder,
+ * 2026-11-04.** Tocar la fila dice qué quiere y no cuándo, y ofrecerle de
+ * una los horarios del día más próximo es contestarle una pregunta que no
+ * hizo. La frase es la del barbero, literal de `datos-barberia.md`:
+ * *"q dia te viene bien?"*.
+ *
+ * El servicio no se pierde: el historial guarda el **título** de la fila que
+ * tocó (T24), así que cuando conteste el día, el modelo tiene las dos mitades
+ * y llama a `buscar_disponibilidad` con el servicio y la fecha juntos.
+ */
+export const TEXTO_PEDIR_CUANDO = 'Dale. ¿Qué día y a qué hora te viene bien?';
+
 /** La etiqueta del botón que abre la lista de servicios. */
 const BOTON_SERVICIOS = 'Ver servicios';
 
 /**
- * Los dos pares de botones que quedaron después de D18.
+ * El único par de botones que quedó, y el motivo de que sea uno.
  *
- * Los ids de la propuesta los fija la sección 6 del plan. Los de la
- * cancelación nacen acá, con el mismo patrón `prefijo:valor` de `srv:<id>`, y
- * **T45 tiene que resolverlos**: un botón que nadie interpreta no hace nada.
+ * Los ids los fija la sección 6 del plan y los resuelve `shortcuts.ts` (T45).
+ *
+ * **El par de la cancelación se fue —decisión del builder, 2026-11-04.**
+ * Existía desde T43 y en WhatsApp un botón no vence: un "Sí, cancelar" de
+ * hace tres días se sigue pudiendo tocar, y ese toque cancelaría el turno de
+ * hoy —otro turno, con un cargo del que nunca se le avisó—. Con
+ * `confirmar` el mismo toque viejo es inofensivo: no hay propuesta y se le
+ * contesta que no tiene nada para confirmar. Cancelar no perdona igual, así
+ * que se confirma por texto, que es como venía funcionando antes de T43. El
+ * texto del aviso termina en "¿Te lo cancelo?", así que no falta nada.
  */
 const BOTONES_PROPUESTA: BotonDeRespuesta[] = [
   { id: 'confirmar', titulo: 'Confirmar' },
   { id: 'cambiar', titulo: 'Ver otros horarios' },
-];
-
-const BOTONES_CANCELACION: BotonDeRespuesta[] = [
-  { id: 'cancelar:si', titulo: 'Sí, cancelar' },
-  { id: 'cancelar:no', titulo: 'No, dejarlo' },
 ];
 
 /**
@@ -119,12 +136,11 @@ export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto)
     mensaje.lista = listaDeServicios(salida.servicios);
   }
 
-  // Los botones van solo donde hay una decisión que tomar. El texto de los dos
-  // casos pide lo mismo por escrito, así que tocar es un atajo (RNF-5).
+  // Los botones van solo donde hay una decisión que tomar, y el texto pide lo
+  // mismo por escrito, así que tocar es un atajo (RNF-5). El aviso de
+  // cancelación **no** lleva: ver `BOTONES_PROPUESTA`.
   if (salida.resultado === 'ok' && 'propuesta' in salida) {
     mensaje.botones = BOTONES_PROPUESTA;
-  } else if (salida.resultado === 'AVISO_DE_CANCELACION') {
-    mensaje.botones = BOTONES_CANCELACION;
   }
 
   return mensaje;

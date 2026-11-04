@@ -49,7 +49,7 @@ export interface ListaInteractiva {
  * conversación en un formulario— y van en el texto del mensaje.
  */
 export interface BotonDeRespuesta {
-  /** Lo que T45 resuelve sin pasar por Claude: `confirmar`, `cancelar:si`… */
+  /** Lo que T45 resuelve sin pasar por Claude: `confirmar`, `cambiar`. */
   id: string;
   /** Máximo 20 caracteres, y como mucho 3 botones en un mensaje. */
   titulo: string;

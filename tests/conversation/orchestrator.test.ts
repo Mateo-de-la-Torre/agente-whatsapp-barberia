@@ -63,7 +63,7 @@ function puertos(sobre: Partial<PuertosDelCiclo> = {}): PuertosDelCiclo {
 
 function correr(
   sobre: Partial<PuertosDelCiclo> = {},
-  entrada: { telefono?: string; sesionNueva?: boolean } = {},
+  entrada: { telefono?: string; sesionNueva?: boolean; idRespuesta?: string } = {},
 ) {
   const puertosDelCiclo = puertos(sobre);
   return {
@@ -71,6 +71,7 @@ function correr(
     resultado: ejecutarCiclo(puertosDelCiclo, barberia(), {
       telefono: entrada.telefono ?? CLIENTE,
       sesionNueva: entrada.sesionNueva ?? true,
+      idRespuesta: entrada.idRespuesta ?? null,
       ahora: AHORA,
     }),
   };
@@ -447,6 +448,27 @@ describe('orchestrator.ts', () => {
       await correr({ agente }).resultado;
 
       expect(visto().ahora).toEqual(AHORA);
+    });
+
+    prueba('el agente ve el id del botón que el cliente tocó (T45)', async () => {
+      // El ciclo lo pasa y no lo mira: el único que lo entiende es el atajo,
+      // que se envuelve alrededor del agente. Sin este viaje, el `id` muere en
+      // la bandeja y tocar un botón no hace nada.
+      await llegaUnMensaje();
+      const { agente, visto } = agenteQueAnota();
+
+      await correr({ agente }, { idRespuesta: 'confirmar' }).resultado;
+
+      expect(visto().idRespuesta).toBe('confirmar');
+    });
+
+    prueba('el que escribió llega al agente sin ningún id', async () => {
+      await llegaUnMensaje('hola');
+      const { agente, visto } = agenteQueAnota();
+
+      await correr({ agente }).resultado;
+
+      expect(visto().idRespuesta).toBeNull();
     });
 
     prueba('el agente ve el nombre del cliente que ya lo había dado', async () => {

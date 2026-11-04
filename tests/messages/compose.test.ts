@@ -457,18 +457,21 @@ describe('los botones que quedaron después de D18 (RF-3.1, RF-5.2)', () => {
     ]);
   });
 
-  it('el aviso de cancelación ofrece el sí y el no', () => {
-    // Los dos ids son nuevos y T45 tiene que resolverlos: un botón que nadie
-    // interpreta no hace nada.
-    expect(botones(EL_AVISO)).toEqual([
-      { id: 'cancelar:si', titulo: 'Sí, cancelar' },
-      { id: 'cancelar:no', titulo: 'No, dejarlo' },
-    ]);
+  it('el aviso de cancelación no ofrece botones', () => {
+    // **Tenía el par sí/no desde T43 y se fue —decisión del builder,
+    // 2026-11-04.** En WhatsApp un botón no vence: un "Sí, cancelar" de hace
+    // tres días se sigue pudiendo tocar, y ese toque cancelaría el turno de
+    // hoy —otro turno, con un cargo del que nunca se le avisó—. Con
+    // `confirmar` el mismo toque viejo es inofensivo; cancelar no perdona
+    // igual. La cancelación se confirma por texto, y el aviso termina en
+    // "¿Te lo cancelo?", así que no falta nada (RF-5.2).
+    expect(botones(EL_AVISO)).toBeUndefined();
+    expect(componer(EL_AVISO, CONTEXTO).texto).toContain('¿Te lo cancelo?');
   });
 
   it('ningún mensaje pasa los límites de WhatsApp', () => {
     // 3 botones y 20 caracteres de título: restricciones-whatsapp.md.
-    for (const salida of [LA_PROPUESTA, EL_AVISO]) {
+    for (const salida of [LA_PROPUESTA]) {
       const delMensaje = botones(salida) ?? [];
       expect(delMensaje.length, salida.resultado).toBeLessThanOrEqual(3);
       for (const boton of delMensaje) {

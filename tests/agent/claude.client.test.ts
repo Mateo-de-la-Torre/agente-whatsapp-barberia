@@ -73,6 +73,8 @@ const CONTEXTO: ContextoDelAgente = {
     horariosOfrecidos: null,
   },
   mensajes: [{ rol: 'cliente', texto: 'hola', en: 1_760_000_000_000, waMessageId: 'wamid.1' }],
+  // Escribió, no tocó un botón: al modelo se llega así (T45).
+  idRespuesta: null,
   // 14:30 en Córdoba. Es el mismo instante que fija los tests de T33, así que
   // si la hora del prompt cambia, cambia en los dos lados o en ninguno.
   ahora: new Date('2026-10-18T17:30:00Z'),

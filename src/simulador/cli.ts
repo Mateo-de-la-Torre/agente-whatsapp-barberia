@@ -13,6 +13,7 @@ import { leerEnvClaude } from '../config/env.claude';
 import type { Agente } from '../conversation/orchestrator';
 import { ejecutarCiclo } from '../conversation/orchestrator';
 import { esAdministrador } from '../conversation/remitente';
+import { crearAgenteConAtajos } from '../conversation/shortcuts';
 import { prisma } from '../db/prisma';
 import { redis } from '../db/redis';
 import type { ClaveConversacion } from '../types';
@@ -112,11 +113,17 @@ async function conversar(): Promise<void> {
    * todavía no están. `ejecutorFalso` sigue vivo para los tests del ciclo, que
    * no quieren una base para probar la plomería.
    */
-  const correrCiclo = (clave: ClaveConversacion, ciclo: { sesionNueva: boolean; ahora: Date }) =>
+  const correrCiclo = (
+    clave: ClaveConversacion,
+    ciclo: { sesionNueva: boolean; idRespuesta: string | null; ahora: Date },
+  ) =>
     ejecutarCiclo(
       {
         db: prisma,
-        agente,
+        // Con los atajos adelante, igual que en producción: `/boton confirmar`
+        // y `/lista srv:<id>` tienen que hacer acá lo mismo que en el
+        // teléfono, o el simulador mentiría (D16).
+        agente: crearAgenteConAtajos(agente),
         ejecutar: crearEjecutor(prisma),
         enviar: async (destino, mensaje) => {
           console.log(formatearEnviado(destino, mensaje));

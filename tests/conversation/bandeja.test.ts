@@ -41,6 +41,16 @@ function texto(sobre: Partial<MensajeEntranteNormalizado> = {}): MensajeEntrante
   return { ...base, tipo: 'texto', texto: 'hola', ...sobre } as MensajeEntranteNormalizado;
 }
 
+/** Una respuesta de botón: lo que T45 tiene que poder resolver. */
+function boton(idRespuesta: string, titulo: string): MensajeEntranteNormalizado {
+  return { ...base, tipo: 'boton', idRespuesta, titulo };
+}
+
+/** Una fila de la lista de servicios, con el prefijo que pone `compose.ts`. */
+function fila(idRespuesta: string, titulo: string): MensajeEntranteNormalizado {
+  return { ...base, tipo: 'lista', idRespuesta, titulo };
+}
+
 async function limpiar() {
   const claves = await redis.keys(`*${PREFIJO}*`);
   const mensajes = await redis.keys('msg:wamid.*');
@@ -145,7 +155,7 @@ describe('bandeja.ts', () => {
       const { mensajes } = await leerHistorial(clave());
       expect(mensajes.map((m) => [m.rol, m.texto])).toEqual([['cliente', 'hola']]);
       expect(await leerPendientes(clave())).toEqual([
-        { waMessageId: 'wamid.1', sesionNueva: true },
+        { waMessageId: 'wamid.1', sesionNueva: true, idRespuesta: null },
       ]);
     });
 
@@ -154,8 +164,8 @@ describe('bandeja.ts', () => {
       await anotarEnBandeja(clave(), texto({ waMessageId: 'wamid.2' }));
 
       expect(await leerPendientes(clave())).toEqual([
-        { waMessageId: 'wamid.1', sesionNueva: true },
-        { waMessageId: 'wamid.2', sesionNueva: false },
+        { waMessageId: 'wamid.1', sesionNueva: true, idRespuesta: null },
+        { waMessageId: 'wamid.2', sesionNueva: false, idRespuesta: null },
       ]);
     });
 
@@ -226,7 +236,45 @@ describe('bandeja.ts', () => {
       await quitarPendientes(clave(), leidos.length);
 
       expect(await leerPendientes(clave())).toEqual([
-        { waMessageId: 'wamid.3', sesionNueva: false },
+        { waMessageId: 'wamid.3', sesionNueva: false, idRespuesta: null },
+      ]);
+    });
+
+    prueba('de un botón guarda el id en el pendiente y el título en el historial', async () => {
+      // **Las dos mitades del mismo toque.** El historial lleva el título porque
+      // lo lee el modelo y `confirmar` no significa nada en una conversación
+      // (T24); el pendiente lleva el `id` porque es lo que el atajo entiende
+      // (T45). Antes de esto el `id` se tiraba y el botón no hacía nada.
+      await anotarEnBandeja(clave(), boton('confirmar', 'Confirmar'));
+
+      const { mensajes } = await leerHistorial(clave());
+      expect(mensajes.map((m) => m.texto)).toEqual(['Confirmar']);
+      expect(await leerPendientes(clave())).toEqual([
+        { waMessageId: 'wamid.1', sesionNueva: true, idRespuesta: 'confirmar' },
+      ]);
+    });
+
+    prueba('de una fila de la lista guarda el id con su prefijo', async () => {
+      await anotarEnBandeja(clave(), fila('srv:abc', 'Corte de pelo'));
+
+      expect(await leerPendientes(clave())).toEqual([
+        { waMessageId: 'wamid.1', sesionNueva: true, idRespuesta: 'srv:abc' },
+      ]);
+    });
+
+    prueba('un pendiente de antes del despliegue se sigue leyendo', async () => {
+      // **Esto no es cosmético.** `leerPendientes` descarta lo que no valida, y
+      // en Redis hay pendientes escritos antes de que el campo existiera, que
+      // viven 48 h más. Si el esquema los rechazara, esos clientes no recibirían
+      // respuesta nunca (RNF-2). Se escribe a mano porque es la única forma de
+      // tener la forma vieja: `anotarEnBandeja` ya escribe la nueva.
+      await redis.rpush(
+        `pend:${clave().barberiaId}:${clave().telefono}`,
+        JSON.stringify({ waMessageId: 'wamid.viejo', sesionNueva: true }),
+      );
+
+      expect(await leerPendientes(clave())).toEqual([
+        { waMessageId: 'wamid.viejo', sesionNueva: true },
       ]);
     });
 

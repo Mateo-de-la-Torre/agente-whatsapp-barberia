@@ -38,6 +38,11 @@ function texto(waMessageId: string, cuerpo = 'hola'): MensajeEntranteNormalizado
   return { ...base, waMessageId, tipo: 'texto', texto: cuerpo } as MensajeEntranteNormalizado;
 }
 
+/** Una respuesta de botón, que es la que trae el `id` que resuelve T45. */
+function boton(waMessageId: string, idRespuesta: string): MensajeEntranteNormalizado {
+  return { ...base, waMessageId, tipo: 'boton', idRespuesta, titulo: 'lo que vio' };
+}
+
 /** Un ciclo que no hace nada, y anota con qué lo llamaron. */
 function cicloFalso() {
   return vi.fn<PuertosDeLaBandeja['correrCiclo']>(async () => {});
@@ -185,6 +190,53 @@ describe('inbox.worker.ts', () => {
       await procesarBandeja(clave(), puertos(correrCiclo));
 
       expect(correrCiclo.mock.calls[1]?.[1].sesionNueva).toBe(false);
+    });
+
+    prueba('el id del botón llega al ciclo', async () => {
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), boton('wamid.w1', 'confirmar'));
+
+      await procesarBandeja(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo.mock.calls[0]?.[1].idRespuesta).toBe('confirmar');
+    });
+
+    prueba('de lo que se juntó vale el id del último', async () => {
+      // Dos botones seguidos: el cliente cambió de idea antes de que el ciclo
+      // llegara. Vale el segundo, que es lo último que hizo.
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), boton('wamid.w1', 'confirmar'));
+      await anotarEnBandeja(clave(), boton('wamid.w2', 'cambiar'));
+
+      await procesarBandeja(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo.mock.calls[0]?.[1].idRespuesta).toBe('cambiar');
+    });
+
+    prueba('un botón y después texto no es un atajo', async () => {
+      // **El caso que importa**, y cae del lado seguro. Si tocó "Confirmar" y
+      // después escribió algo, lo que escribió puede cambiar lo que el botón
+      // significaba, así que no se atajea: decide Claude, que ve las dos cosas
+      // en el historial. Al revés de `sesionNueva`, que mira si **alguno** la
+      // tenía, acá mira solo el último, y por eso son dos líneas distintas.
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), boton('wamid.w1', 'confirmar'));
+      await anotarEnBandeja(clave(), texto('wamid.w2', 'pero mejor a la tarde'));
+
+      await procesarBandeja(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo.mock.calls[0]?.[1].idRespuesta).toBeNull();
+      // Y la señal de sesión sigue mirando a todos: no se contagiaron.
+      expect(correrCiclo.mock.calls[0]?.[1].sesionNueva).toBe(true);
+    });
+
+    prueba('un texto solo deja el id en null', async () => {
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+
+      await procesarBandeja(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo.mock.calls[0]?.[1].idRespuesta).toBeNull();
     });
 
     prueba('mientras otro worker atiende esa conversación, el job vuelve más tarde', async () => {

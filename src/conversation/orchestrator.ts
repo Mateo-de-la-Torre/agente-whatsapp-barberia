@@ -63,6 +63,16 @@ export interface ContextoDelAgente {
    * reloj por parámetro se puede fijar en un test.
    */
   ahora: Date;
+  /**
+   * El `id` del botón o de la fila que el cliente tocó, si tocó uno (T45).
+   *
+   * El ciclo lo pasa y no lo mira, igual que `ahora`: el único que lo
+   * entiende es el atajo de `shortcuts.ts`, que se envuelve alrededor del
+   * agente. Está en el contexto porque es parte de lo que el cliente hizo,
+   * y en el historial no puede estar: ahí va el título, que es lo que el
+   * cliente diría, y no la jerga nuestra del `id` (T24).
+   */
+  idRespuesta: string | null;
 }
 
 /**
@@ -152,10 +162,16 @@ export const TEXTO_ADMINISTRADOR =
 export async function ejecutarCiclo(
   puertos: PuertosDelCiclo,
   barberia: BarberiaDelMensaje,
-  entrada: { telefono: string; sesionNueva: boolean; ahora: Date },
+  entrada: {
+    telefono: string;
+    sesionNueva: boolean;
+    /** Lo que el cliente tocó, si tocó algo. Lo resuelve el atajo (T45). */
+    idRespuesta: string | null;
+    ahora: Date;
+  },
 ): Promise<ResultadoDelCiclo> {
   const { db, agente, ejecutar, enviar } = puertos;
-  const { telefono, sesionNueva, ahora } = entrada;
+  const { telefono, sesionNueva, idRespuesta, ahora } = entrada;
   const arranque = Date.now();
 
   // Las tres se leen en el catch, que es el que tiene que poder registrar qué se
@@ -194,6 +210,7 @@ export async function ejecutarCiclo(
       cliente: { id: remitente.clienteId, nombre: remitente.nombre },
       estado,
       mensajes,
+      idRespuesta,
       ahora,
     };
 

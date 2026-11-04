@@ -616,8 +616,8 @@ describe('crearTurno', () => {
       expect(primera.ok).toBe(true);
       if (!primera.ok) return;
 
-      // El cliente toca "Sí, cancelar" dos veces: la segunda no vuelve a aplicar
-      // la penalidad ni mueve la fecha de cancelación.
+      // El cliente dice que sí dos veces: la segunda no vuelve a aplicar la
+      // penalidad ni mueve la fecha de cancelación.
       expect(await cancelarTurno(prisma, quien(antes(1)))).toEqual({
         ok: false,
         error: 'SIN_TURNO',
