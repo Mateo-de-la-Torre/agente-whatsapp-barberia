@@ -25,7 +25,13 @@ const ZONA = 'America/Argentina/Cordoba';
 /** Lunes 2026-10-26, 10:00 en Funes. La semana del piloto. */
 const AHORA = new Date('2026-10-26T13:00:00.000Z');
 
-const CONTEXTO: ContextoDelTexto = { ahora: AHORA, zonaHoraria: ZONA };
+const ULTIMO = 'la ultima vez me cobraron 20 lucas de mas';
+
+const CONTEXTO: ContextoDelTexto = {
+  ahora: AHORA,
+  zonaHoraria: ZONA,
+  ultimoMensajeDelCliente: ULTIMO,
+};
 
 const PILOTO: Politica = {
   horasCancelacionSinCargo: 4,
@@ -134,6 +140,7 @@ describe('diaEnPalabras: el día se nombra como lo diría una persona', () => {
     const deNoche: ContextoDelTexto = {
       ahora: new Date('2026-10-27T02:00:00.000Z'),
       zonaHoraria: ZONA,
+      ultimoMensajeDelCliente: null,
     };
 
     expect(diaEnPalabras('2026-10-27', deNoche)).toBe('mañana');
@@ -269,22 +276,131 @@ describe('el resumen de la propuesta (RF-3.1)', () => {
   });
 });
 
-describe('la derivación (RF-6.3)', () => {
+describe('la derivación (RF-6.3, RF-6.4)', () => {
   const derivada: SalidaDeUnEjecutor = {
     resultado: 'DERIVADA',
-    hasta: new Date('2026-10-27T01:00:00.000Z'),
+    hasta: new Date('2026-10-27T01:00:00.000Z'), // lunes 22:00 en Funes
     motivo: 'insultó y pidió hablar con una persona',
     telefonoDelBarbero: '+5493411111111',
+    nombreDelBarbero: 'Nico',
+    cliente: { nombre: 'Carlos Pérez', telefono: '5493415551234' },
   };
 
-  it('le dice a dónde escribir', () => {
-    expect(texto(derivada)).toContain('+5493411111111');
+  /** El mensaje que va al barbero, que es el otro texto de la derivación. */
+  function aviso(salida: SalidaDeUnEjecutor = derivada, contexto = CONTEXTO) {
+    const puesto = componer(salida, contexto).aviso;
+    if (puesto === undefined) throw new Error('la derivación no dejó aviso al barbero');
+    return puesto;
+  }
+
+  describe('lo que lee el cliente', () => {
+    it('le dice a dónde escribir, aunque además vaya la tarjeta (RNF-5)', () => {
+      // La tarjeta es un atajo y nunca la única vía (constitución): si el
+      // número sale solo en la tarjeta, el que no la puede tocar queda sin
+      // nada. Por eso sigue estando en el texto.
+      expect(texto(derivada)).toContain('+5493411111111');
+    });
+
+    it('manda la tarjeta de contacto del barbero (RF-6.3)', () => {
+      expect(componer(derivada, CONTEXTO).contacto).toEqual({
+        nombre: 'Nico',
+        telefono: '+5493411111111',
+      });
+    });
+
+    it('no le repite el motivo al cliente', () => {
+      // El motivo es para el barbero (RF-6.4) y puede traer el nombre de una
+      // persona o lo que el cliente escribió de mal modo.
+      expect(texto(derivada)).not.toContain('insultó');
+    });
+
+    it('no le devuelve sus propios datos ni el mensaje del barbero', () => {
+      // Los dos textos se arman en la misma rama y se pueden cruzar: el del
+      // cliente no lleva su teléfono, ni lo último que escribió, ni la
+      // instrucción de agendar, que es para el barbero.
+      const t = texto(derivada);
+
+      expect(t).not.toContain('5493415551234');
+      expect(t).not.toContain(ULTIMO);
+      expect(t).not.toMatch(/agend/i);
+    });
   });
 
-  it('no le repite el motivo al cliente', () => {
-    // El motivo es para el barbero (RF-6.4) y puede traer el nombre de una
-    // persona o lo que el cliente escribió de mal modo.
-    expect(texto(derivada)).not.toContain('insultó');
+  describe('lo que lee el barbero (RF-6.4)', () => {
+    it('va a su teléfono, el mismo que se le dio al cliente', () => {
+      // El destino sale de la fila de la barbería que leyó el ejecutor, no de
+      // una segunda fuente: si discreparan, el cliente le escribiría a un
+      // número y el aviso llegaría a otro.
+      expect(aviso().telefono).toBe('+5493411111111');
+    });
+
+    it('lleva nombre, número y el último mensaje del cliente', () => {
+      const { texto: t } = aviso().mensaje;
+
+      expect(t).toContain('Carlos Pérez');
+      expect(t).toContain('5493415551234');
+      expect(t).toContain(ULTIMO);
+    });
+
+    it('lleva el motivo tal como lo escribió el modelo', () => {
+      // Es lo único que le dice de qué se trata antes de abrir el chat, y T39
+      // ya fijó que va con las palabras del cliente y sin agregados.
+      expect(aviso().mensaje.texto).toContain('insultó y pidió hablar con una persona');
+    });
+
+    it('le avisa que el turno lo tiene que agendar él', () => {
+      expect(aviso().mensaje.texto).toMatch(/agend/i);
+    });
+
+    it('le dice hasta cuándo la conversación es suya', () => {
+      // El plazo sale de `hasta`, que el ejecutor calculó con las horas de la
+      // barbería: acá no hay ningún 12 escrito.
+      expect(aviso().mensaje.texto).toContain('22:00');
+    });
+
+    it('no manda tarjeta ni botones: es un aviso, no una conversación', () => {
+      expect(aviso().mensaje.contacto).toBeUndefined();
+      expect(aviso().mensaje.botones).toBeUndefined();
+      expect(aviso().mensaje.lista).toBeUndefined();
+    });
+
+    it('sin nombre todavía, lo dice en vez de dejar el renglón vacío', () => {
+      // Pasa siempre que el cliente no llegó a confirmar un turno: el nombre se
+      // pide después (RF-1.2), así que el caso normal de una derivación
+      // temprana es justo este.
+      const sinNombre = { ...derivada, cliente: { nombre: null, telefono: '5493415551234' } };
+      const t = aviso(sinNombre).mensaje.texto;
+
+      expect(t).toMatch(/no sé su nombre|sin nombre|no me dijo/i);
+      expect(t).toContain('5493415551234');
+    });
+
+    it('sin último mensaje legible, no inventa el renglón', () => {
+      // El historial puede no tener nada que se pueda leer (`interpretar`
+      // saltea las entradas ilegibles): el aviso sale igual, con lo que hay.
+      const t = aviso(derivada, { ...CONTEXTO, ultimoMensajeDelCliente: null }).mensaje.texto;
+
+      expect(t).not.toMatch(/escribió:\s*$/m);
+      expect(t).toContain('Carlos Pérez');
+      expect(t).toContain('insultó y pidió hablar con una persona');
+    });
+
+    it('tampoco lleva Markdown, que WhatsApp no entiende (RNF-4)', () => {
+      const t = aviso().mensaje.texto;
+
+      expect(t).not.toContain('**');
+      expect(t).not.toContain('##');
+    });
+  });
+
+  it('ninguna otra salida manda tarjeta ni aviso', () => {
+    // La tarjeta y el aviso son de la derivación y de nada más: una tarjeta
+    // colgada de un mensaje cualquiera le mandaría al cliente el teléfono
+    // personal del barbero sin que nadie lo haya derivado.
+    const mensaje = componer({ resultado: 'SIN_TURNO' }, CONTEXTO);
+
+    expect(mensaje.contacto).toBeUndefined();
+    expect(mensaje.aviso).toBeUndefined();
   });
 });
 
@@ -826,6 +942,8 @@ describe('RNF-4: el texto es para WhatsApp, que no entiende Markdown', () => {
       hasta: AHORA,
       motivo: 'una queja',
       telefonoDelBarbero: '+5493411111111',
+      nombreDelBarbero: 'Nico',
+      cliente: { nombre: null, telefono: '5493415551234' },
     },
   ];
 

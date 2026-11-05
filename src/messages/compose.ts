@@ -1,4 +1,10 @@
-import type { BotonDeRespuesta, ListaInteractiva, MensajeAlCliente } from './mensaje';
+import type {
+  AvisoAParte,
+  BotonDeRespuesta,
+  ListaInteractiva,
+  MensajeAlCliente,
+  TarjetaDeContacto,
+} from './mensaje';
 import { textoPolitica } from '../domain/policy';
 import { aLocal, aUtc, fechasEntre, type Fecha, type Hora } from '../domain/time';
 import type {
@@ -45,6 +51,15 @@ export interface ContextoDelTexto {
   ahora: Date;
   /** `Barberia.zonaHoraria`: el día se cuenta en la zona del barbero, no en UTC. */
   zonaHoraria: string;
+  /**
+   * Lo último que escribió el cliente, que es lo que RF-6.4 pide que lea el
+   * barbero en el aviso de la derivación (T47).
+   *
+   * Viene del ciclo porque vive en el historial de Redis, que esta capa no
+   * toca y los ejecutores tampoco. Puede ser `null`: el historial saltea las
+   * entradas ilegibles, así que se puede leer vacío.
+   */
+  ultimoMensajeDelCliente: string | null;
 }
 
 /** Cualquiera de las ocho salidas. El despachador no necesita saber cuál es. */
@@ -162,7 +177,60 @@ export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto)
     mensaje.botones = BOTONES_PROPUESTA;
   }
 
+  // La derivación es el único caso con dos destinatarios: el cliente recibe la
+  // tarjeta del barbero (RF-6.3) y el barbero recibe el aviso (RF-6.4). Los dos
+  // salen de la misma salida, leída de la base por el ejecutor.
+  if (salida.resultado === 'DERIVADA') {
+    mensaje.contacto = tarjetaDelBarbero(salida);
+    mensaje.aviso = avisoAlBarbero(salida, contexto);
+  }
+
   return mensaje;
+}
+
+/**
+ * La tarjeta de contacto del barbero (RF-6.3).
+ *
+ * No agrega ningún dato: el nombre y el teléfono los leyó el ejecutor de la
+ * fila de esa barbería, con su fallback al nombre del local ya resuelto. La
+ * tarjeta **no reemplaza al texto**, que sigue diciendo el número escrito: es
+ * un atajo y nunca la única vía (RNF-5, constitución).
+ */
+function tarjetaDelBarbero(salida: SalidaDerivar): TarjetaDeContacto {
+  return { nombre: salida.nombreDelBarbero, telefono: salida.telefonoDelBarbero };
+}
+
+/**
+ * El aviso al barbero, que es el otro mensaje de la derivación (RF-6.4).
+ *
+ * Lleva las tres cosas que el RF pide —quién es, su número y lo último que
+ * escribió— más el motivo que redactó el modelo, que es lo único que le dice de
+ * qué se trata antes de abrir el chat. Y cierra con las dos consecuencias
+ * prácticas: hasta cuándo el agente no contesta —el plazo sale de `hasta`, que
+ * el ejecutor calculó con las horas de la barbería— y que el turno, si lo
+ * quiere, lo agenda él.
+ *
+ * El nombre puede faltar y se lo dice en vez de dejar el renglón vacío: el
+ * nombre se pide después de confirmar un turno (RF-1.2), así que una derivación
+ * temprana es justo el caso donde todavía no lo sabemos.
+ */
+function avisoAlBarbero(salida: SalidaDerivar, contexto: ContextoDelTexto): AvisoAParte {
+  const { cliente, hasta, motivo } = salida;
+  const cuando = aLocal(hasta, contexto.zonaHoraria);
+  const ultimo = contexto.ultimoMensajeDelCliente;
+
+  const texto = [
+    'Te va a escribir un cliente: lo derivé y dejo de contestarle hasta ' +
+      `${diaEnPalabras(cuando.fecha, contexto)} a las ${cuando.hora}.`,
+    juntar([
+      `${cliente.nombre ?? 'Todavía no sé su nombre'} · ${cliente.telefono}`,
+      ultimo === null ? null : `Lo último que me escribió: "${ultimo}"`,
+      `Por qué lo derivé: ${motivo}`,
+    ]),
+    'Si quiere turno, se lo tenés que agendar vos.',
+  ].join('\n\n');
+
+  return { telefono: salida.telefonoDelBarbero, mensaje: { texto } };
 }
 
 /**
@@ -369,10 +437,9 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
   }
 
   if (salida.resultado === 'DERIVADA') {
-    // El número va en el texto porque la tarjeta de contacto de RF-6.3 llega
-    // con T47 y necesita T44: hasta entonces, decirle "te paso con el barbero"
-    // sin decirle a dónde escribir lo deja sin salida. Es el teléfono de la
-    // base, no uno inventado.
+    // El número **sigue** en el texto aunque desde T47 vaya también la tarjeta:
+    // la tarjeta es un atajo y nunca la única vía (RNF-5), y es un segundo
+    // mensaje que puede no salir. Es el teléfono de la base, no uno inventado.
     //
     // **El motivo no se le dice al cliente.** Es para el barbero (RF-6.4), y
     // puede traer el nombre de una persona o lo que el cliente escribió de mal

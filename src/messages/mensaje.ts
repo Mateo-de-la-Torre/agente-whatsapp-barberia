@@ -56,6 +56,25 @@ export interface BotonDeRespuesta {
 }
 
 /**
+ * La tarjeta de contacto del barbero, que es la pieza de la derivación
+ * (RF-6.3): el cliente la recibe, la toca y le escribe a su número personal.
+ *
+ * Lleva el dato y no la forma: `formatted_name`, `first_name` y el `wa_id` los
+ * arma T44 a partir de esto, como con la lista y los botones. El nombre sale de
+ * `Barberia.nombreBarbero` y el teléfono de `Barberia.telefonoAdmin`, leídos por
+ * el ejecutor: acá no se inventa ninguno.
+ *
+ * **Es un mensaje aparte.** Un payload `contacts` no tiene cuerpo de texto, así
+ * que el mensaje que la lleva sale en dos: primero el texto que explica la
+ * derivación —que incluye el número escrito, porque la tarjeta es un atajo y
+ * nunca la única vía (RNF-5)— y después la tarjeta.
+ */
+export interface TarjetaDeContacto {
+  nombre: string;
+  telefono: string;
+}
+
+/**
  * Lo que viaja al canal: el texto y las piezas interactivas, y nada más.
  *
  * Sin `resultado` a propósito: el código que va a `EventoAgente` es asunto del
@@ -66,6 +85,7 @@ export interface MensajeParaMandar {
   texto: string;
   lista?: ListaInteractiva;
   botones?: BotonDeRespuesta[];
+  contacto?: TarjetaDeContacto;
 }
 
 /** Lo que devuelve un ejecutor: el código del resultado y lo que se le dice. */
@@ -74,6 +94,21 @@ export interface ResultadoDeEjecucion {
   resultado: string;
   /** Lo que se le dice al cliente. */
   texto: string;
+}
+
+/**
+ * Un mensaje que además va a otro número.
+ *
+ * Hoy es uno solo: el aviso al barbero cuando una conversación se deriva
+ * (RF-6.4). Viaja acá y no en `MensajeParaMandar` porque no es parte del
+ * mensaje del cliente —el que arma los payloads no tiene que verlo—, y está
+ * escrito como "un mensaje a este otro número" y no como "el aviso de la
+ * derivación" para que el ciclo lo pueda mandar sin saber qué es una
+ * derivación: el destino sale de la misma fila que leyó el ejecutor.
+ */
+export interface AvisoAParte {
+  telefono: string;
+  mensaje: MensajeParaMandar;
 }
 
 /**
@@ -86,4 +121,7 @@ export interface ResultadoDeEjecucion {
  * `texto` siempre dice todo lo que dicen la lista y los botones: es lo que
  * RNF-5 pide que funcione igual para el cliente que escribe en vez de tocar.
  */
-export interface MensajeAlCliente extends ResultadoDeEjecucion, MensajeParaMandar {}
+export interface MensajeAlCliente extends ResultadoDeEjecucion, MensajeParaMandar {
+  /** Lo que, además de contestarle al cliente, hay que mandarle a otro (T47). */
+  aviso?: AvisoAParte;
+}

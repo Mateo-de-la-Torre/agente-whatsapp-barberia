@@ -1,5 +1,5 @@
 import type { Enviar } from '../conversation/orchestrator';
-import type { MensajeParaMandar } from '../messages/mensaje';
+import type { MensajeParaMandar, TarjetaDeContacto } from '../messages/mensaje';
 import { cadena, esObjeto } from './whatsapp.parser';
 import { telefonoCanonico } from './telefono';
 
@@ -120,16 +120,9 @@ export function armarPayload(
   telefono: string,
   mensaje: MensajeParaMandar,
 ): Record<string, unknown> {
-  const sobre = {
-    messaging_product: 'whatsapp',
-    recipient_type: 'individual',
-    // La forma del `wa_id`, que es la única que Meta reconoce (D12).
-    to: telefonoCanonico(telefono),
-  };
-
   if (mensaje.lista !== undefined) {
     return {
-      ...sobre,
+      ...sobre(telefono),
       type: 'interactive',
       interactive: {
         type: 'list',
@@ -151,7 +144,7 @@ export function armarPayload(
 
   if (mensaje.botones !== undefined) {
     return {
-      ...sobre,
+      ...sobre(telefono),
       type: 'interactive',
       interactive: {
         type: 'button',
@@ -169,7 +162,57 @@ export function armarPayload(
   // `preview_url: false` a propósito: varios textos llevan la dirección de la
   // barbería, y con la vista previa encendida WhatsApp le pega un mapa debajo a
   // un mensaje que ya es largo.
-  return { ...sobre, type: 'text', text: { preview_url: false, body: mensaje.texto } };
+  return {
+    ...sobre(telefono),
+    type: 'text',
+    text: { preview_url: false, body: mensaje.texto },
+  };
+}
+
+/**
+ * La tarjeta de contacto del barbero (RF-6.3), que es un **mensaje aparte**.
+ *
+ * Un payload `contacts` no tiene cuerpo de texto, así que la línea que explica
+ * la derivación no puede viajar con él: son dos envíos, y el texto va primero
+ * (ver `crearEnvioPorWhatsApp`).
+ *
+ * El teléfono del barbero también se canoniza, y no es un detalle: lo cargó una
+ * persona en `Barberia.telefonoAdmin` y puede traer el 9, espacios o guiones
+ * (D12). Un `wa_id` con cualquiera de esas cosas le llega al cliente como un
+ * contacto que WhatsApp no reconoce. Meta pide `formatted_name` **y** al menos
+ * otro campo del nombre, así que `first_name` lleva la primera palabra: con
+ * cualquiera de los dos en blanco rechaza el mensaje.
+ */
+export function armarPayloadDeContacto(
+  telefono: string,
+  contacto: TarjetaDeContacto,
+): Record<string, unknown> {
+  const waId = telefonoCanonico(contacto.telefono);
+
+  return {
+    ...sobre(telefono),
+    type: 'contacts',
+    contacts: [
+      {
+        name: { formatted_name: contacto.nombre, first_name: primerNombre(contacto.nombre) },
+        phones: [{ phone: `+${waId}`, type: 'CELL', wa_id: waId }],
+      },
+    ],
+  };
+}
+
+/** El sobre de cualquier payload: a quién va, en la forma que Meta reconoce (D12). */
+function sobre(telefono: string): Record<string, unknown> {
+  return {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: telefonoCanonico(telefono),
+  };
+}
+
+/** La primera palabra, o el nombre entero si es una sola. */
+function primerNombre(nombre: string): string {
+  return nombre.trim().split(/\s+/)[0] ?? nombre;
 }
 
 /**
@@ -185,9 +228,7 @@ export function crearEnvioPorWhatsApp(puertos: PuertosDelEnvio): Enviar {
     puertos.esperar ?? ((ms: number) => new Promise<void>((listo) => setTimeout(listo, ms)));
   const url = `${BASE_GRAPH}/${VERSION_GRAPH}/${puertos.phoneNumberId}/messages`;
 
-  return async (telefono, mensaje) => {
-    const payload = armarPayload(telefono, mensaje);
-
+  const mandar = async (payload: Record<string, unknown>): Promise<void> => {
     for (let intento = 0; ; intento += 1) {
       try {
         const wamid = await unIntento(pedir, url, puertos.accessToken, payload);
@@ -206,6 +247,26 @@ export function crearEnvioPorWhatsApp(puertos: PuertosDelEnvio): Enviar {
         console.warn(`[whatsapp] falló el envío y se reintenta una vez: ${describir(error)}`);
         await esperar(ESPERA_ENTRE_INTENTOS_MS);
       }
+    }
+  };
+
+  return async (telefono, mensaje) => {
+    await mandar(armarPayload(telefono, mensaje));
+
+    // La tarjeta va **después** y es best-effort —T47—. Después porque si
+    // fuera primero y el texto fallara, el cliente recibiría un contacto sin
+    // ninguna explicación. Y best-effort porque el texto ya dijo el número
+    // escrito (RNF-5): si esto tirara, el ciclo lo tomaría por un mensaje que
+    // no salió y le agregaría un "se me complicó algo" a un cliente que ya
+    // leyó su respuesta y ya quedó mudo por 12 h (RF-6.5).
+    if (mensaje.contacto === undefined) return;
+
+    try {
+      await mandar(armarPayloadDeContacto(telefono, mensaje.contacto));
+    } catch (error) {
+      console.warn(
+        `[whatsapp] el mensaje salió pero la tarjeta de contacto no: ${describir(error)}`,
+      );
     }
   };
 }

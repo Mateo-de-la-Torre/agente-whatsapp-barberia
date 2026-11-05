@@ -3,6 +3,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { crearEjecutor, RESULTADO_ARGUMENTOS_INVALIDOS } from '../../../src/agent/executors';
 import type { ContextoDelAgente, DecisionDelAgente } from '../../../src/conversation/orchestrator';
+import type { EntradaDelHistorial } from '../../../src/conversation/historial';
 
 /**
  * El despachador: lo que separa "el modelo pidió algo" de "se hizo".
@@ -335,6 +336,48 @@ describe('derivar a un humano (T39)', () => {
 
     expect(salida.texto).toContain('543415559301');
     expect(salida.texto).not.toContain('insultó');
+    await sinDerivar();
+  });
+
+  prueba('el aviso lleva lo último que escribió el cliente, no lo último que se dijo', async () => {
+    // Lo saca del historial el despachador, porque vive en Redis y los
+    // ejecutores no lo ven. Si tomara la última entrada sin mirar el rol, el
+    // barbero leería "lo último que me escribió" seguido de una frase del
+    // propio agente.
+    await sinDerivar();
+    const mensajes: EntradaDelHistorial[] = [
+      { rol: 'cliente', texto: 'hola, una consulta', en: 1 },
+      { rol: 'cliente', texto: 'la ultima vez me cobraron 20 lucas de mas', en: 2 },
+      { rol: 'agente', texto: 'Eso lo tiene que ver el barbero.', en: 3 },
+    ];
+
+    const salida = await despachar(
+      'derivar_a_humano',
+      { motivo: 'reclama por plata' },
+      { mensajes },
+    );
+
+    const aviso = salida.aviso?.mensaje.texto ?? '';
+    expect(aviso).toContain('la ultima vez me cobraron 20 lucas de mas');
+    expect(aviso).not.toContain('Eso lo tiene que ver el barbero.');
+    expect(aviso).not.toContain('hola, una consulta');
+    await sinDerivar();
+  });
+
+  prueba('si el cliente no dijo nada legible, el aviso sale igual', async () => {
+    // El historial saltea las entradas ilegibles, así que se puede leer sin
+    // nada del cliente. El aviso no puede ponerle en la boca lo que dijo el
+    // agente ni quedarse sin salir.
+    await sinDerivar();
+    const mensajes: EntradaDelHistorial[] = [
+      { rol: 'agente', texto: 'Eso lo tiene que ver el barbero.', en: 1 },
+    ];
+
+    const salida = await despachar('derivar_a_humano', { motivo: 'una queja' }, { mensajes });
+
+    const aviso = salida.aviso?.mensaje.texto ?? '';
+    expect(aviso).toContain('una queja');
+    expect(aviso).not.toContain('Eso lo tiene que ver el barbero.');
     await sinDerivar();
   });
 

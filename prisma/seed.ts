@@ -50,11 +50,12 @@ const BARBERIA = {
   direccion: 'Guayacán 2271, S2132 Funes, Santa Fe',
   zonaHoraria: 'America/Argentina/Cordoba',
 
-  // Los tres números se pasan por entorno: el del administrador es el teléfono
-  // personal del barbero y no va al repositorio.
+  // Los tres números y el nombre del barbero se pasan por entorno: son datos de
+  // una persona y no van al repositorio.
   telefono: envSeed.telefono,
   whatsappPhoneNumberId: envSeed.whatsappPhoneNumberId,
   telefonoAdmin: envSeed.telefonoAdmin,
+  nombreBarbero: envSeed.nombreBarbero,
 
   // Parámetros de agenda y política. Ver datos-barberia.md.
   bloqueMinutos: 40,

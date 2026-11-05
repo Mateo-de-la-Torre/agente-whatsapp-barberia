@@ -14,6 +14,8 @@ import type { ResultadoDeLaSesion } from './sesion';
  *    puerto lleva el mensaje entero, así que la lista de servicios (T42) y los
  *    botones (T43) se dibujan acá con el largo de cada título y una marca cuando
  *    alguno se pasa. Es la deuda que esta misma tarea había dejado anotada.
+ *    Desde T47 también la tarjeta de contacto de la derivación, que en el
+ *    teléfono se ve como un segundo globo y acá como una línea más.
  * 2. **En qué rama terminó el ciclo.** En WhatsApp un "no contestó" se ve igual
  *    sea una conversación derivada (RF-6.5), el barbero escribiendo por el canal
  *    del cliente (RF-6.12) o un error interno. Acá se distinguen, con el RF al
@@ -63,16 +65,28 @@ export function formatearEnviado(telefono: string, mensaje: MensajeParaMandar): 
  * mensajes son texto (D18) y el simulador se lee de corrido.
  */
 function piezas(mensaje: MensajeParaMandar): string[] {
-  const { lista, botones } = mensaje;
-  if (lista === undefined && botones === undefined) return [];
+  const { lista, botones, contacto } = mensaje;
+  const interactivo = lista !== undefined || botones !== undefined;
+  if (!interactivo && contacto === undefined) return [];
 
-  const lineas = [
-    // El cuerpo de un mensaje interactivo tiene un tope propio, y el texto del
-    // catálogo lleva los ocho servicios con su precio (T42): si se pasa, Meta
-    // rechaza el mensaje entero y no solo la lista. Se mide y no se repite: el
-    // texto ya se lee completo arriba.
-    `${SANGRIA}${midiendo('el cuerpo', mensaje.texto, LIMITES.cuerpoInteractivo)}`,
-  ];
+  const lineas = interactivo
+    ? [
+        // El cuerpo de un mensaje interactivo tiene un tope propio, y el texto
+        // del catálogo lleva los ocho servicios con su precio (T42): si se pasa,
+        // Meta rechaza el mensaje entero y no solo la lista. Se mide y no se
+        // repite: el texto ya se lee completo arriba.
+        `${SANGRIA}${midiendo('el cuerpo', mensaje.texto, LIMITES.cuerpoInteractivo)}`,
+      ]
+    : // Una tarjeta no es un mensaje interactivo: el tope del cuerpo no le
+      // aplica, y medirlo acá diría que hay un límite donde no hay ninguno.
+      [];
+
+  if (contacto !== undefined) {
+    lineas.push(
+      `${SANGRIA}tarjeta · ${contacto.nombre} · ${contacto.telefono} · ` +
+        'sale como un segundo mensaje',
+    );
+  }
 
   if (lista !== undefined) {
     const filas = lista.secciones.flatMap((seccion) => seccion.filas);

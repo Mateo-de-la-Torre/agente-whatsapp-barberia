@@ -35,6 +35,7 @@ const AHORA = new Date('2026-10-20T11:00:00.000Z'); // martes 08:00 en Funes
 
 const ids = {
   barberia: '',
+  cliente: '',
   conversacion: '',
   otraConversacion: '',
   corte: '',
@@ -61,7 +62,7 @@ async function borrarBarberias(barberias: string[]) {
 /** Una barbería con su cliente y su conversación, que es lo mínimo para derivar. */
 async function armarBarberia(
   sufijo: string,
-  datos: { telefonoAdmin: string; horasDerivacion: number },
+  datos: { telefonoAdmin: string; horasDerivacion: number; nombreBarbero?: string },
 ) {
   const barberia = await prisma.barberia.create({
     data: {
@@ -102,12 +103,22 @@ beforeAll(async () => {
 
   const principal = await armarBarberia('negocio', {
     telefonoAdmin: '543415559301',
+    nombreBarbero: 'Nico',
     // El plazo por omisión del schema son 12 horas; que acá sean 12 es para que
     // el test diga el número en vez de leerlo del default.
     horasDerivacion: 12,
   });
   ids.barberia = principal.barberiaId;
+  ids.cliente = principal.clienteId;
   ids.conversacion = principal.conversacionId;
+
+  // Con nombre, que es lo que el aviso al barbero lleva adelante (RF-6.4).
+  // El de la otra conversación se queda sin nombre a propósito: es el caso
+  // normal de quien no llegó a confirmar un turno (RF-1.2).
+  await prisma.cliente.update({
+    where: { id: ids.cliente },
+    data: { nombre: 'Carlos Pérez' },
+  });
 
   // Un segundo cliente de la misma barbería: derivar a uno no puede derivar al
   // resto de la clientela.
@@ -134,6 +145,8 @@ beforeAll(async () => {
     })
   ).id;
 
+  // Sin `nombreBarbero`: es una barbería cargada sin ese dato, y la tarjeta
+  // tiene que salir igual.
   const apurada = await armarBarberia('apurada', {
     telefonoAdmin: '543415550000',
     horasDerivacion: 3,
@@ -221,9 +234,8 @@ describe('la conversación queda derivada (RF-6.1)', () => {
   });
 
   prueba('el motivo vuelve tal cual, que es lo que va a leer el barbero (RF-6.4)', async () => {
-    // El aviso al barbero es de T47 y necesita T44 para salir. Lo que esta
-    // tarea tiene que garantizar es que el motivo no se pierda en el camino:
-    // el ciclo además lo deja en `EventoAgente.argumentos`.
+    // Desde T47 ese motivo sale de verdad en el aviso al barbero. El ciclo
+    // además lo deja en `EventoAgente.argumentos`.
     const salida = await derivar({}, 'pide hablar con el barbero por un reclamo');
 
     expect(salida.motivo).toBe('pide hablar con el barbero por un reclamo');
@@ -237,6 +249,42 @@ describe('la conversación queda derivada (RF-6.1)', () => {
       conversacionId: ids.conversacionApurada,
     });
     expect(otra.telefonoDelBarbero).toBe('543415550000');
+  });
+});
+
+describe('lo que la tarjeta y el aviso necesitan (RF-6.3, RF-6.4)', () => {
+  prueba('vuelve el nombre del barbero, de la fila de su barbería', async () => {
+    expect((await derivar()).nombreDelBarbero).toBe('Nico');
+  });
+
+  prueba('sin nombre cargado, cae al nombre del local y no a un vacío', async () => {
+    // La columna es opcional (T47): una barbería sin el nombre del barbero
+    // tiene que poder derivar igual. Una tarjeta con el `formatted_name` en
+    // blanco la rechaza Meta, y justo en una derivación el cliente quedaría
+    // mudo sin saber a dónde escribir.
+    const salida = await derivar({
+      barberiaId: ids.apurada,
+      conversacionId: ids.conversacionApurada,
+    });
+
+    expect(salida.nombreDelBarbero).toBe('La del test apurada');
+  });
+
+  prueba('vuelve quién escribió: su nombre y su número (RF-6.4)', async () => {
+    const { cliente } = await derivar();
+
+    expect(cliente.nombre).toBe('Carlos Pérez');
+    expect(cliente.telefono).toBe(`${marca}-negocio-c`);
+  });
+
+  prueba('es el cliente de esa conversación y no otro de la barbería', async () => {
+    // Lo lee **a través de la conversación** y no de un dato que le pase el
+    // ciclo: así el aviso no puede terminar con el teléfono de un cliente y
+    // el chat de otro.
+    const { cliente } = await derivar({ conversacionId: ids.otraConversacion });
+
+    expect(cliente.telefono).toBe(`${marca}-c2`);
+    expect(cliente.nombre).toBeNull();
   });
 });
 

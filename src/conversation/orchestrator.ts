@@ -5,9 +5,15 @@ import {
   leerHistorial,
   type EntradaDelHistorial,
 } from './historial';
-import type { MensajeAlCliente, MensajeParaMandar } from '../messages/mensaje';
+import type { AvisoAParte, MensajeAlCliente, MensajeParaMandar } from '../messages/mensaje';
+import { RESULTADO_DERIVADA } from '../agent/executors/derivar';
 import { clasificarRemitente, type BarberiaDelMensaje } from './remitente';
 import { abrirConversacion, type EstadoConversacion } from './state';
+import {
+  MOTIVO_DERIVACION,
+  volcarTranscripcion,
+  type BaseDeTranscripciones,
+} from './transcripcion';
 
 /**
  * El ciclo: de un mensaje entrante a una respuesta (RNF-2, RNF-6).
@@ -35,7 +41,8 @@ import { abrirConversacion, type EstadoConversacion } from './state';
  */
 
 /** Lo único que el ciclo necesita de Prisma. */
-export type BaseDelCiclo = Pick<PrismaClient, 'cliente' | 'conversacion' | 'eventoAgente'>;
+export type BaseDelCiclo = Pick<PrismaClient, 'cliente' | 'conversacion' | 'eventoAgente'> &
+  BaseDeTranscripciones;
 
 /**
  * Quién tomó la decisión. No hace falta para funcionar: existe para que el
@@ -200,7 +207,8 @@ export async function ejecutarCiclo(
 
     // Derivada: no se le responde nada (RF-6.5). La derivación vencida ya la
     // levantó `abrirConversacion` (RF-6.6), así que acá solo quedan las vigentes.
-    // Mandarle la transcripción al barbero y avisarle es de T47.
+    // El aviso al barbero y la transcripción salieron **al derivar**, un solo
+    // ciclo antes de este: acá ya no hay nada que mandar.
     if (estado.derivada) return { tipo: 'derivada' };
 
     const clave = { barberiaId: barberia.id, telefono };
@@ -227,6 +235,15 @@ export async function ejecutarCiclo(
     // El mensaje entero: si trae lista o botones, salen con él (T42, T43).
     await enviar(telefono, mensaje);
     respondido = true;
+
+    // Los dos efectos que **no** son para el cliente, y por eso van acá: el
+    // intercambio a Postgres cuando la conversación se derivó (T47) y el
+    // mensaje que ese ejecutor haya dejado para otro número —hoy, el aviso al
+    // barbero (RF-6.4)—. Los dos best-effort: ver `volcar` y `avisarAlOtro`.
+    if (resultado === RESULTADO_DERIVADA) {
+      await volcar(db, { barberiaId: barberia.id, conversacionId: estado.id, mensajes });
+    }
+    await avisarAlOtro(enviar, mensaje.aviso);
 
     // Si hubo función, al historial va la llamada completa y no solo el texto:
     // es lo que le dice al modelo, en el mensaje siguiente, que la herramienta
@@ -281,6 +298,42 @@ export async function ejecutarCiclo(
     });
 
     return { tipo: 'error', eventoId: evento.id };
+  }
+}
+
+/**
+ * Los dos efectos de la derivación que no son para el cliente.
+ *
+ * Van **después de contestarle y los dos best-effort**, que es la regla que
+ * este archivo ya tenía escrita: lo que no puede faltar es la respuesta. El
+ * aviso le escribe al barbero, que casi nunca tiene la ventana de 24 h abierta
+ * (`restricciones-whatsapp.md`): fuera de la ventana Meta exige una plantilla
+ * aprobada —código `131047`, y las plantillas son de la 002—, así que **fallar
+ * es lo esperable en el piloto**. Si eso volteara el ciclo, el job reintentaría
+ * y le volvería a mandar la tarjeta a un cliente que ya quedó mudo por 12 h, y
+ * encima el ciclo quedaría registrado como ERROR_INTERNO cuando la derivación
+ * salió perfecta. Lo mismo vale para la transcripción: no la lee nadie en la
+ * spec 001, así que no vale una respuesta.
+ */
+async function volcar(
+  db: BaseDeTranscripciones,
+  datos: { barberiaId: string; conversacionId: string; mensajes: EntradaDelHistorial[] },
+): Promise<void> {
+  try {
+    await volcarTranscripcion(db, { ...datos, motivo: MOTIVO_DERIVACION });
+  } catch (error) {
+    console.warn('[orchestrator] no se pudo guardar la transcripción de la derivación', error);
+  }
+}
+
+/** El mensaje que, además, va a otro número. Ver `volcar` para el por qué del catch. */
+async function avisarAlOtro(enviar: Enviar, aviso: AvisoAParte | undefined): Promise<void> {
+  if (aviso === undefined) return;
+
+  try {
+    await enviar(aviso.telefono, aviso.mensaje);
+  } catch (error) {
+    console.warn('[orchestrator] no se le pudo avisar al barbero de la derivación', error);
   }
 }
 

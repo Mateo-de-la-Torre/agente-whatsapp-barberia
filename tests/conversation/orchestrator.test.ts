@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RESULTADO_DERIVADA } from '../../src/agent/executors/derivar';
 import {
   TEXTO_ADMINISTRADOR,
   TEXTO_ERROR,
@@ -128,6 +129,7 @@ beforeEach(async () => {
   if (hayBase) {
     const where = { barberiaId: ids.barberia };
     await prisma.eventoAgente.deleteMany({ where });
+    await prisma.transcripcionConversacion.deleteMany({ where });
     await prisma.conversacion.deleteMany({ where });
     await prisma.cliente.deleteMany({ where });
   }
@@ -553,6 +555,156 @@ describe('orchestrator.ts', () => {
       expect((await resultado).tipo).toBe('respondido');
       expect(puertosDelCiclo.enviar).toHaveBeenCalled();
       expect(await eventos()).toHaveLength(1);
+    });
+  });
+
+  /**
+   * Los dos efectos de la derivación que no son para el cliente (T47).
+   *
+   * Van **después** de contestarle y los dos best-effort, que es la regla que
+   * este archivo ya tenía escrita: *primero se contesta y después se registra*.
+   * El aviso le escribe al barbero, que casi nunca tiene la ventana de 24 h
+   * abierta (`restricciones-whatsapp.md`), así que **fallar es lo esperable**:
+   * si eso volteara el ciclo, el job reintentaría y le mandaría la tarjeta de
+   * nuevo a un cliente que ya quedó mudo por 12 h.
+   */
+  describe('los efectos de la derivación (RF-6.4, RF-6.5)', () => {
+    const AVISO = { texto: 'Te va a escribir un cliente.' };
+
+    /** Lo que el compositor devuelve cuando el ejecutor derivó. */
+    const derivando: Ejecutor = () =>
+      Promise.resolve({
+        // El literal y no la constante: compararla contra sí misma pasaría con
+        // cualquier valor. Que sea el mismo lo fija el test de abajo.
+        resultado: 'DERIVADA',
+        texto: 'Esto te lo resuelve mejor el barbero: escribile al 543415559001.',
+        contacto: { nombre: 'Nico', telefono: '543415559001' },
+        aviso: { telefono: ADMIN, mensaje: AVISO },
+      });
+
+    const transcripciones = () =>
+      prisma.transcripcionConversacion.findMany({ where: { barberiaId: ids.barberia } });
+
+    it('el código con el que el ciclo reconoce la derivación es el del ejecutor', () => {
+      expect(RESULTADO_DERIVADA).toBe('DERIVADA');
+    });
+
+    prueba('el aviso sale al teléfono del barbero, después del mensaje del cliente', async () => {
+      await llegaUnMensaje('quiero hablar con el barbero');
+
+      const { puertosDelCiclo, resultado } = correr({ ejecutar: derivando });
+      await resultado;
+
+      const enviar = puertosDelCiclo.enviar as ReturnType<typeof vi.fn>;
+      expect(enviar).toHaveBeenCalledTimes(2);
+      // El orden es el que importa: el cliente primero.
+      expect(enviar.mock.calls[0]?.[0]).toBe(CLIENTE);
+      expect(enviar.mock.calls[1]).toEqual([ADMIN, AVISO]);
+    });
+
+    prueba('un mensaje sin aviso no le escribe a nadie más', async () => {
+      await llegaUnMensaje();
+
+      const { puertosDelCiclo, resultado } = correr();
+      await resultado;
+
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledTimes(1);
+    });
+
+    prueba('si el aviso al barbero falla, el cliente no se entera', async () => {
+      // Es el caso **esperable** en el piloto: fuera de la ventana de 24 h Meta
+      // exige plantilla y devuelve 131047. Lo que no puede pasar es que el
+      // ciclo lo tome por un mensaje que no se mandó.
+      const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await llegaUnMensaje('quiero hablar con el barbero');
+      const enviar = vi.fn(async (destino: string) => {
+        if (destino === ADMIN) throw new Error('la ventana de 24 h está cerrada');
+      });
+
+      const { resultado } = correr({ ejecutar: derivando, enviar });
+
+      expect((await resultado).tipo).toBe('respondido');
+      // Ni un segundo mensaje al cliente, ni un ERROR_INTERNO en el registro.
+      expect(enviar).toHaveBeenCalledTimes(2);
+      expect(enviar).not.toHaveBeenCalledWith(CLIENTE, { texto: TEXTO_ERROR });
+      expect((await eventos())[0]?.resultado).toBe('DERIVADA');
+      expect(avisos).toHaveBeenCalled();
+    });
+
+    prueba('la derivación deja el intercambio en TranscripcionConversacion', async () => {
+      await llegaUnMensaje('quiero hablar con el barbero');
+
+      await correr({ ejecutar: derivando }).resultado;
+
+      const [fila] = await transcripciones();
+      expect(fila?.motivo).toBe('derivacion');
+      // Lo que se vuelca es el historial que el ciclo ya había leído, así que
+      // lleva lo que el cliente escribió —que es justo lo que el barbero
+      // necesita para entender de qué se trata—.
+      expect(JSON.stringify(fila?.mensajes)).toContain('quiero hablar con el barbero');
+    });
+
+    prueba('si no se le pudo contestar al cliente, no se vuelca nada', async () => {
+      // Fija el orden: el volcado va **después** del envío. Si fuera antes, un
+      // ciclo que terminó en error dejaría la transcripción de una derivación
+      // que el cliente nunca llegó a leer. El volcado del camino de error tiene
+      // su propio `motivo` y quedó pendiente (T29).
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      await llegaUnMensaje('quiero hablar con el barbero');
+      const enviar = vi.fn(async () => {
+        throw new Error('no salió el mensaje');
+      });
+
+      expect((await correr({ ejecutar: derivando, enviar }).resultado).tipo).toBe('error');
+
+      expect(await transcripciones()).toHaveLength(0);
+    });
+
+    prueba('un ciclo que no derivó no vuelca nada', async () => {
+      await llegaUnMensaje();
+
+      await correr().resultado;
+
+      expect(await transcripciones()).toHaveLength(0);
+    });
+
+    prueba('si el volcado falla, el cliente ya tiene su respuesta', async () => {
+      const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(prisma.transcripcionConversacion, 'create').mockRejectedValue(
+        new Error('se cayó Postgres justo ahí'),
+      );
+      await llegaUnMensaje('quiero hablar con el barbero');
+
+      const { puertosDelCiclo, resultado } = correr({ ejecutar: derivando });
+
+      expect((await resultado).tipo).toBe('respondido');
+      expect(puertosDelCiclo.enviar).not.toHaveBeenCalledWith(CLIENTE, { texto: TEXTO_ERROR });
+      expect(avisos).toHaveBeenCalled();
+    });
+
+    prueba('es una fila por derivación, no una por mensaje (RF-6.5)', async () => {
+      // El *Hecho cuando* de T47, completo: tras derivar, el mensaje siguiente
+      // de ese cliente no genera ninguna respuesta, y la fila sigue siendo una.
+      await llegaUnMensaje('quiero hablar con el barbero');
+      await correr({ ejecutar: derivando }).resultado;
+
+      // El plazo lo pone el ejecutor de verdad (T39) y acá el ejecutor es un
+      // doble, así que se escribe a mano: lo que este test mira es el ciclo
+      // siguiente, no quién dejó la marca.
+      const conversacion = await prisma.conversacion.findFirstOrThrow({
+        where: { barberiaId: ids.barberia },
+      });
+      await derivar(prisma, conversacion.id, { horasDerivacion: 12, ahora: AHORA });
+
+      await llegaUnMensaje('hola? estas ahi?', `wamid.${Date.now()}-2`);
+      const { puertosDelCiclo, resultado } = correr(
+        { ejecutar: derivando },
+        { sesionNueva: false },
+      );
+
+      expect(await resultado).toEqual({ tipo: 'derivada' });
+      expect(puertosDelCiclo.enviar).not.toHaveBeenCalled();
+      expect(await transcripciones()).toHaveLength(1);
     });
   });
 

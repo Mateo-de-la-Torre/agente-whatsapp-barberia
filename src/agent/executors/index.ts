@@ -1,4 +1,5 @@
 import type { Ejecutor, ResultadoDeEjecucion } from '../../conversation/orchestrator';
+import type { EntradaDelHistorial } from '../../conversation/historial';
 import { componer, TEXTO_ARGUMENTOS_INVALIDOS } from '../../messages/compose';
 import { esNombreDeHerramienta, HERRAMIENTAS_POR_NOMBRE } from '../tools';
 import { listarServicios, type BaseDeServicios } from './listar-servicios';
@@ -62,6 +63,7 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
     const paraElTexto = {
       ahora: contexto.ahora,
       zonaHoraria: contexto.barberia.zonaHoraria,
+      ultimoMensajeDelCliente: ultimoDelCliente(contexto.mensajes),
     };
 
     /** Lo que las dos mitades del turno necesitan del ciclo. */
@@ -207,6 +209,23 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
         return sinEjecutor(funcion);
     }
   };
+}
+
+/**
+ * Lo último que escribió el cliente, que es lo que el aviso al barbero lleva
+ * adelante cuando se deriva (RF-6.4, T47).
+ *
+ * Lo saca de acá y no de un ejecutor porque vive en el historial de Redis, que
+ * esa capa no toca: los ejecutores hablan con Postgres y nada más. La lista
+ * viene del más viejo al más nuevo, y las entradas del agente y de las
+ * herramientas no cuentan: lo que el barbero tiene que leer es lo que dijo la
+ * persona. Puede no haber ninguna, porque el historial saltea las entradas
+ * ilegibles.
+ */
+function ultimoDelCliente(mensajes: EntradaDelHistorial[]): string | null {
+  const suyos = mensajes.filter((entrada) => entrada.rol === 'cliente');
+
+  return suyos.at(-1)?.texto ?? null;
 }
 
 /**

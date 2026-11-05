@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MensajeParaMandar } from '../../src/messages/mensaje';
 import {
   armarPayload,
+  armarPayloadDeContacto,
   crearEnvioPorWhatsApp,
   ErrorDeWhatsApp,
   ESPERA_ENTRE_INTENTOS_MS,
@@ -63,6 +64,16 @@ const CON_BOTONES: MensajeParaMandar = {
     { id: 'confirmar', titulo: 'Confirmar' },
     { id: 'cambiar', titulo: 'Ver otros horarios' },
   ],
+};
+
+/** El teléfono personal del barbero, escrito como lo escribe una persona. */
+const BARBERO = '+54 9 341 111-1111';
+/** El mismo, en la forma del `wa_id`. */
+const BARBERO_WA_ID = '543411111111';
+
+const CON_TARJETA: MensajeParaMandar = {
+  texto: `Esto te lo resuelve mejor el barbero: escribile al ${BARBERO}.`,
+  contacto: { nombre: 'Nico Suárez', telefono: BARBERO },
 };
 
 /** Lo que devuelve la Graph API cuando el mensaje salió. */
@@ -223,6 +234,20 @@ describe('armarPayload', () => {
     expect(cuerpos).toEqual([SOLO_TEXTO.texto, CON_LISTA.texto, CON_BOTONES.texto]);
   });
 
+  it('la tarjeta no viaja en el mensaje de texto: son dos mensajes', () => {
+    // Un payload `contacts` no tiene cuerpo de texto, así que la línea que
+    // explica la derivación y la tarjeta no pueden salir juntas. Lo que no
+    // puede pasar es que la tarjeta se cuele acá y Meta rechace el mensaje
+    // entero: entonces el cliente derivado no recibiría nada.
+    expect(armarPayload(WA_ID, CON_TARJETA)).toEqual({
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: WA_ID,
+      type: 'text',
+      text: { preview_url: false, body: CON_TARJETA.texto },
+    });
+  });
+
   it('si llegaran lista y botones a la vez, gana la lista', () => {
     // Hoy no puede pasar —`componer` pone una cosa o la otra— y el tipo deja
     // los dos campos opcionales, así que la precedencia queda fijada acá en vez
@@ -235,6 +260,51 @@ describe('armarPayload', () => {
   });
 });
 
+describe('armarPayloadDeContacto (RF-6.3)', () => {
+  it('sale con la forma de la sección 6 del plan', () => {
+    expect(armarPayloadDeContacto(WA_ID, CON_TARJETA.contacto!)).toEqual({
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: WA_ID,
+      type: 'contacts',
+      contacts: [
+        {
+          name: { formatted_name: 'Nico Suárez', first_name: 'Nico' },
+          phones: [{ phone: `+${BARBERO_WA_ID}`, type: 'CELL', wa_id: BARBERO_WA_ID }],
+        },
+      ],
+    });
+  });
+
+  it('el teléfono del barbero también se canoniza', () => {
+    // Lo cargó una persona en `Barberia.telefonoAdmin` y puede venir con el 9,
+    // con espacios o con guiones (D12). Un `wa_id` con cualquiera de esas
+    // cosas hace que WhatsApp no reconozca el contacto.
+    const payload = armarPayloadDeContacto(WA_ID, {
+      nombre: 'Nico',
+      telefono: BARBERO,
+    }) as { contacts: { phones: { phone: string; wa_id: string }[] }[] };
+
+    expect(payload.contacts[0]?.phones[0]).toEqual({
+      phone: `+${BARBERO_WA_ID}`,
+      type: 'CELL',
+      wa_id: BARBERO_WA_ID,
+    });
+  });
+
+  it('un nombre de una sola palabra no deja el first_name vacío', () => {
+    // Meta pide `formatted_name` y al menos otro campo del nombre: con
+    // `first_name` en blanco rechaza el mensaje.
+    const payload = armarPayloadDeContacto(WA_ID, {
+      nombre: "Suncho's BarberStudio",
+      telefono: BARBERO,
+    }) as { contacts: { name: { formatted_name: string; first_name: string } }[] };
+
+    expect(payload.contacts[0]?.name.formatted_name).toBe("Suncho's BarberStudio");
+    expect(payload.contacts[0]?.name.first_name).toBe("Suncho's");
+  });
+});
+
 describe('crearEnvioPorWhatsApp', () => {
   it('le pega al número de esta barbería, en la versión del plan', async () => {
     const pedir = fetchQueDevuelve(salioBien());
@@ -244,6 +314,42 @@ describe('crearEnvioPorWhatsApp', () => {
     expect(pedir.mock.calls[0]?.[0]).toBe(
       `https://graph.facebook.com/${VERSION_GRAPH}/${PHONE_NUMBER_ID}/messages`,
     );
+  });
+
+  it('una derivación manda dos mensajes: primero el texto y después la tarjeta', async () => {
+    // El orden importa y es al revés del que escribió el plan. Si la tarjeta
+    // fuera primero y fallara el texto, el cliente recibiría un contacto sin
+    // ninguna explicación; así, lo primero que lee es por qué y a dónde
+    // escribir, que es lo que RF-6.3 le tiene que dejar.
+    const pedir = fetchQueDevuelve(salioBien());
+    await envio(pedir).enviar(WA_ID, CON_TARJETA);
+
+    expect(pedir).toHaveBeenCalledTimes(2);
+    expect(cuerpoDelPedido(pedir, 0)).toMatchObject({ type: 'text' });
+    expect(cuerpoDelPedido(pedir, 1)).toMatchObject({ type: 'contacts' });
+  });
+
+  it('si la tarjeta no sale, el envío no falla: el texto ya dijo el número', async () => {
+    // La tarjeta es un atajo (RNF-5). Si tirara, el ciclo lo tomaría por un
+    // mensaje que no se mandó y le agregaría un "se me complicó algo" a un
+    // cliente que ya recibió su respuesta y ya quedó mudo por 12 h.
+    const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const pedir = fetchQueDevuelve(salioBien(), falloConCodigo(400, 131026));
+
+    await expect(envio(pedir).enviar(WA_ID, CON_TARJETA)).resolves.toBeUndefined();
+
+    expect(pedir).toHaveBeenCalledTimes(2);
+    expect(avisos).toHaveBeenCalled();
+  });
+
+  it('si el texto no sale, la tarjeta no se manda y el envío falla', async () => {
+    // Al revés que la tarjeta: el texto es el mensaje, y que falle es lo que
+    // el ciclo tiene que registrar y avisar (RNF-2).
+    const pedir = fetchQueDevuelve(falloConCodigo(400, 131026));
+
+    await expect(envio(pedir).enviar(WA_ID, CON_TARJETA)).rejects.toThrow(ErrorDeWhatsApp);
+
+    expect(pedir).toHaveBeenCalledTimes(1);
   });
 
   it('el token viaja en el header y no en el cuerpo', async () => {

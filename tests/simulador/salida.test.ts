@@ -172,6 +172,34 @@ describe('formatearEnviado', () => {
   });
 });
 
+describe('la tarjeta de contacto de la derivación (T47)', () => {
+  const CON_TARJETA: MensajeParaMandar = {
+    texto: 'Esto te lo resuelve mejor el barbero: escribile al 543415559001.',
+    contacto: { nombre: 'Nico', telefono: '543415559001' },
+  };
+
+  it('se dibuja, con el nombre y el teléfono que van en la tarjeta', () => {
+    const salida = formatearEnviado('543415558002', CON_TARJETA);
+
+    expect(salida).toContain('tarjeta');
+    expect(salida).toContain('Nico');
+    expect(salida).toContain('543415559001');
+  });
+
+  it('dice que sale como un segundo mensaje', () => {
+    // Es la única forma de verlo: el payload `contacts` no tiene cuerpo, así
+    // que el texto y la tarjeta son dos envíos y en el teléfono se leen como
+    // dos globos.
+    expect(formatearEnviado('543415558002', CON_TARJETA)).toMatch(/segundo mensaje/i);
+  });
+
+  it('no mide el cuerpo contra el tope de un interactivo', () => {
+    // Una tarjeta no es un mensaje interactivo: el tope de 1024 del cuerpo no
+    // le aplica, y medirlo ahí diría que hay un límite donde no hay ninguno.
+    expect(formatearEnviado('543415558002', CON_TARJETA)).not.toContain('el cuerpo');
+  });
+});
+
 describe('formatearResultado', () => {
   it('un mensaje repetido dice que no se volvió a procesar', () => {
     const salida = formatearResultado({ tipo: 'duplicado' });

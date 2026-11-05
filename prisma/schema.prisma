@@ -19,6 +19,7 @@ model Barberia {
   telefono              String @unique // número del negocio en la Cloud API
   whatsappPhoneNumberId String @unique // lo manda Meta en cada webhook: enruta a este inquilino
   telefonoAdmin         String // teléfono personal del barbero
+  nombreBarbero         String? // con quién habla el cliente derivado (RF-6.3)
   direccion             String
   zonaHoraria           String @default("America/Argentina/Cordoba")
 

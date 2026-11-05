@@ -34,6 +34,21 @@ describe('Barberia', () => {
     }
   });
 
+  /**
+   * RF-6.3: la tarjeta de contacto de la derivación necesita un
+   * `formatted_name`, y hasta T47 **ninguna columna tenía el nombre del
+   * barbero**: `nombre` es el del local.
+   *
+   * Es `String?` y no obligatoria a propósito. Una barbería cargada sin el
+   * nombre tiene que poder derivar igual —la tarjeta cae al nombre del
+   * local—: quedarse sin tarjeta justo cuando se deriva sería el peor
+   * momento para fallar. Que el piloto sí lo tenga lo garantiza el seed,
+   * que exige la variable de entorno.
+   */
+  it('guarda el nombre del barbero, que es opcional', () => {
+    expect(barberia).toMatch(/nombreBarbero\s+String\?/);
+  });
+
   it('enruta el webhook por el identificador del número, que es único', () => {
     expect(barberia).toMatch(/whatsappPhoneNumberId\s+String\s+@unique/);
   });
