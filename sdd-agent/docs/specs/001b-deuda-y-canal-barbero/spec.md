@@ -51,7 +51,7 @@ Misma notación EARS que la 001. Los RF de esta spec conviven con los de la 001;
 
 ### RF-5 Cierre de derivaciones
 - RF-5.1 Cuando el barbero indica que ya atendió a un cliente derivado, el sistema deberá levantar la derivación y volver a responderle a ese cliente.
-- RF-5.2 El sistema deberá mantener el levantamiento automático por tiempo (RF-6.4 de la 001) como respaldo, para que una derivación nunca quede abierta para siempre.
+- RF-5.2 El sistema deberá mantener el levantamiento automático por tiempo (RF-6.6 de la 001) como respaldo, para que una derivación nunca quede abierta para siempre.
 - RF-5.3 Si el barbero pregunta qué conversaciones están derivadas, entonces el sistema deberá listarlas con nombre, número y hace cuánto esperan.
 
 > **Relay de mensajes (fuera de alcance por ahora).** Se evaluó que el barbero le dictara mensajes al agente para que este los reenviara desde el número del negocio. Se descartó para el MVP: la derivación entrega el contacto del barbero y la conversación sigue directamente entre ellos (RF-6.3 de la 001). Queda anotado por si más adelante se quiere un solo número de cara al cliente.
