@@ -5,6 +5,7 @@ import {
   abrirConversacion,
   contarRepregunta,
   derivar,
+  reiniciarRepreguntas,
   guardarHorariosOfrecidos,
   guardarPropuesta,
   marcarTurnoOfrecido,
@@ -354,6 +355,22 @@ describe('state.ts', () => {
       await Promise.all([contarRepregunta(prisma, id), contarRepregunta(prisma, id)]);
 
       expect((await fila(id)).repreguntas).toBe(2);
+    });
+
+    pruebaConBase('reiniciar la deja en cero sin tocar nada más', async () => {
+      // La racha se corta cuando la conversación avanza (RF-6.2, T48). Lo que
+      // no puede hacer es llevarse puesta la derivación ni la propuesta: es
+      // el mismo descuido que el reseteo por sesión tiene prohibido.
+      const hasta = new Date(AHORA.getTime() + HORA);
+      const id = await conversacionEnCurso({ derivadaHasta: hasta, repreguntas: 7 });
+
+      await reiniciarRepreguntas(prisma, id);
+
+      const guardada = await fila(id);
+      expect(guardada.repreguntas).toBe(0);
+      expect(guardada.derivadaHasta).toEqual(hasta);
+      expect(guardada.turnoOfrecido).toBe(true);
+      expect(guardada.propuesta).not.toBeNull();
     });
 
     pruebaConBase('no toca nada más de la conversación', async () => {

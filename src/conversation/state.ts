@@ -170,6 +170,25 @@ export async function contarRepregunta(
   return repreguntas;
 }
 
+/**
+ * Vuelve el contador a cero porque la conversación avanzó (RF-6.2, T48): el
+ * tope es de intercambios **seguidos** sin avanzar, no de intercambios por
+ * sesión. Quién decide que avanzó es el orquestador, que es el único que ve qué
+ * pasó en el ciclo.
+ *
+ * No toca nada más, y en particular no toca `derivadaHasta`: es el mismo
+ * descuido que el reseteo por sesión tiene prohibido.
+ */
+export async function reiniciarRepreguntas(
+  db: BaseConversaciones,
+  conversacionId: string,
+): Promise<void> {
+  await db.conversacion.update({
+    where: { id: conversacionId },
+    data: { repreguntas: 0 },
+  });
+}
+
 /** Deja dicho que ya se le ofreció un turno y no se insiste (RF-6.10). */
 export async function marcarTurnoOfrecido(
   db: BaseConversaciones,

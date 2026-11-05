@@ -35,7 +35,7 @@ model Barberia {
 
   // Conversación
   horasDerivacion Int @default(12)
-  maxRepreguntas  Int @default(2)
+  maxRepreguntas  Int @default(10)
 
   createdAt DateTime @default(now())
 

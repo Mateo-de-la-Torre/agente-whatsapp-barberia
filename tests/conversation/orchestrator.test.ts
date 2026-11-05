@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RESULTADO_DERIVADA } from '../../src/agent/executors/derivar';
+import { RESULTADO_ARGUMENTOS_INVALIDOS } from '../../src/agent/executors';
 import {
   TEXTO_ADMINISTRADOR,
   TEXTO_ERROR,
@@ -705,6 +706,181 @@ describe('orchestrator.ts', () => {
       expect(await resultado).toEqual({ tipo: 'derivada' });
       expect(puertosDelCiclo.enviar).not.toHaveBeenCalled();
       expect(await transcripciones()).toHaveLength(1);
+    });
+  });
+
+  /**
+   * El único camino automático de derivación (RF-6.2).
+   *
+   * El tope del piloto es 10 y acá se baja a propósito: lo que se prueba es
+   * la regla y no el número, y diez ciclos por test serían diez veces el
+   * tiempo contra Postgres y Redis. Que el número salga de la fila de la
+   * barbería lo fija `repreguntas.test.ts`.
+   */
+  describe('la derivación por insistencia (RF-6.2)', () => {
+    const AVISO = { texto: 'Te va a escribir un cliente.' };
+
+    const derivando: Ejecutor = () =>
+      Promise.resolve({
+        resultado: 'DERIVADA',
+        texto: 'Esto te lo resuelve mejor el barbero: escribile al 543415559001.',
+        contacto: { nombre: 'Nico', telefono: '543415559001' },
+        aviso: { telefono: ADMIN, mensaje: AVISO },
+      });
+
+    const TEXTO_DEL_MODELO = 'No te entendí, ¿me lo escribís de otra forma?';
+    const sinEntender = () =>
+      agenteQueDecide({ tipo: 'respuesta', origen: 'claude', texto: TEXTO_DEL_MODELO });
+
+    const topeEn = (maxRepreguntas: number) =>
+      prisma.barberia.update({ where: { id: ids.barberia }, data: { maxRepreguntas } });
+
+    const contador = async () =>
+      (
+        await prisma.conversacion.findFirstOrThrow({
+          where: { barberiaId: ids.barberia },
+          select: { repreguntas: true },
+        })
+      ).repreguntas;
+
+    const transcripciones = () =>
+      prisma.transcripcionConversacion.findMany({ where: { barberiaId: ids.barberia } });
+
+    beforeEach(async () => {
+      if (hayBase) await topeEn(2);
+    });
+
+    afterEach(async () => {
+      // El valor por defecto del esquema, para que los demás describes no
+      // hereden un tope de dos y deriven sin pedirlo.
+      if (hayBase) await topeEn(10);
+    });
+
+    it('el código con el que el ciclo reconoce los argumentos inválidos es el del despachador', () => {
+      expect(RESULTADO_ARGUMENTOS_INVALIDOS).toBe('ARGUMENTOS_INVALIDOS');
+    });
+
+    prueba('un intercambio antes del tope, el agente sigue contestando', async () => {
+      await llegaUnMensaje('mmm');
+
+      const { puertosDelCiclo, resultado } = correr({ agente: sinEntender() });
+
+      expect((await resultado).tipo).toBe('respondido');
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, {
+        resultado: 'ok',
+        texto: TEXTO_DEL_MODELO,
+      });
+      expect(await contador()).toBe(1);
+    });
+
+    prueba('al llegar al tope deriva en vez de seguir respondiendo', async () => {
+      await llegaUnMensaje('mmm');
+      await correr({ agente: sinEntender() }).resultado;
+
+      await llegaUnMensaje('eso', `wamid.${Date.now()}-2`);
+      const ejecutar = vi.fn(derivando);
+      const { puertosDelCiclo, resultado } = correr(
+        { agente: sinEntender(), ejecutar },
+        { sesionNueva: false },
+      );
+
+      expect((await resultado).tipo).toBe('respondido');
+      // La decisión que se ejecuta no es la del modelo: es la derivación que
+      // armó el ciclo, y pasa por el ejecutor de siempre.
+      const llamadas = ejecutar as ReturnType<typeof vi.fn>;
+      expect(llamadas.mock.calls[0]?.[0]).toMatchObject({
+        tipo: 'funcion',
+        funcion: 'derivar_a_humano',
+      });
+      // Y el texto del modelo no sale: RF-6.2 dice *en vez de seguir
+      // respondiendo*, no *además de*.
+      expect(puertosDelCiclo.enviar).not.toHaveBeenCalledWith(
+        CLIENTE,
+        expect.objectContaining({ texto: TEXTO_DEL_MODELO }),
+      );
+      // Dos ciclos, dos filas, y la del segundo dice que se derivó. Sin
+      // `orderBy` no hay orden garantizado, así que se mira el conjunto.
+      const funciones = (await eventos()).map((fila) => fila.funcion);
+      expect(funciones).toHaveLength(2);
+      expect(funciones).toContain('derivar_a_humano');
+    });
+
+    prueba('la derivación por insistencia deja tarjeta, aviso y transcripción', async () => {
+      // No duplica nada de T47: al pasar por el mismo ejecutor, los tres
+      // efectos salen solos. Si el ciclo armara su propio mensaje, el cliente
+      // se quedaría sin la tarjeta y el barbero sin el aviso.
+      await topeEn(1);
+      await llegaUnMensaje('mmm');
+
+      const { puertosDelCiclo, resultado } = correr({
+        agente: sinEntender(),
+        ejecutar: derivando,
+      });
+      await resultado;
+
+      const enviar = puertosDelCiclo.enviar as ReturnType<typeof vi.fn>;
+      expect(enviar).toHaveBeenCalledTimes(2);
+      expect(enviar.mock.calls[0]?.[1]).toMatchObject({
+        contacto: { nombre: 'Nico', telefono: '543415559001' },
+      });
+      expect(enviar.mock.calls[1]).toEqual([ADMIN, AVISO]);
+      expect(await transcripciones()).toHaveLength(1);
+    });
+
+    prueba('después de derivar, el contador queda en cero', async () => {
+      // Si quedara en el tope, el primer mensaje después de que la derivación
+      // se levanta volvería a derivar al instante. Y pasa de verdad: la sesión
+      // de Redis dura 48 h deslizantes y la derivación 12 h, así que el
+      // reseteo por sesión nueva no alcanza para limpiarlo.
+      await topeEn(1);
+      await llegaUnMensaje('mmm');
+
+      await correr({ agente: sinEntender(), ejecutar: derivando }).resultado;
+
+      expect(await contador()).toBe(0);
+    });
+
+    prueba('una función que corrió reinicia la racha', async () => {
+      // RF-6.2 dice *sigue sin avanzar*: hacen falta intercambios seguidos.
+      // El que sacó turno y después pregunta diez cosas no se tiene que
+      // acercar al tope.
+      await topeEn(3);
+      await llegaUnMensaje('mmm');
+      await correr({ agente: sinEntender() }).resultado;
+      expect(await contador()).toBe(1);
+
+      await llegaUnMensaje('queria un corte', `wamid.${Date.now()}-2`);
+      await correr({}, { sesionNueva: false }).resultado;
+
+      expect(await contador()).toBe(0);
+    });
+
+    prueba('un ARGUMENTOS_INVALIDOS suma, porque el cliente recibió una repregunta', async () => {
+      // Lo que el cliente ve es *No me quedó claro eso último*, igual que
+      // cuando el modelo repregunta: el contador mide la conversación que no
+      // avanza, no de quién es la culpa (`plan.md`).
+      await topeEn(3);
+      await llegaUnMensaje('para un alisado');
+      const ejecutar: Ejecutor = () =>
+        Promise.resolve({ resultado: 'ARGUMENTOS_INVALIDOS', texto: 'No me quedó claro.' });
+
+      await correr({ ejecutar }).resultado;
+
+      expect(await contador()).toBe(1);
+    });
+
+    prueba('un atajo no suma: el cliente tocó un botón y eso avanza', async () => {
+      await llegaUnMensaje('Confirmar');
+      const agente = agenteQueDecide({
+        tipo: 'funcion',
+        origen: 'atajo',
+        funcion: 'confirmar_turno',
+        argumentos: {},
+      });
+
+      await correr({ agente }, { idRespuesta: 'confirmar' }).resultado;
+
+      expect(await contador()).toBe(0);
     });
   });
 

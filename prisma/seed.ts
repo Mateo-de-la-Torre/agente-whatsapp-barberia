@@ -65,7 +65,7 @@ const BARBERIA = {
   pctPenalidadCancelacion: 50,
   pctPenalidadNoShow: 100,
   horasDerivacion: 12,
-  maxRepreguntas: 2,
+  maxRepreguntas: 10,
 };
 
 /** Primer turno del día. Toda la grilla se calcula desde acá. */

@@ -50,7 +50,7 @@ describe('datos del piloto', () => {
     expect(b.pctPenalidadCancelacion).toBe(50);
     expect(b.pctPenalidadNoShow).toBe(100);
     expect(b.horasDerivacion).toBe(12);
-    expect(b.maxRepreguntas).toBe(2);
+    expect(b.maxRepreguntas).toBe(10);
   });
 
   // El valor de relleno "pendiente-de-meta" dejaba roto el enrutamiento de

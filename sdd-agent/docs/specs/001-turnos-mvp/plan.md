@@ -63,7 +63,7 @@ Se respeta el mapa de `AGENTS.md`. `[nuevo]` se crea, `[completar]` ya existe co
 
 ### La sesión: qué es y para qué
 
-`Conversacion` es **una fila por cliente, para siempre**. Eso crea un problema con los campos que cuentan cosas: si `repreguntas` llega a 2 y la conversación se deriva, a las 12 horas la derivación se levanta (RF-6.6) pero el contador sigue en 2, y el próximo mensaje de ese cliente deriva al instante sin repreguntar nada — queda derivado para siempre. Lo mismo con `turnoOfrecido`: se prende cuando pregunta un precio y, tres meses después, el agente ya no le ofrece el turno porque la bandera nunca se apagó.
+`Conversacion` es **una fila por cliente, para siempre**. Eso crea un problema con los campos que cuentan cosas: si `repreguntas` llega al tope y la conversación se deriva, a las 12 horas la derivación se levanta (RF-6.6) pero el contador sigue arriba, y el próximo mensaje de ese cliente deriva al instante sin repreguntar nada — queda derivado para siempre. La sesión de abajo **no alcanza** para eso, porque dura 48 h y la derivación 12: lo que lo cierra es que **la racha se reinicia cuando se deriva** (T48). Lo mismo con `turnoOfrecido`: se prende cuando pregunta un precio y, tres meses después, el agente ya no le ofrece el turno porque la bandera nunca se apagó.
 
 Hace falta una noción de **sesión**, y no se inventa un reloj nuevo: la define el historial de Redis, que ya vence a las 48 horas de inactividad.
 
@@ -129,7 +129,7 @@ model Barberia {
   pctPenalidadCancelacion  Int @default(50)
   pctPenalidadNoShow       Int @default(100)
   horasDerivacion          Int @default(12)
-  maxRepreguntas           Int @default(2)
+  maxRepreguntas           Int @default(10)
 }
 ```
 
@@ -801,7 +801,7 @@ Base de prueba efímera, Prisma real, Claude y WhatsApp simulados.
 - Cancelación tardía → turno con penalidad aplicada y monto (prueba 4 del brief).
 - Barbería sin servicios → `NEGOCIO_SIN_CONFIGURAR` y aviso al barbero (prueba 10).
 - Pregunta por el precio de un corte → responde el precio y ofrece el turno en el mismo mensaje, sin pedir nombre ni mostrar la lista de servicios (RF-6.8, RF-1.1).
-- **Sesión vencida:** un cliente con `repreguntas = 2` y `turnoOfrecido = true` cuyo historial de Redis expiró vuelve a arrancar en cero y es atendido con normalidad; su `derivadaHasta`, en cambio, no se toca (RF-6.2, RF-6.5, RF-6.10).
+- **Sesión vencida:** un cliente con `repreguntas` en el tope y `turnoOfrecido = true` cuyo historial de Redis expiró vuelve a arrancar en cero y es atendido con normalidad; su `derivadaHasta`, en cambio, no se toca (RF-6.2, RF-6.5, RF-6.10).
 - Derivación → conversación marcada, sin efectos sobre la agenda (prueba 7); a las 12 h se levanta sola.
 
 ### Evaluación del modelo — aparte de los tests

@@ -7,8 +7,15 @@ import {
 } from './historial';
 import type { AvisoAParte, MensajeAlCliente, MensajeParaMandar } from '../messages/mensaje';
 import { RESULTADO_DERIVADA } from '../agent/executors/derivar';
+import { RESULTADO_ARGUMENTOS_INVALIDOS } from '../agent/executors';
 import { clasificarRemitente, type BarberiaDelMensaje } from './remitente';
-import { abrirConversacion, type EstadoConversacion } from './state';
+import { contarYDecidir, type BaseDeRepreguntas } from './repreguntas';
+import {
+  abrirConversacion,
+  contarRepregunta,
+  reiniciarRepreguntas,
+  type EstadoConversacion,
+} from './state';
 import {
   MOTIVO_DERIVACION,
   volcarTranscripcion,
@@ -42,7 +49,8 @@ import {
 
 /** Lo único que el ciclo necesita de Prisma. */
 export type BaseDelCiclo = Pick<PrismaClient, 'cliente' | 'conversacion' | 'eventoAgente'> &
-  BaseDeTranscripciones;
+  BaseDeTranscripciones &
+  BaseDeRepreguntas;
 
 /**
  * Quién tomó la decisión. No hace falta para funcionar: existe para que el
@@ -223,6 +231,25 @@ export async function ejecutarCiclo(
     };
 
     decision = await agente(contexto);
+
+    // RF-6.2: si la conversación no avanza, en algún momento la mira una
+    // persona. Es el único camino automático de derivación, y se chequea
+    // **después** de que el agente decidió y no al abrir la conversación:
+    // mirarlo antes derivaría sin leer el mensaje que tal vez es justo el que
+    // por fin dice qué quiere, y errar para afuera cuesta el turno.
+    let repreguntas = estado.repreguntas;
+    if (decision.tipo === 'respuesta') {
+      const insistencia = await contarYDecidir(db, {
+        barberiaId: barberia.id,
+        conversacionId: estado.id,
+        origen: decision.origen,
+      });
+      repreguntas = insistencia.repreguntas;
+      // El texto del modelo no se manda: RF-6.2 dice *en vez de seguir
+      // respondiendo*, no *además de*.
+      if (insistencia.derivacion !== null) decision = insistencia.derivacion;
+    }
+
     const mensaje: MensajeAlCliente =
       decision.tipo === 'respuesta'
         ? { resultado: 'ok', texto: decision.texto }
@@ -236,14 +263,16 @@ export async function ejecutarCiclo(
     await enviar(telefono, mensaje);
     respondido = true;
 
-    // Los dos efectos que **no** son para el cliente, y por eso van acá: el
-    // intercambio a Postgres cuando la conversación se derivó (T47) y el
+    // Los tres efectos que **no** son para el cliente, y por eso van acá: el
+    // intercambio a Postgres cuando la conversación se derivó (T47), el
     // mensaje que ese ejecutor haya dejado para otro número —hoy, el aviso al
-    // barbero (RF-6.4)—. Los dos best-effort: ver `volcar` y `avisarAlOtro`.
+    // barbero (RF-6.4)— y el contador de RF-6.2, que recién acá sabe si la
+    // conversación avanzó. Los tres best-effort: ver `volcar`.
     if (resultado === RESULTADO_DERIVADA) {
       await volcar(db, { barberiaId: barberia.id, conversacionId: estado.id, mensajes });
     }
     await avisarAlOtro(enviar, mensaje.aviso);
+    await ajustarRacha(db, estado.id, { decision, resultado, repreguntas });
 
     // Si hubo función, al historial va la llamada completa y no solo el texto:
     // es lo que le dice al modelo, en el mensaje siguiente, que la herramienta
@@ -334,6 +363,39 @@ async function avisarAlOtro(enviar: Enviar, aviso: AvisoAParte | undefined): Pro
     await enviar(aviso.telefono, aviso.mensaje);
   } catch (error) {
     console.warn('[orchestrator] no se le pudo avisar al barbero de la derivación', error);
+  }
+}
+
+/**
+ * El contador de RF-6.2, una vez que se sabe qué pasó: una función que corrió
+ * **corta la racha**, y una que no se ejecutó por argumentos inválidos la
+ * suma —el cliente recibió una repregunta igual, y de quién es la culpa no es
+ * algo que él vea—. Las repreguntas del modelo ya se contaron antes de
+ * ejecutar: ahí había que decidir si se derivaba en vez de contestar.
+ *
+ * El reinicio llega gratis cuando la derivación la armó el contador, y hace
+ * falta: la sesión de Redis dura 48 h deslizantes y la derivación 12 h, así que
+ * un contador que quedara en el tope volvería a derivar al instante en cuanto
+ * la derivación se levante.
+ *
+ * Best-effort y por `volcar`: si esta escritura volteara el ciclo, el job
+ * reintentaría y le mandaría otra vez el mensaje a un cliente que ya lo tiene.
+ */
+async function ajustarRacha(
+  db: BaseDelCiclo,
+  conversacionId: string,
+  ciclo: { decision: DecisionDelAgente; resultado: string; repreguntas: number },
+): Promise<void> {
+  if (ciclo.decision.tipo !== 'funcion') return;
+
+  try {
+    if (ciclo.resultado === RESULTADO_ARGUMENTOS_INVALIDOS) {
+      await contarRepregunta(db, conversacionId);
+    } else if (ciclo.repreguntas > 0) {
+      await reiniciarRepreguntas(db, conversacionId);
+    }
+  } catch (error) {
+    console.warn('[orchestrator] no se pudo ajustar el contador de repreguntas', error);
   }
 }
 
