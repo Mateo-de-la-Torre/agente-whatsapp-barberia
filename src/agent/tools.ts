@@ -201,10 +201,12 @@ export const HERRAMIENTAS_POR_NOMBRE = {
 
   derivar_a_humano: {
     descripcion:
-      'Pasa la conversación al barbero y deja de responder. Usala ante una queja, un ' +
-      'insulto, un pedido de hablar con una persona, un servicio que no está en la lista, ' +
-      'o cualquier cosa que no mapee con certeza a las otras herramientas. Nunca inventes ' +
-      'una respuesta en lugar de derivar.',
+      'Pasa la conversación al barbero y deja de responder. Es el **último recurso** y no se ' +
+      'deshace: son **dos casos** y nada más. Uno, que el cliente pida hablar con el barbero o ' +
+      'con una persona. Dos, que traiga una queja que necesite la respuesta del barbero: un ' +
+      'reclamo por un trabajo hecho o por plata. Un insulto **no es motivo**: se le contesta ' +
+      'con calma y se sigue resolviendo. Un servicio que no está en la lista tampoco: se le ' +
+      'ofrecen los que sí hay, y se deriva solo si insiste con ese.',
     argumentos: z.object({
       motivo: z
         .string()

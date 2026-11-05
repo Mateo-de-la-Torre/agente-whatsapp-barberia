@@ -321,6 +321,37 @@ describe('la cancelación (RF-5.1, RF-5.2, RF-5.3)', () => {
   });
 });
 
+describe('cuando no hay alternativas cerca (T46b)', () => {
+  /**
+   * El texto prometía *"te paso con el barbero"* y **nadie derivaba**: lo
+   * compone `buscar_disponibilidad` o `preparar_turno`, que no derivan. El
+   * cliente leía que lo pasaban con el barbero y al mensaje siguiente le
+   * contestaba el agente igual. Lo encontró la pasada adversaria de T46b, al
+   * pedir un turno para una fecha lejana.
+   */
+  const sinNada: SalidaDeUnEjecutor = {
+    resultado: 'SLOT_NO_VALIDO',
+    porque: 'fuera_de_la_ventana',
+    servicio: CORTE,
+    horarios: [],
+  };
+
+  it('no promete una derivación que no va a pasar', () => {
+    const t = texto(sinNada);
+
+    expect(t).not.toMatch(/te paso con el barbero|te atiende él/i);
+  });
+
+  it('le deja la salida abierta, que es lo único que le queda', () => {
+    expect(texto(sinNada)).toMatch(/otro día|otro horario/i);
+  });
+
+  it('y sigue diciendo que no hay nada cerca', () => {
+    // La parte que no cambia: no inventarle un horario que no existe.
+    expect(texto(sinNada)).toMatch(/nada cerca/i);
+  });
+});
+
 describe('los códigos que ofrecen alternativas', () => {
   it('cuando hay horarios, los muestra', () => {
     const t = texto({ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: HORARIOS });
@@ -329,10 +360,18 @@ describe('los códigos que ofrecen alternativas', () => {
     expect(t).toContain('14:40');
   });
 
-  it('cuando no queda nada, no inventa y deriva', () => {
-    // Principio 3: nunca inventar disponibilidad. Sin alternativas reales, la
-    // única salida honesta es el barbero.
-    expect(texto({ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: [] })).toMatch(/barbero/i);
+  it('cuando no queda nada, no inventa ninguno', () => {
+    // Principio 3: nunca inventar disponibilidad. Esa mitad no cambió.
+    //
+    // La que cambió es el final: este test pedía que el texto nombrara al
+    // barbero, porque la idea era que ese caso derivara. **Nunca derivó:** lo
+    // compone `buscar_disponibilidad` o `preparar_turno`, que no tienen
+    // derivación, así que el mensaje prometía algo que no pasaba (T46b). Y con
+    // la política de RF-6.1 tampoco correspondería.
+    const t = texto({ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: [] });
+
+    expect(t).toMatch(/nada cerca/i);
+    expect(t).not.toMatch(/14:00|14:40/);
   });
 });
 
@@ -437,13 +476,15 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
     }
   });
 
-  it('cuando no queda nada no se ofrece otro día: se derivó', () => {
-    // Ofrecerle "decime otro día" después de haberlo mandado con el barbero
-    // sería pedirle que siga hablando con quien ya dejó de responderle.
+  it('cuando no queda nada SÍ se ofrece otro día (T46b)', () => {
+    // Al revés de lo que pedía antes, y por un motivo: la premisa era "ya lo
+    // mandamos con el barbero, no le pidamos que siga hablando". Pero no se lo
+    // mandaba con nadie —el ejecutor no deriva—, así que el cliente quedaba
+    // con un mensaje que no le ofrecía nada y con una derivación inventada.
     const t = texto({ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: [] });
 
-    expect(t).toMatch(/barbero/i);
-    expect(t).not.toMatch(/me fijo/i);
+    expect(t).not.toMatch(/barbero/i);
+    expect(t).toMatch(/me fijo/i);
   });
 
   it('la fecha fuera de ventana dice el último día en palabras', () => {

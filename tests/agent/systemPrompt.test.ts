@@ -317,13 +317,6 @@ describe('cómo conversa', () => {
     expect(promptDeFunes()).toMatch(/no inventes|nunca inventes/i);
   });
 
-  it('dice cuándo dejar de intentar y derivar', () => {
-    const prompt = promptDeFunes();
-
-    expect(prompt).toMatch(/queja|insulto|hablar con/i);
-    expect(prompt).toMatch(/derivá|derivar/i);
-  });
-
   it('al derivar, le pide las palabras del cliente y no su interpretación', () => {
     // El motivo lo lee el barbero, y a veces para resolver un problema de
     // plata. En la primera prueba real, ante "te di 20 lucas y no me diste el
@@ -333,6 +326,116 @@ describe('cómo conversa', () => {
     const prompt = promptDeFunes();
 
     expect(prompt).toMatch(/palabras del cliente|lo que dijo|no agregues|sin agregar/i);
+  });
+});
+
+describe('cuándo derivar y cuándo no (RF-6.1, RF-6.1b, RF-6.11)', () => {
+  /**
+   * Estos tests miran **en qué bullet** cae cada caso, y no si una palabra
+   * está en alguna parte del prompt.
+   *
+   * El que había antes afirmaba `/queja|insulto|hablar con/` y
+   * `/derivá|derivar/`, y pasaba **igual con la política vieja y con la
+   * nueva**: las dos nombran esas palabras. La política vieja metía los
+   * cuatro motivos en una sola frase, que es justo lo que hacía que a
+   * *"¿cuánto sale el alisado japonés?"* el agente derivara en el primer
+   * mensaje (T39) y que a *"para un alisado"* derivara como respuesta a su
+   * propia pregunta (T40). Lo que hay que fijar es la separación.
+   */
+  function bulletCon(fragmento: RegExp): string {
+    const bullets = promptDeFunes().split('\n- ');
+    const encontrado = bullets.filter((bullet) => fragmento.test(bullet));
+
+    expect(encontrado, `bullets que matchean ${String(fragmento)}`).toHaveLength(1);
+
+    return encontrado[0] ?? '';
+  }
+
+  it('los dos motivos inmediatos son dos, y están juntos (RF-6.1)', () => {
+    const inmediato = bulletCon(/de inmediato/i);
+
+    expect(inmediato).toMatch(/hablar con/i);
+    expect(inmediato).toMatch(/queja/i);
+  });
+
+  it('el insulto NO está en el bullet que manda derivar (RF-6.1b)', () => {
+    // Este es el test que el viejo no hacía, y el que la política vieja
+    // rompía: ahí el insulto vivía en la misma frase que "derivá".
+    expect(bulletCon(/de inmediato/i)).not.toMatch(/insult/i);
+  });
+
+  it('un servicio que no está tampoco (RF-6.11)', () => {
+    expect(bulletCon(/de inmediato/i)).not.toMatch(/no está en la lista/i);
+  });
+
+  it('ante un insulto contesta cordial y sigue resolviendo (RF-6.1b)', () => {
+    const sinDerivar = bulletCon(/insult/i);
+
+    expect(sinDerivar).toMatch(/no te des por aludido|cordial/i);
+    expect(sinDerivar).toMatch(/seguí resolviendo|seguir resolviendo/i);
+  });
+
+  it('al servicio que no existe le ofrece los que sí hay, y deriva si insiste', () => {
+    const sinDerivar = bulletCon(/insult/i);
+
+    expect(sinDerivar).toMatch(/no se hace|no lo hac/i);
+    expect(sinDerivar).toMatch(/insiste/i);
+  });
+
+  it('los precios de esa oferta no salen de la lista del prompt (T46)', () => {
+    // Nombrar los servicios desde el contexto está bien; copiar un precio no.
+    expect(bulletCon(/insult/i)).toMatch(/precios? los? (pasa|da) la herramienta|sin precios/i);
+  });
+
+  it('dice que derivar no se deshace, que es el motivo de todo esto', () => {
+    // La asimetría es el argumento entero: equivocarse hacia adentro cuesta un
+    // mensaje de más y hacia afuera cuesta el turno.
+    expect(promptDeFunes()).toMatch(/último recurso/i);
+    expect(promptDeFunes()).toMatch(/no se deshace|hasta que vence|dejás de contestar/i);
+  });
+
+  it('no fija un número de repreguntas (RNF-3)', () => {
+    // Decía "repreguntá una vez. Si sigue sin quedar claro, derivá", que
+    // contradice RF-6.2. El tope es configuración de la barbería
+    // (`maxRepreguntas`) y lo aplica el código, en T48: acá no va ninguna
+    // cifra, ni la vieja ni la nueva.
+    const prompt = promptDeFunes();
+
+    expect(prompt).not.toMatch(/repregunt\w*\s+(una|dos|tres|\d+)\s+ve(z|ces)/i);
+    expect(prompt).toMatch(/margen/i);
+  });
+});
+
+describe('la ventana de reserva es contexto, no una cuenta del modelo (RF-2.17)', () => {
+  it('le dice que no calcule él si un día entra', () => {
+    // Hasta acá el modelo sumaba el límite y contestaba por `respuesta_directa`,
+    // así que el `FECHA_FUERA_DE_VENTANA` del ejecutor no corría nunca. El día
+    // que el barbero pase la ventana a 30, el mensaje no puede depender de que
+    // el modelo sume bien.
+    expect(promptDeFunes()).toMatch(/no calcules/i);
+  });
+
+  it('y no le pide que le diga él hasta qué día llega', () => {
+    // Un mutante agregó *"decile hasta qué día llega"* **sin sacar** el "no
+    // calcules", y el test de arriba pasó: afirmaba sobre el prompt entero una
+    // cosa que se puede contradecir en la frase siguiente. Decir hasta qué día
+    // llega **es** la cuenta: es una fecha, no el largo de la ventana.
+    expect(promptDeFunes()).not.toMatch(
+      /(decile|avisale|contestale|informále)[^.]{0,40}(hasta|límite)/i,
+    );
+  });
+
+  it('le dice que pase igual el día que el cliente pida', () => {
+    // Es la mitad que hace que el código conteste: sin la fecha, no hay
+    // ejecutor que pueda decir que está fuera de la ventana.
+    expect(promptDeFunes()).toMatch(/pasalo igual|pasá el día igual/i);
+  });
+
+  it('los números siguen estando, porque "¿hasta cuándo?" no tiene ejecutor', () => {
+    // La distinción: lo que no resuelve solo es **la fecha pedida**. A
+    // "¿hasta cuándo se puede reservar?" no hay herramienta a la que llamar, y
+    // el número salió de `Barberia`: contestarlo no es inventar nada.
+    expect(promptDeFunes()).toContain('14 días');
   });
 });
 

@@ -443,7 +443,54 @@ describe('cancelar_turno: lo que se acepta antes de ejecutar', () => {
 });
 
 describe('derivar_a_humano: lo que se acepta antes de ejecutar', () => {
-  const { argumentos } = HERRAMIENTAS_POR_NOMBRE.derivar_a_humano;
+  const { argumentos, descripcion } = HERRAMIENTAS_POR_NOMBRE.derivar_a_humano;
+
+  /**
+   * La descripción se prueba igual que la de `listar_servicios` (T35): es la
+   * que le dice al modelo **cuándo** usar la herramienta, y la de acá decía
+   * "una queja, un insulto, un pedido de hablar con una persona, un servicio
+   * que no está en la lista, o cualquier cosa que no mapee con certeza". Los
+   * cuatro motivos en una frase, y después una puerta abierta: con eso, a
+   * *"¿cuánto sale el alisado japonés?"* derivar en el primer mensaje era lo
+   * correcto (T39).
+   */
+  it('dice que es el último recurso y que no se deshace (RF-6.1b)', () => {
+    expect(descripcion).toMatch(/último recurso/i);
+    expect(descripcion).toMatch(/no se deshace|deja de responder/i);
+  });
+
+  it('nombra los dos motivos y nada más (RF-6.1)', () => {
+    expect(descripcion).toMatch(/hablar con/i);
+    expect(descripcion).toMatch(/queja/i);
+    expect(descripcion).toMatch(/dos (casos|motivos)/i);
+  });
+
+  it('ya no deja la puerta abierta del "cualquier cosa"', () => {
+    // Era la frase más amplia de las dos descripciones, y la que convertía
+    // cualquier duda del modelo en una derivación.
+    expect(descripcion).not.toMatch(/cualquier cosa/i);
+    expect(descripcion).not.toMatch(/no mapee/i);
+  });
+
+  it('dice que el insulto NO es motivo', () => {
+    // Lo dice en la herramienta además del prompt a propósito: la
+    // descripción viaja en cada llamada y es la que el modelo lee al decidir.
+    expect(descripcion).toMatch(/insulto \*\*no es motivo\*\*|insulto no es motivo/i);
+  });
+
+  it('dice que el servicio que no está tampoco, y lo dice ahí (RF-6.11)', () => {
+    // La aserción va pegada a la frase y no sobre la descripción entera: un
+    // mutante cambió esta frase por *"se deriva igual"* y el test pasaba, porque
+    // el "no es motivo" del insulto seguía estando más arriba.
+    expect(descripcion).toMatch(/no está en la lista (tampoco|no es motivo)/i);
+  });
+
+  it('habla de derivar una sola vez, y es la condicionada', () => {
+    // La forma estructural del mismo reclamo: si aparece dos veces, una de las
+    // dos está mandando derivar sin condición.
+    expect(descripcion.match(/deriv\w+/gi) ?? []).toHaveLength(1);
+    expect(descripcion).toMatch(/deriva solo si insiste/i);
+  });
 
   it('toma el motivo y lo recorta', () => {
     expect(argumentos.parse({ motivo: ' el cliente está enojado ' })).toEqual({

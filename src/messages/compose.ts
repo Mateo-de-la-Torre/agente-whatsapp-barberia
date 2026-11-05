@@ -439,14 +439,20 @@ function juntar(lineas: (string | null)[]): string {
 }
 
 /**
- * Lo que queda cuando el horario pedido no se puede. Sin alternativas, no se
- * miente: se deriva, y **no** se cierra con la salida abierta —ofrecerle "decime
- * otro día" a quien acabamos de mandar con el barbero sería pedirle que siga
- * hablando con quien ya dejó de responderle.
+ * Lo que queda cuando el horario pedido no se puede.
+ *
+ * **Sin alternativas cerca, no se promete una derivación —T46b, 2026-11-04.**
+ * Este texto decía "te paso con el barbero" y **nadie derivaba**: quien lo
+ * compone es `buscar_disponibilidad` o `preparar_turno`, que no tienen
+ * derivación ninguna, así que el cliente leía que lo pasaban con el barbero y
+ * al mensaje siguiente le contestaba el agente igual. Lo encontró la pasada
+ * adversaria de T46b. Y con la política nueva tampoco correspondería: no tener
+ * horarios cerca no es ninguno de los dos motivos de RF-6.1. Lo que va es
+ * decirle la verdad y dejarle la salida abierta, que es lo único que le queda.
  */
 function conLoQueHay(horarios: HorarioOfrecido[], contexto: ContextoDelTexto): string {
   return horarios.length === 0
-    ? 'Y no me queda nada cerca, así que te paso con el barbero.'
+    ? `Y no me queda nada cerca. ${SALIDA_ABIERTA}`
     : ofreciendo('Lo que tengo:', horarios, contexto);
 }
 
