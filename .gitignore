@@ -10,3 +10,7 @@ dist
 
 # Índice del grafo del código (herramienta local): se regenera solo.
 .codebase-memory/
+
+# Datos exportados (T49): nombres y teléfonos de clientes de verdad.
+# Son del barbero, no del repositorio.
+/export/

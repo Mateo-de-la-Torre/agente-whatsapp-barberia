@@ -18,7 +18,8 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "prisma db seed",
-    "simular": "tsx src/simulador/cli.ts"
+    "simular": "tsx src/simulador/cli.ts",
+    "exportar": "tsx src/export/cli.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.133.0",

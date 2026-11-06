@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { campoDatabaseUrl } from './env.db';
 import { validarEntorno } from './validar';
 
 /**
@@ -18,7 +19,7 @@ import { validarEntorno } from './validar';
  * en blanco y que nadie se entere hasta la primera derivación.
  */
 const esquema = z.object({
-  DATABASE_URL: z.string({ error: 'falta la cadena de conexión a Postgres' }).min(1),
+  DATABASE_URL: campoDatabaseUrl,
   BARBERIA_TELEFONO: z.string({ error: 'falta el número de WhatsApp del negocio' }).min(1),
   BARBERIA_WHATSAPP_PHONE_NUMBER_ID: z
     .string({ error: 'falta el identificador del número en Meta' })

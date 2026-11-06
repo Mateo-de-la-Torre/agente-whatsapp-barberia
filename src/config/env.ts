@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { z } from 'zod';
 import { campoAnthropicApiKey, campoAnthropicModel } from './env.claude';
+import { campoDatabaseUrl } from './env.db';
 import { campoRedisUrl } from './env.redis';
 import { validarEntorno } from './validar';
 
@@ -12,8 +13,10 @@ import { validarEntorno } from './validar';
  * no las necesita y exigírselas le impediría arrancar sin motivo.
  */
 const esquema = z.object({
-  // Infraestructura
-  DATABASE_URL: z.string({ error: 'falta la cadena de conexión a Postgres' }).min(1),
+  // Infraestructura. Los dos campos se definen en ./env.db.ts y
+  // ./env.redis.ts, que son los que usan el export y el worker: así el mensaje
+  // de lo que falta es uno solo.
+  DATABASE_URL: campoDatabaseUrl,
   REDIS_URL: campoRedisUrl,
   PORT: z.coerce.number().int().positive().default(3000),
 

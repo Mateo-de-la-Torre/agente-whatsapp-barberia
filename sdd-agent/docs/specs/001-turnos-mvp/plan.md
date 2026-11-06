@@ -54,7 +54,7 @@ Se respeta el mapa de `AGENTS.md`. `[nuevo]` se crea, `[completar]` ya existe co
 | `src/messages/compose.ts` `[nuevo]` | Arma cada mensaje saliente respetando los límites de caracteres de la plataforma. | RNF-4, RNF-5 |
 | `src/simulador/cli.ts` `[nuevo]` | Inyecta mensajes directo al orquestador y muestra lo que el agente habría enviado, sin pasar por Meta. Dos modos: interactivo, para conversar desde la consola, y por lote, para correr la suite de evaluación. | RF-6.7 |
 | `prisma/seed.ts` `[nuevo]` | Carga de los datos del piloto. Declaración compacta por servicio y día (rangos de horarios), que el seed expande, valida contra la grilla y escribe. Idempotente: se corre con `npm run prisma:seed`. | RNF-3 |
-| `src/export/exportar.ts` `[nuevo]` | Script que vuelca clientes y turnos de una barbería a CSV/JSON. | RNF-7, principio 6 |
+| `src/export/exportar.ts` `[nuevo]` | Script que vuelca clientes y turnos de una barbería a **dos CSV** (`clientes.csv` y `turnos.csv`). En T49 quedó CSV y no JSON, y con el dialecto que lee la planilla que lo abre: separador `;`, BOM y coma decimal. Alrededor, `csv.ts`, `entrada.ts` y `cli.ts`, como el simulador. | RNF-7, principio 6 |
 | `src/config/env.ts` `[completar]` | Esquema zod de todas las variables, validado al importar el módulo. Falla al arrancar con la lista de lo que falta, no cuando llega el primer mensaje. Suma `WHATSAPP_APP_SECRET`. | — |
 | `src/db/redis.ts` `[nuevo]` | Conexión ioredis compartida, más una fábrica de conexiones para BullMQ (sus workers necesitan `maxRetriesPerRequest: null`, distinto de lo que conviene para el lock). Solo conexión: ninguna lógica. | — |
 | `src/db/prisma.ts` | Ya está. Sin cambios. | — |
