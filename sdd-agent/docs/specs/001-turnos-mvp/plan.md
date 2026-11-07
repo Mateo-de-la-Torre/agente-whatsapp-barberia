@@ -85,10 +85,10 @@ El número definitivo del negocio todavía no está provisionado, y aun cuando l
 
 ```
 npm run simular                      # conversación interactiva
-npm run simular -- --lote eval.json  # la suite de evaluación completa
+npm run simular -- --lote            # la suite de evaluación completa
 ```
 
-El modo lote es lo que hace medible RF-6.7: corre los 30 y pico de mensajes de prueba, compara la función que eligió Claude contra la esperada y reporta el porcentaje y los casos fallados. Por WhatsApp real eso sería inviable.
+El modo lote es lo que hace medible RF-6.7: corre los 30 y pico de mensajes de prueba, compara la función que eligió Claude contra la esperada y reporta el porcentaje y los casos fallados. Por WhatsApp real eso sería inviable. **El conjunto quedó en T50 como módulo TypeScript (`src/eval/casos.ts`) y no como un JSON por argumento** —el motivo está en la tarea: así un nombre de función mal tipeado no compila—, así que el flag no lleva archivo. Un caso puede aceptar **más de una conducta** y puede esperar **ninguna función**, así que T51 reporta dos porcentajes: el global y el de los casos que esperan función.
 
 **2. El número de prueba de Meta.** La app de WhatsApp en Meta for Developers incluye un número de prueba gratuito que admite hasta cinco destinatarios verificados. Alcanza para toda la 001 —texto, listas, botones, tarjeta de contacto— y **no requiere ningún cambio de código**: usa el mismo `phone_number_id` y el mismo token que uno real. Por eso `whatsappPhoneNumberId` vive en la tabla `Barberia` y no en la configuración del servidor: pasar al número definitivo es cambiar una fila.
 
