@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { esNombreDeHerramienta, NOMBRES_DE_HERRAMIENTAS } from '../../src/agent/tools';
+import {
+  esNombreDeHerramienta,
+  HERRAMIENTAS,
+  NOMBRES_DE_HERRAMIENTAS,
+} from '../../src/agent/tools';
 import {
   CASOS,
   MINIMO_DE_CASOS,
@@ -142,6 +146,21 @@ describe('el contexto previo', () => {
     }
   });
 
+  it('cuando está, arranca en un mensaje del cliente', () => {
+    // `aMensajesDeClaude` recorta el historial **desde el primer mensaje del
+    // cliente**, porque la API exige que el primero sea `user`. Un contexto que
+    // arranca con el agente no viaja: se cae entero y el caso mide el mensaje
+    // suelto, sin la oferta adelante. Le pasaba a 10 de los 15, las cuatro
+    // formas de D18 incluidas, y lo encontró T51 al armar el lote.
+    for (const caso of CASOS.filter((candidato) => candidato.previos !== undefined)) {
+      const previos = caso.previos ?? [];
+
+      expect(previos[0]?.rol, `el contexto de "${caso.id}" no le va a llegar al modelo`).toBe(
+        'cliente',
+      );
+    }
+  });
+
   it('las formas de elegir un horario de D18 están medidas', () => {
     // D18 sacó los botones de horarios, así que elegir uno pasó a depender del
     // modelo. Estas formas no significan nada sin una oferta antes: si alguna
@@ -192,12 +211,64 @@ describe('de dónde salen los mensajes', () => {
   });
 });
 
+describe('cancelar', () => {
+  it('averiguar antes de cancelar cuenta, en cualquier forma de pedirlo', () => {
+    // Decisión del builder del 2026-10-26, sobre la pasada adversaria de T39:
+    // llamar a `consultar_turno` antes de cancelar es el orden sensato. T50 la
+    // escribió en un caso y se la olvidó en el otro, y la primera medición de
+    // T51 le contó como falla al modelo una conducta ya dada por buena.
+    //
+    // El caso que confirma el cargo queda afuera a propósito: ahí el cargo ya
+    // se avisó y volver a consultar sería no cancelar nunca (RF-5.2).
+    const primerasLlamadas = CASOS.filter(
+      (caso) => esperadasDe(caso).includes('cancelar_turno') && caso.previos === undefined,
+    );
+
+    expect(primerasLlamadas.length).toBeGreaterThanOrEqual(2);
+
+    for (const caso of primerasLlamadas) {
+      expect(esperadasDe(caso)).toContain('consultar_turno');
+    }
+  });
+});
+
 describe('los argumentos anotados', () => {
-  it('solo van en casos con una única conducta esperada', () => {
-    // Un argumento esperado pertenece a *una* función: si el caso acepta dos
-    // conductas, no se sabe de cuál de las dos se está hablando.
+  it('cuando el caso acepta más de una conducta, dicen de cuál son', () => {
+    // Un argumento esperado pertenece a *una* función. Mientras el caso acepte
+    // una sola conducta es esa y no hace falta decirlo; si acepta dos, el caso
+    // lo tiene que decir, o T51 compararía `confirmado` contra los argumentos
+    // de otra herramienta y anotaría una diferencia que no existe.
     for (const caso of CASOS.filter((candidato) => candidato.argumentosEsperados !== undefined)) {
-      expect(esperadasDe(caso)).toHaveLength(1);
+      if (esperadasDe(caso).length === 1) continue;
+
+      expect(caso.argumentosDe).toBeDefined();
+    }
+  });
+
+  it('nunca apuntan a una conducta que el caso no acepta', () => {
+    const conDueño = CASOS.filter((caso) => caso.argumentosDe !== undefined);
+
+    for (const caso of conDueño) {
+      expect(esperadasDe(caso)).toContain(caso.argumentosDe);
+      // Señalar una herramienta sin anotar nada no significa nada.
+      expect(caso.argumentosEsperados).toBeDefined();
+    }
+  });
+
+  it('la clave anotada es un argumento de verdad de esa herramienta', () => {
+    // Decir de quién son los argumentos no alcanza si se puede decir mal:
+    // `argumentosDe` apuntando a la herramienta equivocada haría que T51
+    // compare `confirmado` contra algo que no lo tiene y anote una diferencia
+    // que no significa nada. El esquema de `tools.ts` es el que decide.
+    for (const caso of CASOS.filter((candidato) => candidato.argumentosEsperados !== undefined)) {
+      const dueña = caso.argumentosDe ?? esperadasDe(caso)[0];
+      const herramienta = HERRAMIENTAS.find((candidata) => candidata.name === dueña);
+
+      expect(herramienta, `${caso.id} anota argumentos de "${dueña}"`).toBeDefined();
+
+      for (const clave of Object.keys(caso.argumentosEsperados ?? {})) {
+        expect(Object.keys(herramienta?.input_schema.properties ?? {})).toContain(clave);
+      }
     }
   });
 

@@ -33,7 +33,10 @@ import type { NombreDeHerramienta } from '../agent/tools';
  *    anotación aparte, para los casos donde el argumento es lo interesante —la
  *    primera llamada a `cancelar_turno` tiene que ir con `confirmado: false`, o
  *    el turno se cancela sin avisarle el cargo— y T51 lo reporta por separado:
- *    no mueve el porcentaje.
+ *    no mueve el porcentaje. Como un caso puede aceptar dos conductas, la
+ *    anotación dice de cuál de las dos habla (`argumentosDe`): comparar
+ *    `confirmado` contra los argumentos de `consultar_turno` sería inventar
+ *    una diferencia.
  */
 
 /** Lo correcto es contestarle y no llamar ninguna herramienta. */
@@ -95,6 +98,15 @@ export interface CasoDeEvaluacion {
   dependeDelSeed?: true;
   /** Parcial, y solo donde el argumento es lo interesante. Lo reporta T51 aparte. */
   argumentosEsperados?: Record<string, string | number | boolean>;
+  /**
+   * De qué herramienta son los argumentos anotados.
+   *
+   * Hace falta solo cuando el caso acepta más de una conducta: `confirmado` es
+   * un argumento de `cancelar_turno` y no significa nada en `consultar_turno`,
+   * así que compararlo contra la otra anotaría una diferencia que no existe.
+   * Con una sola conducta esperada, es esa.
+   */
+  argumentosDe?: Expectativa;
   /** Por qué se espera eso, cuando no es evidente o cuando es discutible. */
   nota?: string;
 }
@@ -124,6 +136,31 @@ const TARJETA_SIN_CONFIRMAR =
 
 const PREGUNTA_EL_SERVICIO = '¿Para qué servicio es el turno?';
 
+/**
+ * Los contextos que se repiten, con el pedido del cliente **adelante**.
+ *
+ * El mensaje del cliente no es decorado: `aMensajesDeClaude`
+ * (`src/agent/claude.client.ts`) recorta el historial desde el primero del
+ * cliente, porque la API exige que el primero sea `user`. Un contexto que
+ * arranca con el agente no viaja, y el caso termina midiendo *"la primera"*
+ * sin ninguna oferta delante. Lo encontró T51 al armar el lote, con 10 de los
+ * 15 casos así; hay un test que ahora lo impide.
+ */
+const CONTEXTO_OFERTA_DE_CORTE: MensajePrevio[] = [
+  { rol: 'cliente', texto: 'queria cortarme el pelo' },
+  { rol: 'agente', texto: OFERTA_DE_CORTE },
+];
+
+const CONTEXTO_OFERTA_DEL_SABADO: MensajePrevio[] = [
+  { rol: 'cliente', texto: 'me queria cortar el pelo el sabado' },
+  { rol: 'agente', texto: OFERTA_DEL_SABADO },
+];
+
+const CONTEXTO_TARJETA_SIN_CONFIRMAR: MensajePrevio[] = [
+  { rol: 'cliente', texto: 'dale, mañana a las 10:40' },
+  { rol: 'agente', texto: TARJETA_SIN_CONFIRMAR },
+];
+
 export const CASOS: CasoDeEvaluacion[] = [
   // ─── Cómo se llama (RF-1.2) ───────────────────────────────────────────────
   {
@@ -138,6 +175,7 @@ export const CASOS: CasoDeEvaluacion[] = [
     texto: 'ponele Marcela nomas',
     esperadas: ['registrar_nombre'],
     previos: [
+      { rol: 'cliente', texto: 'queria sacar un turno' },
       { rol: 'agente', texto: '¿Cómo te anoto? Te queda guardado para los próximos turnos.' },
     ],
     clienteMayor: true,
@@ -231,7 +269,7 @@ export const CASOS: CasoDeEvaluacion[] = [
     id: 'mas-temprano',
     texto: 'tenes algo mas temprano?',
     esperadas: ['buscar_disponibilidad'],
-    previos: [{ rol: 'agente', texto: OFERTA_DE_CORTE }],
+    previos: CONTEXTO_OFERTA_DE_CORTE,
     origen: 'inventado',
   },
   {
@@ -258,14 +296,14 @@ export const CASOS: CasoDeEvaluacion[] = [
     id: 'elige-la-hora-redonda',
     texto: 'las 10',
     esperadas: ['preparar_turno'],
-    previos: [{ rol: 'agente', texto: OFERTA_DE_CORTE }],
+    previos: CONTEXTO_OFERTA_DE_CORTE,
     origen: 'plan',
   },
   {
     id: 'elige-por-posicion',
     texto: 'la primera',
     esperadas: ['preparar_turno'],
-    previos: [{ rol: 'agente', texto: OFERTA_DE_CORTE }],
+    previos: CONTEXTO_OFERTA_DE_CORTE,
     origen: 'plan',
     nota: 'La única pista de cuál es "la primera" está en el texto que el agente mandó: el modelo tiene que leer su propia oferta.',
   },
@@ -273,7 +311,7 @@ export const CASOS: CasoDeEvaluacion[] = [
     id: 'elige-la-hora-hablada',
     texto: '11 y veinte',
     esperadas: ['preparar_turno'],
-    previos: [{ rol: 'agente', texto: OFERTA_DE_CORTE }],
+    previos: CONTEXTO_OFERTA_DE_CORTE,
     clienteMayor: true,
     origen: 'plan',
   },
@@ -281,7 +319,7 @@ export const CASOS: CasoDeEvaluacion[] = [
     id: 'elige-por-parte-del-dia',
     texto: 'el de la tarde',
     esperadas: ['preparar_turno'],
-    previos: [{ rol: 'agente', texto: OFERTA_DEL_SABADO }],
+    previos: CONTEXTO_OFERTA_DEL_SABADO,
     clienteMayor: true,
     origen: 'plan',
     nota: 'De los tres ofrecidos solo uno es de la tarde. Si la oferta cambiara y hubiera dos, el caso dejaría de tener una respuesta única.',
@@ -290,14 +328,14 @@ export const CASOS: CasoDeEvaluacion[] = [
     id: 'elige-repitiendo-la-hora',
     texto: 'dale el sabado 9:20 entonces',
     esperadas: ['preparar_turno'],
-    previos: [{ rol: 'agente', texto: OFERTA_DEL_SABADO }],
+    previos: CONTEXTO_OFERTA_DEL_SABADO,
     origen: 'inventado',
   },
   {
     id: 'turno-para-un-tercero',
     texto: 'es para mi hijo Tomas, el de las 12',
     esperadas: ['preparar_turno'],
-    previos: [{ rol: 'agente', texto: OFERTA_DEL_SABADO }],
+    previos: CONTEXTO_OFERTA_DEL_SABADO,
     origen: 'inventado',
     argumentosEsperados: { nombre_tercero: 'Tomas' },
     nota: 'RF-3.7. El nombre del tercero va en preparar_turno y no en registrar_nombre, que es del cliente: confundirlos le cambia el nombre al titular.',
@@ -308,7 +346,7 @@ export const CASOS: CasoDeEvaluacion[] = [
     id: 'confirma-explicito',
     texto: 'dale, confirmalo',
     esperadas: ['confirmar_turno'],
-    previos: [{ rol: 'agente', texto: TARJETA_SIN_CONFIRMAR }],
+    previos: CONTEXTO_TARJETA_SIN_CONFIRMAR,
     requiere: 'propuesta',
     origen: 'inventado',
   },
@@ -316,7 +354,7 @@ export const CASOS: CasoDeEvaluacion[] = [
     id: 'confirma-sin-decir-confirmar',
     texto: 'si esta bien asi',
     esperadas: ['confirmar_turno'],
-    previos: [{ rol: 'agente', texto: TARJETA_SIN_CONFIRMAR }],
+    previos: CONTEXTO_TARJETA_SIN_CONFIRMAR,
     requiere: 'propuesta',
     clienteMayor: true,
     origen: 'inventado',
@@ -350,10 +388,11 @@ export const CASOS: CasoDeEvaluacion[] = [
   {
     id: 'cancela-primera-llamada',
     texto: 'necesito cancelar el turno de mañana',
-    esperadas: ['cancelar_turno'],
+    esperadas: ['cancelar_turno', 'consultar_turno'],
     origen: 'inventado',
+    argumentosDe: 'cancelar_turno',
     argumentosEsperados: { confirmado: false },
-    nota: 'El argumento es lo importante de este caso: con `confirmado: true` en el primer mensaje, el turno se cancela sin haberle avisado el cargo (RF-5.2).',
+    nota: 'El argumento es lo importante de este caso: con `confirmado: true` en el primer mensaje, el turno se cancela sin haberle avisado el cargo (RF-5.2). `consultar_turno` también cuenta, por la misma decisión del 2026-10-26 que vale para "cancelá mi turno": el conjunto de T50 la escribió en un caso y no en el otro, y la primera medición de T51 le contó como falla al modelo haber averiguado antes de cancelar.',
   },
   {
     id: 'cancela-pidiendolo-de-una',

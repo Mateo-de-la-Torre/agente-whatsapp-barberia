@@ -14,6 +14,8 @@ import type { Agente } from '../conversation/orchestrator';
 import { ejecutarCiclo } from '../conversation/orchestrator';
 import { esAdministrador } from '../conversation/remitente';
 import { crearAgenteConAtajos } from '../conversation/shortcuts';
+import { contandoTokens, type UsoDeTokens } from '../eval/correr';
+import { correrElLote } from '../eval/lote';
 import { prisma } from '../db/prisma';
 import { redis } from '../db/redis';
 import type { ClaveConversacion } from '../types';
@@ -72,7 +74,7 @@ async function conversar(): Promise<void> {
   const leido = interpretarArgumentos(process.argv.slice(2));
   if (!leido.ok) return fallar(leido.error);
 
-  const { barberiaId, telefono, claude } = leido.opciones;
+  const { barberiaId, telefono, claude, lote } = leido.opciones;
 
   // Antes de tocar la base: si se pidió el modelo real y falta la clave, que
   // corte acá con el mensaje de qué falta y no después de haber escrito. Sale
@@ -80,11 +82,11 @@ async function conversar(): Promise<void> {
   // variable falta, no treinta líneas de pila.
   let armado;
   try {
-    armado = claude ? agenteDeClaude() : { agente: agenteFalso(), modelo: null };
+    armado = claude ? agenteDeClaude() : { agente: agenteFalso(), modelo: null, tokens: undefined };
   } catch (error) {
     return fallar(error instanceof Error ? error.message : String(error));
   }
-  const { agente, modelo } = armado;
+  const { agente, modelo, tokens } = armado;
 
   const elegida = elegirBarberia(
     await prisma.barberia.findMany({
@@ -95,6 +97,21 @@ async function conversar(): Promise<void> {
   );
   if (!elegida.ok) return fallar(elegida.error);
   const barberia = elegida.barberia;
+
+  // El lote no es una conversación: son 38 mediciones que no se hablan entre sí
+  // (T51). No abre la consola porque no hay nadie tecleando, y no pasa por el
+  // ciclo porque medir el mapeo no requiere ejecutar nada —el motivo entero
+  // está en `src/eval/contexto.ts`—.
+  if (lote) {
+    return await correrElLote({
+      db: prisma,
+      agente,
+      leerDatos: leerDatosDeLaBarberia(prisma),
+      barberia,
+      modelo,
+      tokens,
+    });
+  }
 
   console.log(
     formatearBienvenida({
@@ -183,13 +200,20 @@ async function conversar(): Promise<void> {
  * la bienvenida: a partir de acá cada mensaje que se escriba es una llamada a
  * la API, y eso tiene que estar a la vista.
  */
-function agenteDeClaude(): { agente: Agente; modelo: string } {
+function agenteDeClaude(): { agente: Agente; modelo: string; tokens: () => UsoDeTokens } {
   const { apiKey, modelo } = leerEnvClaude();
+
+  // El puerto del SDK va envuelto para sumar lo que gastó cada llamada. Es la
+  // única forma de saber el costo sin tocar `claude.client.ts`, que descarta
+  // `usage` porque no tiene dónde ponerlo: `Agente` devuelve la decisión y
+  // nada más. En la consola el contador no se mira; en el lote es el dato.
+  const medido = contandoTokens(crearClienteDelSdk({ apiKey }));
 
   return {
     modelo,
+    tokens: medido.total,
     agente: crearAgenteDeClaude({
-      mensajes: crearClienteDelSdk({ apiKey }),
+      mensajes: medido.mensajes,
       leerDatos: leerDatosDeLaBarberia(prisma),
       modelo,
     }),

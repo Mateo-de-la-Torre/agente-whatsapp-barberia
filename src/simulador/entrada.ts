@@ -73,6 +73,15 @@ export interface OpcionesDelSimulador {
    * simulador necesita `ANTHROPIC_API_KEY`.
    */
   claude: boolean;
+  /**
+   * Correr el conjunto de evaluación de T50 en vez de abrir la consola (T51).
+   *
+   * **No implica `--claude`**, y es a propósito: con el maniquí el lote corre
+   * gratis y da un número bajísimo —decide siempre lo mismo—, que es
+   * exactamente lo que hace falta para probar la plomería sin gastar. Medir
+   * RF-6.7 de verdad es `--lote --claude`.
+   */
+  lote: boolean;
 }
 
 export type LecturaDeArgumentos =
@@ -96,12 +105,18 @@ export function interpretarArgumentos(argv: string[]): LecturaDeArgumentos {
   let barberiaId: string | null = null;
   let telefono = TELEFONO_POR_DEFECTO;
   let claude = false;
+  let lote = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const opcion = argv[i];
 
     if (opcion === '--claude') {
       claude = true;
+      continue;
+    }
+
+    if (opcion === '--lote') {
+      lote = true;
       continue;
     }
 
@@ -132,12 +147,13 @@ export function interpretarArgumentos(argv: string[]): LecturaDeArgumentos {
       ok: false,
       error:
         `No entiendo el argumento \`${opcion}\`. Las opciones son ` +
-        '`--telefono <número>` (con quién escribís), `--barberia <id>` y ' +
-        '`--claude` (hablar con el modelo de verdad, que cuesta tokens).',
+        '`--telefono <número>` (con quién escribís), `--barberia <id>`, ' +
+        '`--claude` (hablar con el modelo de verdad, que cuesta tokens) y ' +
+        '`--lote` (correr el conjunto de evaluación en vez de conversar).',
     };
   }
 
-  return { ok: true, opciones: { barberiaId, telefono, claude } };
+  return { ok: true, opciones: { barberiaId, telefono, claude, lote } };
 }
 
 /**

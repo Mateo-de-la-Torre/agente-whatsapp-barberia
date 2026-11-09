@@ -30,7 +30,7 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: null, telefono: TELEFONO_POR_DEFECTO, claude: false },
+      opciones: { barberiaId: null, telefono: TELEFONO_POR_DEFECTO, claude: false, lote: false },
     });
   });
 
@@ -45,7 +45,7 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: null, telefono: '543415551234', claude: false },
+      opciones: { barberiaId: null, telefono: '543415551234', claude: false, lote: false },
     });
   });
 
@@ -54,7 +54,7 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: 'brb-1', telefono: '543415551234', claude: false },
+      opciones: { barberiaId: 'brb-1', telefono: '543415551234', claude: false, lote: false },
     });
   });
 
@@ -63,7 +63,7 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: 'brb-1', telefono: TELEFONO_POR_DEFECTO, claude: false },
+      opciones: { barberiaId: 'brb-1', telefono: TELEFONO_POR_DEFECTO, claude: false, lote: false },
     });
   });
 
@@ -74,12 +74,24 @@ describe('interpretarArgumentos', () => {
     expect(interpretarArgumentos(['--claude'])).toMatchObject({ opciones: { claude: true } });
   });
 
+  it('el lote también hay que pedirlo, y no implica gastar', () => {
+    // `--lote` solo no llama a la API: corre el conjunto contra el maniquí, que
+    // es como se prueba la plomería sin que cueste un peso (T51).
+    expect(interpretarArgumentos([])).toMatchObject({ opciones: { lote: false } });
+    expect(interpretarArgumentos(['--lote'])).toMatchObject({
+      opciones: { lote: true, claude: false },
+    });
+    expect(interpretarArgumentos(['--lote', '--claude'])).toMatchObject({
+      opciones: { lote: true, claude: true },
+    });
+  });
+
   it('`--claude` no se come el argumento que viene después', () => {
     const leido = interpretarArgumentos(['--claude', '--telefono', '543415551234']);
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: null, telefono: '543415551234', claude: true },
+      opciones: { barberiaId: null, telefono: '543415551234', claude: true, lote: false },
     });
   });
 
