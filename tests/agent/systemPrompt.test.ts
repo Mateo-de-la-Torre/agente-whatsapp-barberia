@@ -595,6 +595,126 @@ describe('la propuesta que está esperando el sí (T40)', () => {
   });
 });
 
+describe('el servicio que no se dijo (T51c, decisión 3)', () => {
+  function reglaDeLaPropuesta(): string {
+    const bullets = promptDeFunes().split('\n- ');
+    const encontrado = bullets.filter((bullet) => /no el servicio|sin el servicio/i.test(bullet));
+
+    expect(encontrado, 'el bullet de la propuesta').toHaveLength(1);
+
+    return encontrado[0] ?? '';
+  }
+
+  it('con el día dicho y el servicio no, propone uno y pide un sí o un no', () => {
+    // Decisión del builder, 2026-11-07, sobre el caso de la bronca: el cliente
+    // dijo el día y nunca el servicio, y el agente le volvió a preguntar
+    // *"¿para qué servicio?"*. Una pregunta que se contesta con una palabra es
+    // más rápida que una lista de opciones, y pedir confirmación no toca la
+    // agenda ni nombra un precio.
+    const regla = reglaDeLaPropuesta();
+
+    expect(regla).toMatch(/proponele/i);
+    expect(regla).toMatch(/sí o no|sí o un no/i);
+  });
+
+  it('el que propone es el primero de la lista, que lo ordena la barbería', () => {
+    // Cuál es el servicio más probable es configuración del tenant: la lista
+    // llega ordenada por el `orden` que el barbero configuró (RF-2.5), así que
+    // "el primero" se resuelve contra la lista y no contra un nombre escrito acá.
+    const regla = reglaDeLaPropuesta();
+
+    expect(regla).toMatch(/el primero de la lista/i);
+
+    for (const delPiloto of ['Corte de pelo', 'tijera', 'Mechas', 'Afeitado']) {
+      expect(regla, delPiloto).not.toContain(delPiloto);
+    }
+  });
+
+  it('si no dijo ni el día ni el servicio, ahí sí se pregunta', () => {
+    // El límite, y hay un caso del conjunto de cada lado: *"necesito un turno"*
+    // no trae ninguno de los dos y lo correcto es repreguntar (RF-6.2).
+    expect(reglaDeLaPropuesta()).toMatch(/ni el día ni el servicio/i);
+  });
+
+  it('tampoco sale a buscar horarios, porque el servicio lo tendría que suponer', () => {
+    // La corrida midió que la primera versión de la regla no prendió: decía
+    // "no le preguntes, proponele" y el modelo no preguntó —hizo la otra cosa,
+    // salió a buscar horarios— con un servicio que el cliente no había
+    // nombrado en ningún mensaje. Buscar pide el id de un servicio, así que
+    // elegirlo para ir a buscar **es suponerlo**, y eso es el principio 3.
+    const regla = reglaDeLaPropuesta();
+
+    expect(regla).toMatch(/busques horarios/i);
+    expect(regla).toMatch(/supon/i);
+  });
+
+  it('se distingue de la regla de las variantes, que manda seguir sin preguntar', () => {
+    // Las dos reglas hablan de un servicio que no quedó preciso y dicen cosas
+    // opuestas, así que el límite tiene que estar escrito o se pisan: si el
+    // cliente **nombró** algo que le cabe a varios, se sigue con el más simple
+    // sin preguntar nada; si no nombró **ninguno**, se propone y se espera el
+    // sí. Sin esa frase, "seguí con eso" se contagia al caso en que no dijo
+    // nada, que es exactamente lo que el modelo hizo.
+    const regla = reglaDeLaPropuesta();
+
+    expect(regla).toMatch(/no nombró[^.]{0,20}ningún/i);
+    expect(regla).toMatch(/le cabe a varios|nombró algo/i);
+  });
+});
+
+describe('el servicio dicho sin precisar (T51c)', () => {
+  /** El encabezado del bloque SERVICIOS, antes de la lista en sí. */
+  function reglaDeLasVariantes(): string {
+    const prompt = promptDeFunes();
+    const desde = prompt.indexOf('SERVICIOS');
+    const hasta = prompt.indexOf('Cortes de pelo');
+
+    expect(desde, 'el bloque SERVICIOS').toBeGreaterThan(-1);
+    expect(hasta, 'la primera categoría, que es donde arranca la lista').toBeGreaterThan(desde);
+
+    return prompt.slice(desde, hasta);
+  }
+
+  it('manda quedarse con el más simple y no preguntar cuál de las variantes', () => {
+    // Decisión del builder, 2026-11-07. En la corrida de T51b el modelo
+    // contestó tres veces *"¿Qué tipo de corte querés?"* donde el cliente ya
+    // había dicho "un corte": un mensaje de más contra el objetivo de los 2
+    // minutos (T53), cuando mostrar horarios no reserva nada y el cliente
+    // todavía tiene la tarjeta y el sí adelante (RF-6.3).
+    const regla = reglaDeLasVariantes();
+
+    expect(regla).toMatch(/el más simple/i);
+    expect(regla).toMatch(/no le preguntes cuál/i);
+  });
+
+  it('no nombra ningún servicio del piloto: la regla se lee contra la lista', () => {
+    // Cuáles son las variantes y cómo se llaman es configuración de la
+    // barbería (principio 5). Escribir "a tijera" acá sería hardcodear el
+    // catálogo del piloto en el prompt de todos los inquilinos.
+    const regla = reglaDeLasVariantes();
+
+    for (const delPiloto of ['tijera', 'Mechas', 'Afeitado', 'Perfilado', 'Global']) {
+      expect(regla, delPiloto).not.toContain(delPiloto);
+    }
+  });
+
+  it('solo aplica cuando un servicio es otro con algo agregado', () => {
+    // El contraste importa y es un caso real del conjunto: los tres cortes son
+    // uno más un agregado, pero los dos de barba son servicios distintos con
+    // precios distintos, y ahí elegir por el cliente **sí** sería un error
+    // (`tocarme-la-barba`, T50). La regla tiene que estar condicionada.
+    //
+    // Se pide la condición y la salida, no la palabra: buscar "agregado" en
+    // cualquier parte del bloque dejaba pasar un mutante que cambiaba la
+    // condición por "porque hay varios parecidos" —la palabra seguía apareciendo
+    // una oración más abajo— y con eso la regla se comía el caso de la barba.
+    const regla = reglaDeLasVariantes();
+
+    expect(regla).toMatch(/son otro[^.]{0,40}agregad/i);
+    expect(regla).toMatch(/servicios distintos[^.]{0,20}pregunt/i);
+  });
+});
+
 describe('de dónde salen los precios (RF-6.8, principio 3)', () => {
   /** El bloque SERVICIOS, que es donde vive la lista y su aclaración. */
   function bloqueDeServicios(): string {

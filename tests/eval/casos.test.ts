@@ -211,6 +211,62 @@ describe('de dónde salen los mensajes', () => {
   });
 });
 
+describe('la bronca con el agente', () => {
+  it('se contesta sin tocar la agenda: el cliente nunca dijo el servicio', () => {
+    // Decisión del builder, 2026-11-07, con la corrida de T51b adelante. T50
+    // había dejado el caso esperando `buscar_disponibilidad` y marcado como la
+    // expectativa más discutible del conjunto, con `derivar_a_humano` como la
+    // alternativa. La medición mostró un tercer camino mejor que los dos:
+    // contestar, aclarar que no se le ofreció nada, y proponerle el servicio
+    // con un sí o un no.
+    //
+    // Buscar disponibilidad ahí obligaría a **suponer el servicio**, que el
+    // cliente no nombró en ningún mensaje: es el principio 3. Y derivar está
+    // prohibido por RF-6.1b, que dice que el enojo con el agente no es motivo.
+    const caso = CASOS.find((candidato) => candidato.id === 'bronca-con-el-agente');
+
+    expect(caso, 'el caso de la bronca').toBeDefined();
+    expect(esperadasDe(caso!)).toEqual([NINGUNA_FUNCION]);
+  });
+});
+
+describe('preguntar si hacen algo', () => {
+  it('se puede contestar con los nombres de la lista o pidiéndola', () => {
+    // Decisión del builder, 2026-11-07, sobre lo que el modelo contestó en la
+    // corrida de T51b: *"Sí, hacemos tintura. Tenemos Global, Mechas
+    // blancas/grises, Mechas rubias. ¿Cuál te interesa?"*. Nombrar los
+    // servicios de la lista es más humano que mandarle una lista para tocar, y
+    // el prompt ya lo autoriza para el servicio que no está en el catálogo.
+    // Lo que sigue prohibido es nombrar un precio o una duración que no vino
+    // del sistema, y eso lo vigila `systemPrompt.test.ts`.
+    const caso = CASOS.find((candidato) => candidato.id === 'una-categoria');
+
+    expect(caso, 'el caso de la categoría').toBeDefined();
+    expect(esperadasDe(caso!)).toContain('listar_servicios');
+    expect(esperadasDe(caso!)).toContain(NINGUNA_FUNCION);
+  });
+});
+
+describe('el vesre', () => {
+  it('se puede buscar, o proponer el servicio y esperar el sí', () => {
+    // Decisión del builder, 2026-11-09, con la corrida de T51c adelante. El
+    // caso supone que el modelo decodifica "el lope" —"el pelo" al vesre— y
+    // entonces el servicio está dicho y lo que falta es la hora. **No lo
+    // decodifica:** contestó *"No entendí bien «el lope». ¿Querés un corte de
+    // pelo para el jueves?"*, que es exactamente la forma que pidió la
+    // decisión 3 para cuando el servicio no se dijo.
+    //
+    // Las dos conductas son correctas y por el mismo motivo: con el servicio
+    // entendido, buscar; sin entenderlo, proponer y esperar el sí en vez de
+    // suponerlo (principio 3). Lo que no vale es inventar qué quiso decir.
+    const caso = CASOS.find((candidato) => candidato.id === 'el-lope');
+
+    expect(caso, 'el caso del vesre').toBeDefined();
+    expect(esperadasDe(caso!)).toContain('buscar_disponibilidad');
+    expect(esperadasDe(caso!)).toContain(NINGUNA_FUNCION);
+  });
+});
+
 describe('cancelar', () => {
   it('averiguar antes de cancelar cuenta, en cualquier forma de pedirlo', () => {
     // Decisión del builder del 2026-10-26, sobre la pasada adversaria de T39:

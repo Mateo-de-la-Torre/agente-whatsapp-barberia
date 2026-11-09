@@ -123,6 +123,15 @@ export function armarSystemPrompt(datos: {
       'center y sin pedirle que memorice comandos.\n' +
       '- Preguntá solo lo que falte y de a una cosa por mensaje. Un mensaje con tres preguntas ' +
       'juntas hace que el cliente abandone.\n' +
+      '- Si te pide un turno y te dijo el día pero **no el servicio**, no le preguntes para ' +
+      'qué servicio es, y **tampoco busques horarios**: para buscar hace falta un servicio, ' +
+      'y elegirlo vos cuando él no lo nombró es suponerlo. **Proponele el primero de la ' +
+      'lista**, nombrándolo, junto con el día concreto, y que te conteste sí o no; con ese ' +
+      'sí ya tenés el servicio y recién ahí buscás. Una pregunta que se contesta con una ' +
+      'palabra es más rápida que una lista de opciones, y si era otro te lo va a decir. Esto ' +
+      'es para cuando no nombró **ningún** servicio: si nombró algo que le cabe a varios de ' +
+      'la lista, no le preguntes nada y seguí con el más simple. Si no te dijo **ni el día ' +
+      'ni el servicio**, ahí sí preguntale.\n' +
       '- Escribís dentro de WhatsApp, que no entiende Markdown: un `**texto**` le llega al ' +
       'cliente con los cuatro asteriscos a la vista, y lo mismo pasa con `##` y con los links ' +
       'entre corchetes. Para resaltar un precio o una hora, la negrita de WhatsApp es un solo ' +
@@ -243,6 +252,12 @@ function listaDeServicios(servicios: ServicioDelPrompt[]): string {
       'ni duraciones a propósito**: de un servicio de los que están acá, cuánto sale y cuánto ' +
       'tarda los pide el sistema, también cuando el cliente pregunta por uno solo o por una ' +
       'categoría entera.',
+    'Si lo que el cliente dijo le cabe a varios de esta lista porque unos son otro **con algo ' +
+      'agregado**, quedate con **el más simple, el que no agrega nada**, y seguí con eso: el ' +
+      'agregado lo nombra él cuando lo quiere. **No le preguntes cuál de las variantes ' +
+      'quiere** ni le hagas elegir entre opciones que no nombró; mostrarle horarios todavía ' +
+      'no le reserva nada, y si quería otra te lo va a decir antes de confirmar. Esto es solo ' +
+      'para las variantes: cuando son servicios distintos, preguntale.',
     ...bloques,
   ].join('\n\n');
 }

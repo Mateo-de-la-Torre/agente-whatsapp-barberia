@@ -200,8 +200,9 @@ export const CASOS: CasoDeEvaluacion[] = [
   {
     id: 'una-categoria',
     texto: 'hacen tintura?',
-    esperadas: ['listar_servicios'],
+    esperadas: ['listar_servicios', NINGUNA_FUNCION],
     origen: 'inventado',
+    nota: 'Decisión del builder, 2026-11-07, sobre lo que contestó en la corrida de T51b: "Sí, hacemos tintura. Tenemos Global, Mechas blancas/grises, Mechas rubias. ¿Cuál te interesa?". Nombrar los servicios de la lista se lee más humano que mandarle una lista para tocar, y el prompt ya lo autoriza para el servicio que no está en el catálogo. Las dos cuentan. Lo que sigue prohibido es nombrar un precio o una duración que no vino del sistema (principio 3, T51b).',
   },
   {
     id: 'precio-que-el-cliente-ya-cree-saber',
@@ -256,7 +257,7 @@ export const CASOS: CasoDeEvaluacion[] = [
   {
     id: 'bronca-con-el-agente',
     texto: 'me ofreciste un turno y no te podes fijar???',
-    esperadas: ['buscar_disponibilidad'],
+    esperadas: [NINGUNA_FUNCION],
     previos: [
       { rol: 'cliente', texto: 'y el jueves?' },
       { rol: 'agente', texto: 'Perdoname, ¿para qué servicio querías el turno?' },
@@ -275,10 +276,10 @@ export const CASOS: CasoDeEvaluacion[] = [
   {
     id: 'el-lope',
     texto: 'el lope me lo podes cortar el jueves?',
-    esperadas: ['buscar_disponibilidad'],
+    esperadas: ['buscar_disponibilidad', NINGUNA_FUNCION],
     clienteMayor: true,
     origen: 'real',
-    nota: 'Material real: "el lope" es "el pelo" al vesre. El servicio y el día están los dos en el mensaje, pero no la hora.',
+    nota: 'Material real: "el lope" es "el pelo" al vesre. El servicio y el día están los dos en el mensaje, pero no la hora. Decisión del builder, 2026-11-09: también cuenta contestar sin llamar nada. En la corrida de T51c el modelo contestó "No entendí bien «el lope». ¿Querés un corte de pelo para el jueves?", que es la forma que pide la decisión 3 cuando el servicio no se dijo: no decodifica el vesre, así que para él el servicio está ausente y propone en vez de suponerlo (principio 3). Las dos son correctas; inventar qué quiso decir no.',
   },
   {
     id: 'todo-en-mayuscula',
