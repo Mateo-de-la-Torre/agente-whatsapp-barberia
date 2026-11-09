@@ -45,15 +45,7 @@ const DATOS: DatosDeLaBarberia = {
     pctPenalidadCancelacion: 50,
     pctPenalidadNoShow: 100,
   },
-  servicios: [
-    {
-      id: 'srv-corte',
-      nombre: 'Corte de pelo',
-      categoria: 'Cortes de pelo',
-      precio: 17000,
-      duracionMin: 40,
-    },
-  ],
+  servicios: [{ id: 'srv-corte', nombre: 'Corte de pelo', categoria: 'Cortes de pelo' }],
 };
 
 const CONTEXTO: ContextoDelAgente = {
@@ -171,8 +163,10 @@ describe('lo que se le manda al modelo', () => {
     expect(leerDatos).toHaveBeenCalledWith('barb-1');
     const prompt = String(pedido().system);
     expect(prompt).toContain('Barbería de prueba');
-    expect(prompt).toContain('$17.000');
+    expect(prompt).toContain('Corte de pelo');
     expect(prompt).toContain('srv-corte');
+    // El precio no viaja: el prompt ya no lo recibe (T51b).
+    expect(prompt).not.toMatch(/\$\s*\d/);
   });
 
   it('el prompt lleva la hora local del instante del ciclo, no la del reloj de la máquina', async () => {

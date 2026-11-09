@@ -153,15 +153,25 @@ describe('leerDatosDeLaBarberia', () => {
     expect(datos.barberia).not.toHaveProperty('id');
   });
 
-  prueba('el precio llega como número, no como el Decimal de Prisma', async () => {
-    // Si llegara como Decimal, `toLocaleString` del prompt imprimiría algo que
-    // no es un precio y nadie lo vería hasta leer un mensaje real.
+  prueba('no trae precios ni duraciones: lo que no se lee no se copia', async () => {
+    // El mismo motivo que el teléfono del barbero, de arriba. El precio sale de
+    // su herramienta, que lo lee aparte; traerlo acá es ponerlo en el prompt y
+    // darle al modelo de dónde copiarlo (T51b, principio 3). Con esto se fue
+    // también la conversión del `Decimal` de Prisma, que existía solo para que
+    // el prompt lo pudiera imprimir.
     const datos = await leerDatosDeLaBarberia(prisma)(ids.barberia);
 
+    expect(JSON.stringify(datos)).not.toContain('17000');
+
     for (const servicio of datos.servicios) {
-      expect(typeof servicio.precio).toBe('number');
+      expect(servicio).not.toHaveProperty('precio');
+      expect(servicio).not.toHaveProperty('duracionMin');
     }
-    expect(datos.servicios[0]?.precio).toBe(17000);
+    expect(datos.servicios[0]).toEqual({
+      id: expect.any(String),
+      nombre: 'Corte de pelo',
+      categoria: 'Cortes de pelo',
+    });
   });
 
   prueba('un servicio desactivado no se ofrece', async () => {

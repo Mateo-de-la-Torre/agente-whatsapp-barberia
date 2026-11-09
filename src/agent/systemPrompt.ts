@@ -47,6 +47,15 @@ export interface BarberiaDelPrompt extends Politica {
  * llamada más y unos segundos más por conversación para saber algo que ya se
  * sabe acá.
  *
+ * **Sin precio y sin duración, y eso es la mitad de T51b.** Al prompt se le
+ * dijo tres veces que no copiara un precio de esta lista —la descripción de la
+ * herramienta en T34, la frase que T46 sacó, la que la reemplazó— y la medición
+ * de T51 lo pescó copiándolo igual, con la duración en el mismo mensaje. Lo que
+ * no llega hasta acá no se puede copiar: cuánto sale y cuánto tarda los trae la
+ * herramienta que además arma la lista que el cliente toca. El nombre y la
+ * categoría sí quedan, porque son lo que hace falta para saber de qué se habla
+ * y para darse cuenta de que un servicio no está en el catálogo.
+ *
  * Llegan **ya filtrados y ordenados** por quien los leyó de la base: qué
  * servicio está activo y en qué orden se muestran es configuración de la
  * barbería (RF-2.5), no una decisión de este archivo.
@@ -55,8 +64,6 @@ export interface ServicioDelPrompt {
   id: string;
   nombre: string;
   categoria: string;
-  precio: number;
-  duracionMin: number;
 }
 
 const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
@@ -121,10 +128,10 @@ export function armarSystemPrompt(datos: {
       'entre corchetes. Para resaltar un precio o una hora, la negrita de WhatsApp es un solo ' +
       'asterisco de cada lado.\n' +
       '- No inventes nunca un horario, un precio ni una política: los tres salen de las ' +
-      'herramientas, también el precio. La lista de arriba está para que sepas de qué se ' +
-      'habla y para que puedas pasar el id sin una llamada previa; **un precio no se copia ' +
-      'de ella**, ni siquiera cuando el cliente pregunta por uno solo. Si algo no está, no ' +
-      'lo supongas.\n' +
+      'herramientas, también el precio. **Si un precio no te lo dio una herramienta en esta ' +
+      'conversación, no lo sabés**, y lo mismo con cuánto dura un servicio: la lista de arriba ' +
+      'no los tiene. Pedilos, también cuando el cliente pregunta por uno solo o por una ' +
+      'categoría entera. Si algo no está, no lo supongas.\n' +
       '- Pasarle la conversación al barbero es el **último recurso**: de ahí en más dejás de ' +
       'contestarle y eso no se deshace hasta que vence. Hay **dos** motivos y nada más, y en los ' +
       'dos se deriva de inmediato y sin tocar la agenda: que el cliente pida hablar con el ' +
@@ -231,16 +238,17 @@ function listaDeServicios(servicios: ServicioDelPrompt[]): string {
 
   return [
     'SERVICIOS',
-    'Cuando una herramienta te pida `servicio_id`, usá el id de esta lista.',
+    'Cuando una herramienta te pida `servicio_id`, usá el id de esta lista. Está para que ' +
+      'sepas de qué se habla y para pasar ese id sin una llamada previa, y **no trae precios ' +
+      'ni duraciones a propósito**: de un servicio de los que están acá, cuánto sale y cuánto ' +
+      'tarda los pide el sistema, también cuando el cliente pregunta por uno solo o por una ' +
+      'categoría entera.',
     ...bloques,
   ].join('\n\n');
 }
 
 function linea(servicio: ServicioDelPrompt): string {
-  return (
-    `- ${servicio.nombre} — $${servicio.precio.toLocaleString('es-AR')} · ` +
-    `${servicio.duracionMin} min · id: ${servicio.id}`
-  );
+  return `- ${servicio.nombre} · id: ${servicio.id}`;
 }
 
 function fechaEnPalabras(local: InstanteLocal): string {

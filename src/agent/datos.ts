@@ -38,21 +38,19 @@ export function leerDatosDeLaBarberia(db: BaseDeLosDatos): LeerDatosDeLaBarberia
       },
     });
 
+    // Sin `precio` ni `duracionMin`, por el mismo motivo por el que no se lee el
+    // teléfono del barbero: lo que no se lee no puede terminar en el prompt, y
+    // con el precio ahí el modelo lo contesta de memoria en vez de pedirlo
+    // (T51b, principio 3). Con ellos se fue la conversión del `Decimal` de
+    // Prisma, que existía solo para que el prompt lo pudiera imprimir; los
+    // montos de verdad —el precio que ve el cliente, la penalidad— los leen
+    // `listar_servicios` y `domain/policy.ts`, cada uno por su lado.
     const servicios = await db.servicio.findMany({
       where: { barberiaId, activo: true },
       orderBy: { orden: 'asc' },
-      select: { id: true, nombre: true, categoria: true, precio: true, duracionMin: true },
+      select: { id: true, nombre: true, categoria: true },
     });
 
-    return {
-      barberia,
-      servicios: servicios.map((servicio) => ({
-        ...servicio,
-        // `precio` es Decimal en la base, para que un 17.000,50 no se redondee
-        // solo. El prompt lo imprime, así que acá se pasa a número; los montos
-        // de verdad —la penalidad— los calcula `domain/policy.ts`.
-        precio: Number(servicio.precio),
-      })),
-    };
+    return { barberia, servicios };
   };
 }

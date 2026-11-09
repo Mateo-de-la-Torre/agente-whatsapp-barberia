@@ -30,52 +30,19 @@ const FUNES: BarberiaDelPrompt = {
   pctPenalidadNoShow: 100,
 };
 
-/** Los ocho del piloto, con sus precios reales (`docs/datos-barberia.md`). */
+/**
+ * Los ocho del piloto (`docs/datos-barberia.md`), **sin precio y sin duracion**:
+ * el prompt no los recibe, que es de lo que se trata T51b.
+ */
 const SERVICIOS: ServicioDelPrompt[] = [
-  {
-    id: 'srv-1',
-    nombre: 'Corte de pelo',
-    categoria: 'Cortes de pelo',
-    precio: 17000,
-    duracionMin: 40,
-  },
-  {
-    id: 'srv-2',
-    nombre: 'Corte de pelo a tijera',
-    categoria: 'Cortes de pelo',
-    precio: 17000,
-    duracionMin: 40,
-  },
-  {
-    id: 'srv-3',
-    nombre: 'Corte de pelo + barba',
-    categoria: 'Cortes de pelo',
-    precio: 19000,
-    duracionMin: 40,
-  },
-  {
-    id: 'srv-4',
-    nombre: 'Perfilado y arreglo de barba',
-    categoria: 'Emprolijamiento de barba',
-    precio: 11000,
-    duracionMin: 30,
-  },
-  {
-    id: 'srv-5',
-    nombre: 'Afeitado de barba',
-    categoria: 'Emprolijamiento de barba',
-    precio: 8000,
-    duracionMin: 10,
-  },
-  { id: 'srv-6', nombre: 'Global', categoria: 'Tintura', precio: 75000, duracionMin: 75 },
-  {
-    id: 'srv-7',
-    nombre: 'Mechas blancas/grises',
-    categoria: 'Tintura',
-    precio: 60000,
-    duracionMin: 75,
-  },
-  { id: 'srv-8', nombre: 'Mechas rubias', categoria: 'Tintura', precio: 60000, duracionMin: 75 },
+  { id: 'srv-1', nombre: 'Corte de pelo', categoria: 'Cortes de pelo' },
+  { id: 'srv-2', nombre: 'Corte de pelo a tijera', categoria: 'Cortes de pelo' },
+  { id: 'srv-3', nombre: 'Corte de pelo + barba', categoria: 'Cortes de pelo' },
+  { id: 'srv-4', nombre: 'Perfilado y arreglo de barba', categoria: 'Emprolijamiento de barba' },
+  { id: 'srv-5', nombre: 'Afeitado de barba', categoria: 'Emprolijamiento de barba' },
+  { id: 'srv-6', nombre: 'Global', categoria: 'Tintura' },
+  { id: 'srv-7', nombre: 'Mechas blancas/grises', categoria: 'Tintura' },
+  { id: 'srv-8', nombre: 'Mechas rubias', categoria: 'Tintura' },
 ];
 
 /** Domingo 18 de octubre de 2026, 14:30 en Funes (17:30 UTC). */
@@ -208,19 +175,33 @@ describe('qué se puede reservar', () => {
 });
 
 describe('los servicios', () => {
-  it('están los ocho, con su precio', () => {
+  it('están los ocho, con su nombre y sin su precio', () => {
     const prompt = promptDeFunes();
 
     for (const servicio of SERVICIOS) {
       expect(prompt, servicio.nombre).toContain(servicio.nombre);
     }
 
-    expect(prompt).toContain('$17.000');
-    expect(prompt).toContain('$19.000');
-    expect(prompt).toContain('$11.000');
-    expect(prompt).toContain('$8.000');
-    expect(prompt).toContain('$75.000');
-    expect(prompt).toContain('$60.000');
+    // Los seis montos del piloto, uno por uno: el modelo no puede copiar de
+    // donde no está (T51b).
+    for (const monto of ['17.000', '19.000', '11.000', '8.000', '75.000', '60.000']) {
+      expect(prompt, monto).not.toContain(monto);
+    }
+  });
+
+  it('cada renglón es nombre e id, y nada más', () => {
+    // La forma del renglón es el candado de verdad: mientras no haya un precio
+    // ni una duración en el prompt, no hay de dónde copiarlos. Si alguien los
+    // vuelve a poner, se rompe acá y no en una corrida que cuesta plata.
+    const renglones = promptDeFunes()
+      .split('\n')
+      .filter((renglon) => renglon.startsWith('- ') && renglon.includes('id: srv-'));
+
+    expect(renglones).toHaveLength(SERVICIOS.length);
+
+    for (const renglon of renglones) {
+      expect(renglon).toMatch(/^- [^$·]+ · id: srv-\d+$/);
+    }
   });
 
   it('cada uno lleva su id', () => {
@@ -234,13 +215,16 @@ describe('los servicios', () => {
     }
   });
 
-  it('dice cuánto dura cada uno', () => {
+  it('no dice cuánto dura ninguno', () => {
+    // Se va por el mismo motivo que el precio, y en el mismo mensaje: el modelo
+    // contestó *"($19.000, 40 min)"* de memoria. Cuánto tarda un servicio es un
+    // dato del sistema y lo trae su herramienta, que además es la que arma lo
+    // que el cliente ve.
     const prompt = promptDeFunes();
 
-    expect(prompt).toContain('40 min');
-    expect(prompt).toContain('30 min');
-    expect(prompt).toContain('10 min');
-    expect(prompt).toContain('75 min');
+    for (const duracion of ['40 min', '30 min', '10 min', '75 min']) {
+      expect(prompt, duracion).not.toContain(duracion);
+    }
   });
 
   it('van agrupados por categoría', () => {
@@ -516,9 +500,7 @@ describe('nada queda fijo en el código (principio 5)', () => {
         pctPenalidadCancelacion: 30,
         pctPenalidadNoShow: 80,
       },
-      servicios: [
-        { id: 'otro-1', nombre: 'Lavado', categoria: 'Peluquería', precio: 5000, duracionMin: 15 },
-      ],
+      servicios: [{ id: 'otro-1', nombre: 'Lavado', categoria: 'Peluquería' }],
       ahora: AHORA,
     });
 
@@ -527,7 +509,6 @@ describe('nada queda fijo en el código (principio 5)', () => {
       'San Martín 1234',
       'America/Argentina/Cordoba',
       'Corte de pelo',
-      '$17.000',
       '14 días',
       // Con `4 horas` suelto, el `24 horas` de esta barbería lo contiene y el
       // test fallaría sin que nada esté mal.
@@ -539,7 +520,8 @@ describe('nada queda fijo en el código (principio 5)', () => {
     }
 
     expect(otra).toContain('Peluquería del Centro');
-    expect(otra).toContain('$5.000');
+    expect(otra).toContain('Lavado');
+    expect(otra).toContain('otro-1');
     expect(otra).toContain('24 horas');
     expect(otra).toContain('30 %');
   });
@@ -614,27 +596,63 @@ describe('la propuesta que está esperando el sí (T40)', () => {
 });
 
 describe('de dónde salen los precios (RF-6.8, principio 3)', () => {
-  it('ya no manda copiar el precio de la lista de arriba', () => {
-    // El hallazgo de T46: la lista de servicios está en el prompt para que
-    // pueda mandar el `servicio_id` sin una llamada previa, pero decía "los
-    // precios de la lista de arriba", así que el modelo contestaba el precio de
-    // memoria y el ejecutor **no corría nunca**. Es el mismo problema que tenía
-    // la ventana de reserva antes de RF-2.17: un camino escrito que en
-    // producción no se ejecuta, y con él se pierde la oferta del día.
-    //
-    // **Y la corrección no nombra la herramienta**, porque el prompt no nombra
-    // ninguna (T33) y hay un test que lo vigila acá abajo. No hace falta: la
-    // descripción de `listar_servicios` ya dice que es la única fuente de
-    // precios y que se usa "también cuando los servicios ya estén más arriba en
-    // estas instrucciones". Lo único roto era que el prompt decía lo contrario.
+  /** El bloque SERVICIOS, que es donde vive la lista y su aclaración. */
+  function bloqueDeServicios(): string {
     const prompt = promptDeFunes();
+    const desde = prompt.indexOf('SERVICIOS');
+    const hasta = prompt.indexOf('CANCELACIONES');
 
+    expect(desde, 'el bloque SERVICIOS').toBeGreaterThan(-1);
+    expect(hasta, 'el bloque CANCELACIONES, que es el que lo cierra').toBeGreaterThan(desde);
+
+    return prompt.slice(desde, hasta);
+  }
+
+  it('no hay un solo precio en todo el prompt', () => {
+    // Tres intentos por escrito: T34 lo puso en la descripción de la
+    // herramienta —"también cuando los servicios ya estén más arriba en estas
+    // instrucciones"—, T46 sacó la frase que mandaba copiarlos de la lista, y el
+    // prompt pasó a decir que un precio "no se copia de ella". La medición de
+    // T51 mostró al modelo copiándolo igual —*"¿Te referís al corte de pelo +
+    // barba ($19.000, 40 min)?"*— y contestando de memoria los tres servicios
+    // de una categoría sin pedir la lista.
+    //
+    // Así que el prompt dejó de tenerlos. Es la misma idea que el teléfono del
+    // barbero en `datos.ts`: lo que no se lee no puede terminar en un mensaje.
+    expect(promptDeFunes()).not.toMatch(/\$\s*\d/);
+  });
+
+  it('no manda copiar el precio de la lista de arriba', () => {
     // El patrón y no la frase: un mutante que decía *"un precio sale de la
     // lista de arriba"* pasaba con la frase literal, y es el singular de la
-    // misma instrucción rota. El punto corta, así que la frase de hoy —que
-    // nombra la lista en otra oración— no cae acá.
-    expect(prompt).not.toMatch(/precios?[^.]{0,40}de la lista de arriba/i);
-    expect(prompt).toMatch(/no se copia de ella/);
+    // misma instrucción rota.
+    expect(promptDeFunes()).not.toMatch(/precios?[^.]{0,40}de la lista de arriba/i);
+  });
+
+  it('dice que un precio que no vino del sistema no se sabe', () => {
+    // Un dato sobre lo que sabe, y no una prohibición más: con la lista sin
+    // precios, además es verdad.
+    expect(promptDeFunes()).toMatch(/no lo sabés/);
+  });
+
+  it('un precio puntual y una categoría entera también pasan por el sistema', () => {
+    // El caso que falló fue *"hacen tintura?"*: la categoría está en la lista,
+    // así que el modelo la contestó de memoria en vez de pedirla, y sin pasar
+    // por el ejecutor no hay nada que convertir en la lista que el cliente toca.
+    //
+    // Y se pide **en los dos lugares**: en la lista, que es lo que el modelo
+    // está mirando cuando se le ocurre contestar de ahí, y en la regla de más
+    // abajo. Preguntar por el prompt entero no alcanzaba: un mutante que
+    // borraba la aclaración de la lista sobrevivía porque la frase seguía
+    // estando en el bullet.
+    expect(bloqueDeServicios()).toMatch(/por uno solo o por una categoría/i);
+
+    const regla = promptDeFunes()
+      .split('\n- ')
+      .filter((bullet) => /No inventes nunca/i.test(bullet));
+
+    expect(regla).toHaveLength(1);
+    expect(regla[0]).toMatch(/por uno solo o por una categoría/i);
   });
 
   it('la lista sigue estando, con los ids, que es para lo que está', () => {
