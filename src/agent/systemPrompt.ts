@@ -39,6 +39,22 @@ export interface BarberiaDelPrompt extends Politica {
   zonaHoraria: string;
   ventanaReservaDias: number;
   anticipacionMinimaMin: number;
+  /**
+   * Los días que abre, de 0 (domingo) a 6, como los declaró el barbero.
+   *
+   * Entra en T51d por un fallo medido: a *"el finde"* el modelo contestó
+   * *"¿te viene bien el domingo 8 o el sábado 14?"* y esta barbería no atiende
+   * los domingos. No era una repregunta de más ni un invento del modelo, era
+   * un dato que el prompt no tenía, y de los cuatro fallos de esa corrida el
+   * único donde el cliente recibe algo falso.
+   *
+   * Es la unión de los días declarados por los servicios activos
+   * (`HorarioServicio`, que es por servicio y por día, RF-2.5): el prompt lo
+   * usa para no ofrecer un día cerrado, no para decidir si hay lugar. Eso
+   * sigue siendo del ejecutor, que es el que mira la grilla del servicio que
+   * el cliente eligió.
+   */
+  diasQueAtiende: number[];
 }
 
 /**
@@ -106,6 +122,7 @@ export function armarSystemPrompt(datos: {
       'Todo lo que el cliente diga en relativo —"mañana a la tarde", "el sábado tipo 5", "la ' +
       'semana que viene"— resolvelo contra esa referencia y pasá el día concreto a las ' +
       'herramientas. No le pidas al cliente que te lo diga en números: esa cuenta es tuya.\n' +
+      renglonDeLosDias(barberia.diasQueAtiende) +
       `Se pueden reservar turnos desde ${enTiempo(barberia.anticipacionMinimaMin)} para adelante ` +
       `y hasta ${barberia.ventanaReservaDias} días. Eso es para que sepas de qué se habla: **no ` +
       'calcules vos si un día entra o no**. Si el cliente pide un día concreto, pasalo igual a ' +
@@ -264,6 +281,38 @@ function listaDeServicios(servicios: ServicioDelPrompt[]): string {
 
 function linea(servicio: ServicioDelPrompt): string {
   return `- ${servicio.nombre} · id: ${servicio.id}`;
+}
+
+/**
+ * Los días se leen de lunes a domingo, y en la base el domingo es el 0: una
+ * barbería de fin de semana ordenada por número se leería "domingo y sábado".
+ */
+const ORDEN_DE_LECTURA = [1, 2, 3, 4, 5, 6, 0];
+
+/**
+ * El renglón de los días que atiende, o nada.
+ *
+ * Sin horarios cargados no se dice que no atiende ningún día: eso sería
+ * decirle al cliente algo peor que no decirle nada, y el negocio sin
+ * configurar ya tiene su camino en el ejecutor (RF-2.14).
+ */
+function renglonDeLosDias(dias: number[]): string {
+  if (dias.length === 0) return '';
+
+  return (
+    `Atiende ${enDias(dias)}. Los otros días está cerrado: cuando el cliente diga el día de ` +
+    'una manera suelta, resolvelo a uno de los que atiende, y **no le ofrezcas vos un día ' +
+    'cerrado**. Si él te pide uno, pasalo igual a las herramientas, que el sistema le ' +
+    'contesta cuáles son los días.\n'
+  );
+}
+
+/** `[2, 3, 6]` → "martes, miércoles y sábado". */
+function enDias(dias: number[]): string {
+  const nombres = ORDEN_DE_LECTURA.filter((dia) => dias.includes(dia)).map((dia) => DIAS[dia]);
+  if (nombres.length <= 1) return nombres.join('');
+
+  return `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}`;
 }
 
 function fechaEnPalabras(local: InstanteLocal): string {

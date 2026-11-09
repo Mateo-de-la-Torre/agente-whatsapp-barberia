@@ -16,7 +16,7 @@ import type { DatosDeLaBarberia, LeerDatosDeLaBarberia } from './claude.client';
  */
 
 /** Lo único que esta lectura necesita de Prisma. */
-export type BaseDeLosDatos = Pick<PrismaClient, 'barberia' | 'servicio'>;
+export type BaseDeLosDatos = Pick<PrismaClient, 'barberia' | 'servicio' | 'horarioServicio'>;
 
 export function leerDatosDeLaBarberia(db: BaseDeLosDatos): LeerDatosDeLaBarberia {
   return async (barberiaId: string): Promise<DatosDeLaBarberia> => {
@@ -51,6 +51,22 @@ export function leerDatosDeLaBarberia(db: BaseDeLosDatos): LeerDatosDeLaBarberia
       select: { id: true, nombre: true, categoria: true },
     });
 
-    return { barberia, servicios };
+    // Los días que atiende, que el prompt necesita para no ofrecerle al cliente
+    // un día cerrado (T51d, RF-2.10). No es una columna: son los días que
+    // declaró el barbero en la grilla de cada servicio (RF-2.5), así que la
+    // unión de los activos es el horario del negocio. `distinct` y no un
+    // `groupBy` ni las horas: el prompt dice qué días, y si hay lugar lo sigue
+    // contestando el ejecutor con la grilla del servicio que el cliente eligió.
+    const diasConHorario = await db.horarioServicio.findMany({
+      where: { servicio: { barberiaId, activo: true } },
+      select: { diaSemana: true },
+      distinct: ['diaSemana'],
+      orderBy: { diaSemana: 'asc' },
+    });
+
+    return {
+      barberia: { ...barberia, diasQueAtiende: diasConHorario.map((dia) => dia.diaSemana) },
+      servicios,
+    };
   };
 }

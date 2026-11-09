@@ -113,6 +113,24 @@ beforeAll(async () => {
       },
     ],
   });
+
+  // Horarios declarados, que es de donde salen los días que atiende (T51d). El
+  // desactivado tiene el lunes a propósito: un servicio que no se ofrece no
+  // puede sumar un día de atención.
+  const creados = await prisma.servicio.findMany({
+    where: { barberiaId: ids.barberia },
+    select: { id: true, nombre: true },
+  });
+  const idDe = (nombre: string) => creados.find((servicio) => servicio.nombre === nombre)?.id ?? '';
+
+  await prisma.horarioServicio.createMany({
+    data: [
+      { servicioId: idDe('Corte de pelo'), diaSemana: 2, hora: '09:20' },
+      { servicioId: idDe('Corte de pelo'), diaSemana: 6, hora: '09:20' },
+      { servicioId: idDe('Afeitado de barba'), diaSemana: 6, hora: '10:00' },
+      { servicioId: idDe('El que ya no se hace'), diaSemana: 1, hora: '09:20' },
+    ],
+  });
 }, 30000);
 
 afterAll(async () => {
@@ -137,6 +155,7 @@ describe('leerDatosDeLaBarberia', () => {
       zonaHoraria: 'America/Argentina/Cordoba',
       ventanaReservaDias: 14,
       anticipacionMinimaMin: 60,
+      diasQueAtiende: [2, 6],
       horasCancelacionSinCargo: 4,
       pctPenalidadCancelacion: 50,
       pctPenalidadNoShow: 100,
@@ -172,6 +191,22 @@ describe('leerDatosDeLaBarberia', () => {
       nombre: 'Corte de pelo',
       categoria: 'Cortes de pelo',
     });
+  });
+
+  prueba('los días que atiende salen de los horarios declarados', async () => {
+    // El prompt los necesita para no ofrecerle al cliente un día cerrado
+    // (RF-2.10, T51d). Salen de `HorarioServicio`, que es por servicio y por
+    // día (RF-2.5), así que son la unión de los días de los servicios activos:
+    // el desactivado tiene cargado el lunes y el lunes no aparece.
+    const datos = await leerDatosDeLaBarberia(prisma)(ids.barberia);
+
+    expect(datos.barberia.diasQueAtiende).toEqual([2, 6]);
+  });
+
+  prueba('una barbería sin horarios cargados no atiende ningún día', async () => {
+    const datos = await leerDatosDeLaBarberia(prisma)(ids.otra);
+
+    expect(datos.barberia.diasQueAtiende).toEqual([]);
   });
 
   prueba('un servicio desactivado no se ofrece', async () => {

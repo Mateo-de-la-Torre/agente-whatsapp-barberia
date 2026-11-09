@@ -41,6 +41,7 @@ const DATOS: DatosDeLaBarberia = {
     zonaHoraria: 'America/Argentina/Cordoba',
     ventanaReservaDias: 14,
     anticipacionMinimaMin: 60,
+    diasQueAtiende: [2, 3, 4, 5, 6],
     horasCancelacionSinCargo: 4,
     pctPenalidadCancelacion: 50,
     pctPenalidadNoShow: 100,

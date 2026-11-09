@@ -25,6 +25,8 @@ const FUNES: BarberiaDelPrompt = {
   zonaHoraria: 'America/Argentina/Cordoba',
   ventanaReservaDias: 14,
   anticipacionMinimaMin: 60,
+  // Martes a sábado, como el piloto: domingo y lunes no trabaja.
+  diasQueAtiende: [2, 3, 4, 5, 6],
   horasCancelacionSinCargo: 4,
   pctPenalidadCancelacion: 50,
   pctPenalidadNoShow: 100,
@@ -171,6 +173,76 @@ describe('qué se puede reservar', () => {
     });
 
     expect(otra).toContain('45 minutos');
+  });
+});
+
+describe('qué días atiende (RF-2.10)', () => {
+  /**
+   * El renglón de los días, y no el bloque AHORA entero: *"pasalo igual a las
+   * herramientas"* ya estaba ahí por la ventana de reserva, así que preguntarle
+   * al bloque dejaba pasar un test que no medía nada.
+   */
+  function reglaDeLosDias(): string {
+    const renglones = promptDeFunes()
+      .split('\n')
+      .filter((renglon) => renglon.startsWith('Atiende '));
+
+    expect(renglones, 'el renglón de los días').toHaveLength(1);
+
+    return renglones[0] ?? '';
+  }
+
+  it('dice con nombre los días que atiende', () => {
+    const regla = reglaDeLosDias();
+
+    for (const dia of ['martes', 'miércoles', 'jueves', 'viernes', 'sábado']) {
+      expect(regla, dia).toContain(dia);
+    }
+  });
+
+  it('prohíbe ofrecer un día cerrado, que es el bug que trajo esta tarea', () => {
+    // La corrida de T51c: a *"el finde"* contestó **"¿Te viene bien el domingo
+    // 8 o el sábado 14?"** y esta barbería no atiende los domingos. De los
+    // cuatro fallos de esa corrida era el único donde el cliente recibe un
+    // dato falso, y el modelo no lo podía saber: el prompt no se lo decía.
+    expect(reglaDeLosDias()).toMatch(/no le ofrezcas/i);
+  });
+
+  it('manda resolver el día dicho suelto a uno de los que atiende', () => {
+    expect(reglaDeLosDias()).toMatch(/resolvelo a (uno|un día)/i);
+  });
+
+  it('el día cerrado que el cliente pide igual pasa por las herramientas', () => {
+    // RF-2.10 lo contesta el ejecutor, con el horario vigente y alternativas:
+    // el modelo no tiene que atajarlo, solo no inventarlo. Es la misma forma
+    // que la ventana de reserva, que tampoco la calcula él.
+    expect(reglaDeLosDias()).toMatch(/pasalo igual/i);
+  });
+
+  it('los días salen de la configuración y no del código (principio 5)', () => {
+    // Qué días abre es de cada barbería. Y se leen de lunes a domingo: en la
+    // base el domingo es el 0, así que ordenados por número una barbería de
+    // fin de semana se leería "domingo y sábado".
+    const finDeSemana = armarSystemPrompt({
+      barberia: { ...FUNES, diasQueAtiende: [0, 6] },
+      servicios: SERVICIOS,
+      ahora: AHORA,
+    });
+
+    expect(finDeSemana).toContain('sábado y domingo');
+    expect(finDeSemana).not.toContain('martes');
+  });
+
+  it('sin horarios cargados no dice nada de días', () => {
+    // RF-2.14: el negocio sin configurar ya tiene su propio camino. Inventar
+    // acá un "no atiende ningún día" sería decirle al cliente algo peor.
+    const sinHorarios = armarSystemPrompt({
+      barberia: { ...FUNES, diasQueAtiende: [] },
+      servicios: SERVICIOS,
+      ahora: AHORA,
+    });
+
+    expect(sinHorarios).not.toMatch(/Atiende /);
   });
 });
 
@@ -499,6 +571,7 @@ describe('nada queda fijo en el código (principio 5)', () => {
         horasCancelacionSinCargo: 24,
         pctPenalidadCancelacion: 30,
         pctPenalidadNoShow: 80,
+        diasQueAtiende: [4, 5],
       },
       servicios: [{ id: 'otro-1', nombre: 'Lavado', categoria: 'Peluquería' }],
       ahora: AHORA,
@@ -515,6 +588,12 @@ describe('nada queda fijo en el código (principio 5)', () => {
       'hasta 4 horas',
       '50 %',
       'srv-1',
+      // Los días de atención también son de cada barbería: esta abre jueves y
+      // viernes, y los de Funes no se tienen que colar. El sábado queda afuera
+      // de la lista porque el prompt lo nombra igual en un ejemplo fijo —"el
+      // sábado tipo 5"—, que no es un dato de ninguna barbería.
+      'martes',
+      'miércoles',
     ]) {
       expect(otra, dato).not.toContain(dato);
     }
@@ -524,6 +603,7 @@ describe('nada queda fijo en el código (principio 5)', () => {
     expect(otra).toContain('otro-1');
     expect(otra).toContain('24 horas');
     expect(otra).toContain('30 %');
+    expect(otra).toContain('jueves y viernes');
   });
 });
 
