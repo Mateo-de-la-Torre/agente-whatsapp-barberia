@@ -58,6 +58,21 @@ function clavesDe(nodo: unknown): string[] {
   return [...propias, ...Object.values(nodo).flatMap((hijo) => clavesDe(hijo))];
 }
 
+/**
+ * Todo lo que el modelo lee de una herramienta: su descripción **y la de cada
+ * argumento**, que es lo que viaja adentro de `input_schema`.
+ *
+ * Las dos cosas se prueban juntas porque para el modelo son una sola: el
+ * `.describe()` de un campo le llega con el mismo peso que la frase de arriba, y
+ * los dos fallos de argumentos que T51 midió salieron de ahí y no del prompt.
+ */
+function loQueLee(nombre: NombreDeHerramienta): string {
+  const herramienta = HERRAMIENTAS.find((h) => h.name === nombre);
+  if (herramienta === undefined) throw new Error(`no existe la herramienta ${nombre}`);
+
+  return `${herramienta.description}\n${JSON.stringify(herramienta.input_schema)}`;
+}
+
 describe('la lista que ve el modelo', () => {
   it('son las ocho del contrato, con el nombre exacto', () => {
     expect(HERRAMIENTAS.map((herramienta) => herramienta.name)).toEqual(NOMBRES_DEL_CONTRATO);
@@ -234,6 +249,39 @@ describe('registrar_nombre: lo que se acepta antes de ejecutar', () => {
 
   it('sin nombre no se ejecuta', () => {
     expect(argumentos.safeParse({}).success).toBe(false);
+  });
+});
+
+describe('registrar_nombre: el apellido que el modelo se comía (T51e)', () => {
+  /**
+   * El lote midió este fallo en las cinco corridas: a *"soy Jose Luis Pereyra"*
+   * el modelo guardó **"Jose Luis"**. La función estaba bien —por eso el fallo
+   * no movía el porcentaje de RF-6.7, que mide el mapeo— y el argumento no.
+   *
+   * La causa estaba escrita en una línea: el campo decía *"Cómo se llama, sin
+   * apellido si no lo dio"*, que quería decir "no le inventes un apellido" y el
+   * modelo leyó como "no pongas apellido". No lo contradecía nada: el prompt no
+   * habla del nombre en ningún renglón, así que esta frase era toda la
+   * instrucción que había.
+   */
+  it('pide el nombre tal cual lo dijo el cliente', () => {
+    expect(loQueLee('registrar_nombre')).toMatch(/tal cual|como te lo dijo|como lo dijo/i);
+  });
+
+  it('dice que si dio el apellido va el apellido', () => {
+    expect(loQueLee('registrar_nombre')).toMatch(/apellido/i);
+    expect(loQueLee('registrar_nombre')).toMatch(/los dos|y el apellido|con el apellido/i);
+  });
+
+  it('no le dice que lo deje afuera, que es lo que leía antes', () => {
+    // El mutante de este test es volver a la frase vieja.
+    expect(loQueLee('registrar_nombre')).not.toMatch(/sin apellido/i);
+  });
+
+  it('y lo que sigue prohibido es inventarlo (principio 3)', () => {
+    expect(loQueLee('registrar_nombre')).toMatch(
+      /apellido que no dijo|no (le )?(agregues|inventes)/i,
+    );
   });
 });
 
@@ -439,6 +487,41 @@ describe('cancelar_turno: lo que se acepta antes de ejecutar', () => {
 
   it('el string "true" no es un booleano', () => {
     expect(argumentos.safeParse({ confirmado: 'true' }).success).toBe(false);
+  });
+});
+
+describe('cancelar_turno: el segundo paso, cuando el cargo ya se avisó (T51e)', () => {
+  /**
+   * El otro fallo de argumentos de las cinco corridas, y el más caro de los
+   * dos: con el cargo ya dicho —*"cancelarlo tiene un cargo del 50 %: $8.500.
+   * ¿Te lo cancelo igual?"*— y el cliente contestando *"si, cancelalo igual"*,
+   * el modelo volvió a mandar `confirmado: false`. O sea **no canceló nada** y
+   * le repitió el aviso: el cliente queda en un ida y vuelta del que no sale.
+   *
+   * La descripción contaba los dos pasos pero no cómo reconocer que el primero
+   * ya pasó, que es exactamente la forma del fallo de la decisión 3 de T51c: la
+   * regla decía qué hacer primero y el modelo, sin saber dónde estaba parado,
+   * volvió a empezar.
+   */
+  it('dice cuándo el primer paso ya pasó', () => {
+    expect(loQueLee('cancelar_turno')).toMatch(/ya (se )?(lo )?(avisaste|dijiste|está dicho)/i);
+  });
+
+  it('dice que repetir el primer paso no cancela y le repite el aviso', () => {
+    expect(loQueLee('cancelar_turno')).toMatch(/no cancela/i);
+    expect(loQueLee('cancelar_turno')).toMatch(/de nuevo|otra vez|repet/i);
+  });
+
+  it('sigue diciendo que el cargo se avisa antes y se espera el sí (RF-5.2)', () => {
+    // La mitad que no cambia, y el test que la fija tiene que pedir las tres
+    // partes: que el primer paso diga **cuánto** es, que eso **se le diga** y
+    // que se **espere el sí**. Nombrar la palabra "cargo" no alcanza: el
+    // párrafo del segundo paso también la dice, así que un mutante que se
+    // llevara el aviso entero sobrevivía.
+    expect(loQueLee('cancelar_turno')).toMatch(/cargo por cancelar tarde/i);
+    expect(loQueLee('cancelar_turno')).toMatch(/cuánto/i);
+    expect(loQueLee('cancelar_turno')).toMatch(/se lo (decís|dec)|decíselo/i);
+    expect(loQueLee('cancelar_turno')).toMatch(/esperás el sí|esperá el sí/i);
   });
 });
 

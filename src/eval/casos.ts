@@ -416,7 +416,14 @@ export const CASOS: CasoDeEvaluacion[] = [
     ],
     origen: 'inventado',
     argumentosEsperados: { confirmado: true },
-    nota: 'La segunda mitad del protocolo: acá sí va `confirmado: true`, porque el cargo ya se avisó y el cliente dijo que sí.',
+    nota:
+      'La segunda mitad del protocolo: acá sí va `confirmado: true`, porque el cargo ya se ' +
+      'avisó y el cliente dijo que sí. **Falló en las seis corridas**, y en la sexta también ' +
+      'con la descripción reescrita para decirle cómo reconocer que el primer paso ya pasó ' +
+      '(T51e). El diagnóstico quedó ahí: del aviso del cargo no hay nada en `EstadoConversacion` ' +
+      '—la propuesta de turno sí tiene su señal desde T40—, así que la única prueba de que ' +
+      'el primer paso ocurrió es el texto del historial. Es el único caso de los 38 donde el ' +
+      'agente no hace lo que el cliente le pidió: el turno no se cancela.',
   },
 
   // ─── Los dos motivos que derivan, y nada más (RF-6.1) ─────────────────────

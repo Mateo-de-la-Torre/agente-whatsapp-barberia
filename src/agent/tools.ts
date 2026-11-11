@@ -100,7 +100,10 @@ export const HERRAMIENTAS_POR_NOMBRE = {
       'Guarda cómo se llama el cliente. Usala cuando te dice su nombre, o cuando pide ' +
       'cambiarlo. No la uses para el nombre de otra persona: eso va en `preparar_turno`.',
     argumentos: z.object({
-      nombre: nombreDePersona.describe('Cómo se llama, sin apellido si no lo dio.'),
+      nombre: nombreDePersona.describe(
+        'Cómo se llama, tal cual te lo dijo: si dijo nombre y apellido, van los dos. Lo ' +
+          'que no hay que hacer es agregarle un apellido que no dijo.',
+      ),
     }),
   },
 
@@ -189,13 +192,20 @@ export const HERRAMIENTAS_POR_NOMBRE = {
 
   cancelar_turno: {
     descripcion:
-      'Cancela el turno del cliente. Llamala primero con `confirmado: false` para ver si ' +
-      'hay cargo por cancelar tarde y cuánto es, decíselo, y recién con el sí explícito ' +
-      'volvé a llamarla con `confirmado: true`.',
+      'Cancela el turno del cliente, en dos pasos. El primero es `confirmado: false`: no ' +
+      'cancela nada, te dice si hay cargo por cancelar tarde y cuánto es, y eso se lo ' +
+      'decís y esperás el sí. El segundo es `confirmado: true`, que es el único que ' +
+      'cancela de verdad. **Fijate en qué paso estás antes de llamarla:** si el cargo ya ' +
+      'se lo avisaste —está dicho en la conversación— y él te contestó que sí, el primer ' +
+      'paso ya pasó y va `true` derecho. Mandar `false` de nuevo ahí no cancela nada y le ' +
+      'repite un aviso que ya leyó.',
     argumentos: z.object({
       confirmado: z
         .boolean()
-        .describe('`false` para consultar el cargo, `true` para cancelar de verdad.'),
+        .describe(
+          '`false` la primera vez, para consultar el cargo. `true` cuando el cargo ya se ' +
+            'avisó y el cliente dijo que sí: es el que cancela.',
+        ),
     }),
   },
 
