@@ -11,6 +11,7 @@ import type {
   HorarioOfrecido,
   SalidaBuscarDisponibilidad,
 } from '../agent/executors/buscar-disponibilidad';
+import type { TramoVigente } from '../domain/availability';
 import type { SalidaCancelarTurno } from '../agent/executors/cancelar-turno';
 import type { SalidaConfirmarTurno } from '../agent/executors/confirmar-turno';
 import type { SalidaConsultarTurno } from '../agent/executors/consultar-turno';
@@ -341,7 +342,15 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
   }
 
   if (salida.resultado === 'DIA_SIN_ATENCION') {
-    return ofreciendo('Ese día no atiendo. Lo que tengo:', salida.horarios, contexto);
+    // Las dos mitades de RF-2.10 en el mismo mensaje: el horario vigente y algo
+    // adentro de él. El horario estuvo en la salida desde T36 y el texto no lo
+    // usaba, así que al cliente se le decía "ese día no atiendo" sin decirle
+    // cuáles sí (la deuda que anotó T43, cerrada en T43b).
+    return ofreciendo(
+      `Ese día no atiendo.${elHorarioVigente(salida.vigente)}\n\nLo que tengo:`,
+      salida.horarios,
+      contexto,
+    );
   }
 
   if (salida.resultado === 'SLOT_NO_VALIDO') {
@@ -529,6 +538,44 @@ function conLoQueHay(horarios: HorarioOfrecido[], contexto: ContextoDelTexto): s
  * no haya dos que se espacien distinto: con los textos a la vista se ve
  * enseguida, y en un test no se ve nunca.
  */
+/**
+ * El horario vigente en una frase, o nada.
+ *
+ * Nada cuando no hay tramos: no puede pasar —un servicio sin renglones sale por
+ * `NEGOCIO_SIN_CONFIGURAR` (RF-2.14)— y si pasara, media frase le dice menos al
+ * cliente que ninguna.
+ *
+ * Lo que se nombra sale de la grilla y nada más (principio 3): un día que no
+ * esté declarado no aparece acá, y las horas son los extremos que puso el
+ * barbero, sin redondear.
+ */
+function elHorarioVigente(vigente: TramoVigente[]): string {
+  if (vigente.length === 0) return '';
+
+  const tramos = vigente.map(
+    (tramo) => `los ${enDias(tramo.dias)} de ${tramo.desde} a ${tramo.hasta}`,
+  );
+
+  return ` Trabajo ${enumerar(tramos)}.`;
+}
+
+/** `[2, 3, 6]` → "martes, miércoles y sábados". */
+function enDias(dias: number[]): string {
+  return enumerar(dias.map((dia) => enPlural(DIAS[dia] ?? '')));
+}
+
+/** El plural de los días, que en castellano solo cambia en dos. */
+function enPlural(dia: string): string {
+  return dia === 'sábado' || dia === 'domingo' ? `${dia}s` : dia;
+}
+
+/** `["a", "b", "c"]` → "a, b y c". */
+function enumerar(partes: string[]): string {
+  if (partes.length <= 1) return partes.join('');
+
+  return `${partes.slice(0, -1).join(', ')} y ${partes[partes.length - 1]}`;
+}
+
 function ofreciendo(
   encabezado: string,
   horarios: HorarioOfrecido[],

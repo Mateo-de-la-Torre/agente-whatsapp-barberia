@@ -505,7 +505,15 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
   /** Los cinco mensajes que ofrecen horarios. El `ok` es el camino feliz. */
   const LOS_CINCO: SalidaDeUnEjecutor[] = [
     { resultado: 'ok', servicio: CORTE, horarios: HORARIOS },
-    { resultado: 'DIA_SIN_ATENCION', servicio: CORTE, horarios: HORARIOS, diasQueAtiende: [2, 3] },
+    {
+      resultado: 'DIA_SIN_ATENCION',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      vigente: [
+        { dias: [2, 3], desde: '09:20', hasta: '19:20' },
+        { dias: [6], desde: '09:20', hasta: '14:40' },
+      ],
+    },
     {
       resultado: 'SLOT_NO_VALIDO',
       servicio: CORTE,
@@ -525,7 +533,10 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       resultado: 'DIA_SIN_ATENCION',
       servicio: CORTE,
       horarios: HORARIOS,
-      diasQueAtiende: [2, 3],
+      vigente: [
+        { dias: [2, 3], desde: '09:20', hasta: '19:20' },
+        { dias: [6], desde: '09:20', hasta: '14:40' },
+      ],
     });
 
     expect(t).toContain('mañana');
@@ -632,6 +643,79 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       expect(t, `falta ${horario.hora}`).toContain(horario.hora);
     }
     expect(t).toContain('16:00 y 16:40');
+  });
+});
+
+describe('el horario vigente del día cerrado (RF-2.10)', () => {
+  /** El corte del piloto: martes a viernes hasta las 19:20, sábado hasta las 14:40. */
+  const PILOTO_VIGENTE = [
+    { dias: [2, 3, 4, 5], desde: '09:20' as const, hasta: '19:20' as const },
+    { dias: [6], desde: '09:20' as const, hasta: '14:40' as const },
+  ];
+
+  function delDomingo(vigente = PILOTO_VIGENTE): string {
+    return texto({
+      resultado: 'DIA_SIN_ATENCION',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      vigente,
+    });
+  }
+
+  it('nombra los días que sí atiende', () => {
+    // La mitad de RF-2.10 que T43 dejó anotada y ninguna tarea gastó: el dato
+    // llegaba en la salida y el texto solo decía "ese día no atiendo".
+    const t = delDomingo();
+
+    expect(t).toContain('martes');
+    expect(t).toContain('viernes');
+    expect(t).toContain('sábados');
+  });
+
+  it('la frase entera se lee como la diría el barbero', () => {
+    // Fijada completa a propósito: los tests de arriba miran una palabra cada
+    // uno y ninguno ve cómo queda la frase —el enumerado, el plural y el orden
+    // de los tramos—, que es justo lo que el cliente lee.
+    expect(delDomingo()).toContain(
+      'Trabajo los martes, miércoles, jueves y viernes de 09:20 a 19:20 y ' +
+        'los sábados de 09:20 a 14:40.',
+    );
+  });
+
+  it('dice de qué hora a qué hora, que es lo que el requisito pide', () => {
+    // "los sábados atiendo de 9 a 15" es el ejemplo del requisito. Las horas
+    // son los extremos declarados de cada tramo.
+    expect(delDomingo()).toContain('de 09:20 a 19:20');
+    expect(delDomingo()).toContain('de 09:20 a 14:40');
+  });
+
+  it('no nombra un día que la barbería no abre', () => {
+    // Principio 3 en el texto: lo que se dice sale de la grilla y nada más.
+    const soloSabado = [{ dias: [6], desde: '09:20' as const, hasta: '14:40' as const }];
+    const t = delDomingo(soloSabado);
+
+    expect(t).toContain('sábados');
+    for (const dia of ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'domingo']) {
+      expect(t, `nombró el ${dia}, que está cerrado`).not.toContain(dia);
+    }
+  });
+
+  it('sin renglones declarados no arma la frase a medias', () => {
+    // No puede pasar —un servicio sin horarios es NEGOCIO_SIN_CONFIGURAR—, y si
+    // pasara, media frase es peor que ninguna.
+    const t = delDomingo([]);
+
+    expect(t).not.toMatch(/trabajo\s*\.|de\s+a\s/i);
+    expect(t).toContain('Ese día no atiendo');
+  });
+
+  it('sigue ofreciendo alternativas, que es la otra mitad del requisito', () => {
+    // RF-2.10 pide las dos cosas a la vez: el horario vigente **y** algo
+    // adentro de él. Decirle el horario y no ofrecerle nada lo deja sin salida.
+    const t = delDomingo();
+
+    expect(t).toContain('14:00');
+    expect(t).toMatch(/otro día u otro horario/);
   });
 });
 

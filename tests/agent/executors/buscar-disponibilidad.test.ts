@@ -526,13 +526,26 @@ describe('el día que no se atiende (RF-2.10)', () => {
     expect(salida.horarios.length).toBeGreaterThan(0);
   });
 
-  prueba('dice qué días sí, que es el horario vigente del requisito', async () => {
-    // RF-2.10 pide responder *con el horario vigente*. Los días salen de los
-    // renglones declarados: 2 es martes y 6 es sábado.
+  prueba('dice el horario vigente del requisito, con las horas y no solo los días', async () => {
+    // RF-2.10 pide responder *con el horario vigente*. Sale de los renglones
+    // declarados de ese servicio: el martes (2) va hasta las 19:20 y el sábado
+    // (6) hasta las 14:40, así que son dos tramos y no uno.
     const salida = await buscar({ servicio_id: ids.corte, fecha_preferida: DOMINGO });
 
     if (salida.resultado !== 'DIA_SIN_ATENCION') throw new Error('se esperaba DIA_SIN_ATENCION');
-    expect(salida.diasQueAtiende).toEqual([2, 6]);
+    expect(salida.vigente).toEqual([
+      { dias: [2], desde: '09:20', hasta: '19:20' },
+      { dias: [6], desde: '09:20', hasta: '14:40' },
+    ]);
+  });
+
+  prueba('el horario vigente es del servicio pedido y no del negocio', async () => {
+    // La grilla es por servicio (RF-2.5): el de un solo horario de los martes
+    // no puede contestar el horario del corte.
+    const salida = await buscar({ servicio_id: ids.unSoloHorario, fecha_preferida: DOMINGO });
+
+    if (salida.resultado !== 'DIA_SIN_ATENCION') throw new Error('se esperaba DIA_SIN_ATENCION');
+    expect(salida.vigente.flatMap((tramo) => tramo.dias)).toEqual([2]);
   });
 
   prueba('las alternativas no son del día que no se atiende', async () => {

@@ -3,6 +3,8 @@ import {
   evaluarDisponibilidad,
   rangoDeOcupacion,
   type HorarioDeclarado,
+  type TramoVigente,
+  horarioVigente,
   type ParametrosAgenda,
   type PreferenciaHorario,
   type ServicioAgenda,
@@ -83,8 +85,12 @@ export type SalidaBuscarDisponibilidad =
       resultado: 'DIA_SIN_ATENCION';
       servicio: ServicioBuscado;
       horarios: HorarioOfrecido[];
-      /** Los días que sí, de 0 (domingo) a 6: el horario vigente del requisito. */
-      diasQueAtiende: number[];
+      /**
+       * El horario vigente del requisito, resumido de la grilla del servicio:
+       * qué días y entre qué horas. Hasta T43b eran solo los días, y el texto
+       * ni eso usaba.
+       */
+      vigente: TramoVigente[];
     }
   /** No quedó nada en toda la ventana (RF-2.13). El compositor además deriva. */
   | { resultado: 'AGENDA_LLENA'; servicio: ServicioBuscado }
@@ -294,11 +300,12 @@ export async function buscarDisponibilidad(
   }
 
   if (evaluado.diaPedidoSinAtencion) {
-    const diasQueAtiende = [...new Set(servicio.horarios.map((h) => h.diaSemana))].sort(
-      (a, b) => a - b,
-    );
-
-    return { resultado: 'DIA_SIN_ATENCION', servicio: buscado, horarios, diasQueAtiende };
+    return {
+      resultado: 'DIA_SIN_ATENCION',
+      servicio: buscado,
+      horarios,
+      vigente: horarioVigente(servicio.horarios),
+    };
   }
 
   return { resultado: 'ok', servicio: buscado, horarios };

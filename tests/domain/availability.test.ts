@@ -4,6 +4,7 @@ import {
   type ParametrosAgenda,
   type ServicioAgenda,
   evaluarDisponibilidad,
+  horarioVigente,
   horariosOfrecibles,
   rangoDeOcupacion,
   revisarInicio,
@@ -927,6 +928,71 @@ describe('RF-2.10: el día o la hora que pidió no se atienden', () => {
     expect(r.diaPedidoSinAtencion).toBe(false); // el martes se atiende, ya pasó
     expect(fechasDe(r.horarios)).toEqual(['2026-10-07', '2026-10-07', '2026-10-07']);
     expect(horasDe(r.horarios)).toEqual(['09:20', '14:00', '19:20']);
+  });
+});
+
+describe('horarioVigente: la grilla resumida (RF-2.10)', () => {
+  it('agrupa los días que abren a la misma hora y los deja en un tramo', () => {
+    // El corte del piloto son tres grillas distintas: martes, miércoles y
+    // viernes hasta las 19:20, el jueves hasta las 18:40 y el sábado hasta las
+    // 14:40. Es el horario que RF-2.10 pide decirle al cliente.
+    expect(horarioVigente(CORTE.horarios)).toEqual([
+      { dias: [2, 3, 5], desde: '09:20', hasta: '19:20' },
+      { dias: [4], desde: '09:20', hasta: '18:40' },
+      { dias: [6], desde: '09:20', hasta: '14:40' },
+    ]);
+  });
+
+  it('el extremo es el primer y el último inicio declarado, no la grilla entera', () => {
+    // Un solo día y dos horas: lo que se dice es de cuándo a cuándo se puede
+    // pedir, y eso son los renglones de la base y nada más.
+    const dos = dias([3], ['11:20', '15:20']);
+
+    expect(horarioVigente(dos)).toEqual([{ dias: [3], desde: '11:20', hasta: '15:20' }]);
+  });
+
+  it('la pausa del mediodía no parte el tramo', () => {
+    // El martes del corte tiene el hueco de 12:40 y 13:20 sin declarar. El
+    // tramo sigue siendo uno: el cliente lee de cuándo a cuándo se atiende, y
+    // los horarios libres los dice la oferta, que es la otra mitad de RF-2.10.
+    const martes = dias([2], [...grilla('09:20', '12:00'), ...grilla('14:00', '19:20')]);
+
+    expect(horarioVigente(martes)).toEqual([{ dias: [2], desde: '09:20', hasta: '19:20' }]);
+  });
+
+  it('los extremos no dependen del orden en que vengan los renglones', () => {
+    // El ejecutor los lee con un `select` sin `orderBy`, así que el orden es el
+    // que quiera Postgres. Escrito al revés a propósito: sin ordenar, el primero
+    // y el último que se dicen serían los que vinieron primero y último.
+    const desordenado = [
+      { diaSemana: 2, hora: '14:00' as const },
+      { diaSemana: 2, hora: '09:20' as const },
+      { diaSemana: 2, hora: '19:20' as const },
+      { diaSemana: 2, hora: '11:20' as const },
+    ];
+
+    expect(horarioVigente(desordenado)).toEqual([{ dias: [2], desde: '09:20', hasta: '19:20' }]);
+  });
+
+  it('los días se leen de lunes a domingo y no desde el cero del schema', () => {
+    // En la base el domingo es el 0, así que ordenado por número un negocio de
+    // fin de semana se leería "domingo y sábado".
+    const finde = dias([0, 6], grilla('09:20', '14:40'));
+
+    expect(horarioVigente(finde)).toEqual([{ dias: [6, 0], desde: '09:20', hasta: '14:40' }]);
+  });
+
+  it('el tramo que arranca antes en la semana va primero', () => {
+    const alReves = [
+      ...dias([6], grilla('09:20', '14:40')),
+      ...dias([2], grilla('09:20', '19:20')),
+    ];
+
+    expect(horarioVigente(alReves).map((tramo) => tramo.dias)).toEqual([[2], [6]]);
+  });
+
+  it('sin renglones declarados no hay ningún tramo', () => {
+    expect(horarioVigente([])).toEqual([]);
   });
 });
 

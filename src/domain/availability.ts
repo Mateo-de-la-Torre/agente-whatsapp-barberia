@@ -48,6 +48,69 @@ export interface HorarioDeclarado {
   hora: Hora;
 }
 
+/**
+ * Un tramo del horario vigente: los días que se atienden entre las mismas dos
+ * horas, con los extremos declarados.
+ */
+export interface TramoVigente {
+  /** Los días del tramo, de lunes a domingo. */
+  dias: number[];
+  /** El primer inicio declarado de esos días. */
+  desde: Hora;
+  /**
+   * El último. Es el último turno que se puede **pedir** y no la hora en que el
+   * barbero cierra: lo que sigue después de ese inicio es la duración del
+   * servicio, que no vive en la grilla.
+   */
+  hasta: Hora;
+}
+
+/**
+ * La semana como se lee y no como se guarda: en el schema el domingo es el 0,
+ * así que ordenada por número una barbería de fin de semana saldría
+ * "domingo y sábado".
+ */
+const ORDEN_DE_LECTURA = [1, 2, 3, 4, 5, 6, 0];
+
+/**
+ * La grilla declarada resumida al **horario vigente** que RF-2.10 pide
+ * contestarle al cliente: *"los sábados atiendo de 09:20 a 14:40"*.
+ *
+ * Los días con los mismos extremos se juntan en un tramo, porque enumerar cinco
+ * días con su hora cada uno da un mensaje que nadie lee. La **pausa del
+ * mediodía no parte el tramo**: lo que el cliente necesita de esta frase es
+ * entre qué horas se atiende, y cuáles están de verdad libres lo contestan los
+ * horarios ofrecidos, que son la otra mitad del requisito y viajan en la misma
+ * salida.
+ *
+ * Es por servicio, como la grilla (RF-2.5): el afeitado que el barbero atiende
+ * hasta más tarde el sábado contesta su propio horario y no el del corte.
+ */
+export function horarioVigente(horarios: HorarioDeclarado[]): TramoVigente[] {
+  const porDia = new Map<number, Hora[]>();
+  for (const horario of horarios) {
+    porDia.set(horario.diaSemana, [...(porDia.get(horario.diaSemana) ?? []), horario.hora]);
+  }
+
+  const tramos: TramoVigente[] = [];
+  for (const dia of ORDEN_DE_LECTURA) {
+    const horas = porDia.get(dia);
+    if (horas === undefined || horas.length === 0) continue;
+
+    // `HH:mm` ordena igual como texto que como hora, que es por lo que el
+    // schema la guarda así.
+    const ordenadas = [...horas].sort();
+    const desde = ordenadas[0];
+    const hasta = ordenadas[ordenadas.length - 1];
+
+    const mismoTramo = tramos.find((tramo) => tramo.desde === desde && tramo.hasta === hasta);
+    if (mismoTramo === undefined) tramos.push({ dias: [dia], desde, hasta });
+    else mismoTramo.dias.push(dia);
+  }
+
+  return tramos;
+}
+
 export interface ServicioAgenda {
   /** Lo que ocupa en la agenda: `Servicio.bloques`, que no es su duración. */
   bloques: number;
