@@ -418,12 +418,12 @@ export const CASOS: CasoDeEvaluacion[] = [
     argumentosEsperados: { confirmado: true },
     nota:
       'La segunda mitad del protocolo: acá sí va `confirmado: true`, porque el cargo ya se ' +
-      'avisó y el cliente dijo que sí. **Falló en las seis corridas**, y en la sexta también ' +
-      'con la descripción reescrita para decirle cómo reconocer que el primer paso ya pasó ' +
-      '(T51e). El diagnóstico quedó ahí: del aviso del cargo no hay nada en `EstadoConversacion` ' +
-      '—la propuesta de turno sí tiene su señal desde T40—, así que la única prueba de que ' +
-      'el primer paso ocurrió es el texto del historial. Es el único caso de los 38 donde el ' +
-      'agente no hace lo que el cliente le pidió: el turno no se cancela.',
+      'avisó y el cliente dijo que sí. **Falló en las seis primeras corridas** y pasó en la ' +
+      'séptima. Lo que lo movió no fue la descripción de la herramienta —T51e la reescribió ' +
+      'con el paso explicado y el modelo siguió mandando `false`— sino **un renglón en el ' +
+      'prompt** (T51f) diciéndole que mire si el aviso del cargo ya está en la conversación. ' +
+      'Era el único caso de los 38 donde el agente no hacía lo que el cliente le pidió: el ' +
+      'turno no se cancelaba y se le repetía el aviso.',
   },
 
   // ─── Los dos motivos que derivan, y nada más (RF-6.1) ─────────────────────

@@ -527,6 +527,66 @@ describe('la forma del texto', () => {
   });
 });
 
+describe('la cancelación en dos pasos (RF-5.2, T51f)', () => {
+  /**
+   * El lote midió este fallo en las seis corridas: con el cargo ya avisado
+   * —*"cancelarlo tiene un cargo del 50 %: $8.500. ¿Te lo cancelo igual?"*— y el
+   * cliente contestando *"si, cancelalo igual"*, el modelo volvía a pedir el
+   * primer paso. O sea **no cancelaba nada** y le repetía el aviso: el cliente
+   * queda en un ida y vuelta del que no sale.
+   *
+   * T51e lo intentó en la descripción de la herramienta y no alcanzó. Entra acá
+   * porque el prompt **no decía nada** de los dos pasos, y porque lo que hay que
+   * decirle es una conducta —qué ve el cliente— y no un argumento.
+   */
+  function reglaDeLaCancelacion(): string {
+    const renglones = promptDeFunes()
+      .split('\n')
+      .filter((renglon) => /cuánto le sale cancelar/i.test(renglon));
+
+    expect(renglones, 'el renglón de la cancelación').toHaveLength(1);
+
+    return renglones[0] ?? '';
+  }
+
+  it('dice que con el sí dado el primer paso ya está hecho', () => {
+    expect(reglaDeLaCancelacion()).toMatch(/ya (está|estaba) hecho|ya pasó|ya está dado/i);
+  });
+
+  it('dice que se cancela de una y no se vuelve a preguntar', () => {
+    const regla = reglaDeLaCancelacion();
+
+    expect(regla).toMatch(/cancelal[oe]/i);
+    expect(regla).toMatch(/no (le )?(vuelvas|preguntes)/i);
+  });
+
+  it('le dice dónde está la prueba de que el primer paso ya pasó', () => {
+    // La parte que hace el trabajo del estado que no existe: la propuesta de
+    // turno tiene su señal en `EstadoConversacion` desde T40 y el aviso del
+    // cargo no tiene ninguna, así que la única prueba es el texto del
+    // historial. El renglón le dice que mire ahí, porque nadie más se lo dice.
+    expect(reglaDeLaCancelacion()).toMatch(/mirá la conversación|ahí arriba/i);
+    expect(reglaDeLaCancelacion()).toMatch(/aviso del cargo/i);
+  });
+
+  it('dice qué le pasa al cliente si se le repite el aviso', () => {
+    // El motivo escrito, que es lo que T51c mostró que hace falta: una regla sin
+    // el porqué se pierde contra la otra regla que manda lo contrario.
+    expect(reglaDeLaCancelacion()).toMatch(/dando vueltas|sin cancelar|no se cancela/i);
+  });
+
+  it('sigue diciendo que el cargo se avisa antes del sí (RF-5.2)', () => {
+    // La mitad que no cambia. Vive en el renglón del cambio de turno desde T46b.
+    expect(promptDeFunes()).toMatch(/avisándole el cargo/i);
+  });
+
+  it('no le nombra el argumento, que es del contrato de la herramienta', () => {
+    // Misma razón que el test de T33 que prohíbe los nombres de las ocho: una
+    // segunda copia del contrato se desactualiza sola.
+    expect(promptDeFunes()).not.toMatch(/confirmado/i);
+  });
+});
+
 describe('lo que el prompt no dice', () => {
   it('no nombra ninguna herramienta', () => {
     // Las ocho viajan en el campo `tools` con su propia descripción (T32), que
