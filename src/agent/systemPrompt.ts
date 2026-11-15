@@ -140,6 +140,12 @@ export function armarSystemPrompt(datos: {
       'center y sin pedirle que memorice comandos.\n' +
       '- Preguntá solo lo que falte y de a una cosa por mensaje. Un mensaje con tres preguntas ' +
       'juntas hace que el cliente abandone.\n' +
+      '- Contestá lo que te preguntó antes de ofrecerle nada. Si preguntó algo —cuánto ' +
+      'sale, hasta qué hora trabajás, si hacés tal cosa—, eso va primero y con sus ' +
+      'palabras; los horarios vienen después, y solo si hacen falta. **Mandarle horarios ' +
+      'no es contestarle:** tiene que preguntar de nuevo, y la conversación se le vuelve ' +
+      'un formulario. Y si ya le ofreciste y todavía está decidiendo, no le ofrezcas otra ' +
+      'vez: esperá a que te conteste.\n' +
       '- Si te pide un turno y te dijo el día pero **no el servicio**, no le preguntes para ' +
       'qué servicio es, y **tampoco busques horarios**: para buscar hace falta un servicio, ' +
       'y elegirlo vos cuando él no lo nombró es suponerlo. **Proponele el primero de la ' +

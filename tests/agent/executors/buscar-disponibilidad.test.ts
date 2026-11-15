@@ -800,3 +800,77 @@ describe('los horarios ofrecidos quedan guardados (RF-2.4)', () => {
     }
   });
 });
+
+describe('el borde del día (T52b)', () => {
+  /**
+   * El que pide algo más tarde que el último turno del día tiene que enterarse
+   * a la primera. La salida lleva el dato ya resuelto —pidió hora **y** no
+   * queda nada más tarde—, porque la política de cuándo decirlo es del ejecutor
+   * y no del texto.
+   */
+  prueba(
+    'pidiendo las 19:00 un sábado, que cierra 14:40, avisa que no hay nada más tarde',
+    async () => {
+      const salida = await buscar({
+        servicio_id: ids.corte,
+        fecha_preferida: SABADO,
+        hora_preferida: '19:00',
+      });
+
+      if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+      expect(salida.horarios.at(-1)?.hora).toBe('14:40');
+      expect(salida.sinNadaMasTarde).toBe(true);
+    },
+  );
+
+  prueba('pidiendo temprano el mismo sábado, no avisa nada', async () => {
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      hora_preferida: '09:20',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.sinNadaMasTarde).toBe(false);
+  });
+
+  prueba('sin pedir hora no avisa, aunque la oferta termine en el último del día', async () => {
+    // El que no pidió ninguna hora no está empujando contra el borde: decirle
+    // que no hay nada más tarde es ruido, y sacar ruido es de lo que se trata
+    // esta tarea.
+    const salida = await buscar({ servicio_id: ids.corte, fecha_preferida: SABADO });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.sinNadaMasTarde).toBe(false);
+  });
+
+  prueba('"a la tarde" no es "lo más tarde posible", y no dispara el aviso', async () => {
+    // La franja se traduce al **centro** de su tramo, que el sábado es 13:20, y
+    // desde ahí todavía queda 14:40 por delante. Decirle que no hay nada más
+    // tarde sería mentirle: no llegó a ningún borde, pidió una parte del día.
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      franja: 'tarde',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.horarios.at(-1)?.hora).toBe('14:00');
+    expect(salida.sinNadaMasTarde).toBe(false);
+  });
+
+  prueba('pidiendo una hora del medio tampoco avisa: la oferta trae uno de cada lado', async () => {
+    // `conLosDosLados` mete a propósito un horario anterior al pedido, así que
+    // una oferta centrada en el medio del día no llega al final ni de casualidad.
+    // Es el motivo por el que el aviso sale poco: solo cuando el cliente empuja
+    // de verdad contra el borde.
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      hora_preferida: '12:00',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.sinNadaMasTarde).toBe(false);
+  });
+});

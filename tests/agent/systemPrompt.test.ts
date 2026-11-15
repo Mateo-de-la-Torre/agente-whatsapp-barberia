@@ -587,6 +587,54 @@ describe('la cancelación en dos pasos (RF-5.2, T51f)', () => {
   });
 });
 
+describe('contestar antes de ofrecer (RNF-4, T52b)', () => {
+  /**
+   * De la primera conversación real por WhatsApp (T52, 2026-11-12): de diez
+   * ciclos, cuatro fueron a buscar horarios, y el cliente que preguntaba algo
+   * recibía otra tanda en vez de una respuesta. Dicho por el builder: *"parece
+   * un bot con todas respuestas predeterminadas"*.
+   *
+   * Va en el prompt y no en la descripción de ninguna herramienta porque es una
+   * conducta —qué hacer antes de decidir— y eso se lee antes de elegir
+   * herramienta, que es lo que T51e y T51f midieron.
+   */
+  function reglaDeContestarPrimero(): string {
+    const renglones = promptDeFunes()
+      .split('\n')
+      .filter((renglon) => /antes de ofrecerle/i.test(renglon));
+
+    expect(renglones, 'el renglón de contestar primero').toHaveLength(1);
+
+    return renglones[0] ?? '';
+  }
+
+  it('dice que la respuesta va antes que la oferta', () => {
+    expect(reglaDeContestarPrimero()).toMatch(/contestá lo que (te )?preguntó/i);
+  });
+
+  it('dice que mandar horarios no es contestar', () => {
+    // El corazón de la regla: sin esto, "contestá primero" se cumple mandando
+    // la tanda de siempre, que es exactamente lo que hacía.
+    expect(reglaDeContestarPrimero()).toMatch(/no es contestarle|no es una respuesta/i);
+  });
+
+  it('dice qué le pasa al cliente, que es la lección de T51c', () => {
+    expect(reglaDeContestarPrimero()).toMatch(/preguntar de nuevo|formulario|máquina/i);
+  });
+
+  it('dice que no se vuelve a ofrecer al que todavía está decidiendo', () => {
+    expect(reglaDeContestarPrimero()).toMatch(/ya le ofreciste|está decidiendo/i);
+  });
+
+  it('no nombra ninguna herramienta', () => {
+    // El prompt no nombra ninguna de las ocho (T33) y este renglón, que habla
+    // justo de cuándo usarlas, es el más fácil de escribir mal.
+    for (const nombre of NOMBRES_DE_HERRAMIENTAS) {
+      expect(reglaDeContestarPrimero()).not.toContain(nombre);
+    }
+  });
+});
+
 describe('lo que el prompt no dice', () => {
   it('no nombra ninguna herramienta', () => {
     // Las ocho viajan en el campo `tools` con su propia descripción (T32), que

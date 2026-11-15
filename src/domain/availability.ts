@@ -352,6 +352,24 @@ export interface ResultadoDisponibilidad {
    * hay. Queda en `false` si no pidió ningún día.
    */
   diaPedidoSinAtencion: boolean;
+  /**
+   * Si después del último horario ofrecido queda algún otro libre **ese mismo
+   * día local** (T52b).
+   *
+   * Es lo que separa "te ofrezco tres de los muchos que tengo" de "llegaste al
+   * final del día": al que pide algo más tarde hay que decirle cuál es el
+   * último en vez de ofrecerle otra tanda y esperar a que insista.
+   *
+   * Se mide contra los **candidatos libres** y no contra la grilla declarada: si
+   * el último turno del día está tomado, lo último que se puede ofrecer es el
+   * anterior, y prometer que todavía queda algo más tarde sería ofrecer un
+   * horario que no existe.
+   *
+   * El día es el del **último ofrecido**, porque es del que habla el mensaje. Sin
+   * ningún horario que ofrecer no hay día del que hablar y queda en `false`: no
+   * afirma nada.
+   */
+  hayMasTardeEseDia: boolean;
 }
 
 interface CandidatoOrdenado {
@@ -601,12 +619,22 @@ export function evaluarDisponibilidad(args: ArgumentosDisponibilidad): Resultado
   // Sin un solo renglón declarado no hay nada que ofrecer ningún día, y el
   // problema es de configuración: no tiene sentido hablarle del día que pidió.
   if (servicio.horarios.length === 0) {
-    return { horarios: [], motivo: 'SIN_HORARIOS_DECLARADOS', diaPedidoSinAtencion: false };
+    return {
+      horarios: [],
+      motivo: 'SIN_HORARIOS_DECLARADOS',
+      diaPedidoSinAtencion: false,
+      hayMasTardeEseDia: false,
+    };
   }
 
   const { desde, hasta } = ventana(ahora, parametros);
   if (hasta < desde) {
-    return { horarios: [], motivo: 'AGENDA_LLENA', diaPedidoSinAtencion };
+    return {
+      horarios: [],
+      motivo: 'AGENDA_LLENA',
+      diaPedidoSinAtencion,
+      hayMasTardeEseDia: false,
+    };
   }
 
   const candidatos: Date[] = [];
@@ -660,7 +688,27 @@ export function evaluarDisponibilidad(args: ArgumentosDisponibilidad): Resultado
     // el cliente es lo mismo y el mensaje es el mismo.
     motivo: horarios.length === 0 ? 'AGENDA_LLENA' : null,
     diaPedidoSinAtencion,
+    hayMasTardeEseDia: quedaAlgoMasTarde(horarios, candidatos, zona),
   };
+}
+
+/**
+ * Si después del último ofrecido queda otro candidato **libre** el mismo día.
+ *
+ * Los candidatos son todos los que pasaron el descarte, así que acá no se mira
+ * la grilla: un día cuyo último turno está tomado termina, para el cliente, en
+ * el anterior. `candidatos` viene ordenado, pero esto no depende de eso: se
+ * compara con el instante y con la fecha local de cada uno.
+ */
+function quedaAlgoMasTarde(horarios: Date[], candidatos: Date[], zona: string): boolean {
+  const ultimo = horarios[horarios.length - 1];
+  if (ultimo === undefined) return false;
+
+  const dia = aLocal(ultimo, zona).fecha;
+
+  return candidatos.some(
+    (candidato) => candidato.getTime() > ultimo.getTime() && aLocal(candidato, zona).fecha === dia,
+  );
 }
 
 /** Por qué un inicio puntual no se puede tomar. */

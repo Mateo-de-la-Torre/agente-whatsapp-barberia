@@ -1585,3 +1585,95 @@ describe('revisarInicio: un horario puntual se puede o no (T37)', () => {
     ).toThrow(/25:00/);
   });
 });
+
+describe('hayMasTardeEseDia: el borde del día (T52b)', () => {
+  /**
+   * El cliente que pide "algo más tarde" merece que se le diga que llegó al
+   * final del día, y no otra tanda de horarios. El dato no lo puede inventar el
+   * modelo: sale de los candidatos, que es lo único que sabe qué quedó libre.
+   *
+   * Se mira contra el **último ofrecido** y su propio día local, porque es el
+   * día del que habla el mensaje: *"el sábado el último que tengo es a las
+   * 14:40"*.
+   */
+  const SABADO_DEL_CORTE = '2026-10-10';
+
+  /** Los sábados el corte va de 09:20 a 14:40, que es el último declarado. */
+  function delSabado(ocupados: Date[] = [], hora?: string) {
+    return evaluarDisponibilidad({
+      servicio: CORTE,
+      ocupados,
+      parametros: PARAMETROS,
+      ahora: AHORA,
+      preferencia: { fecha: SABADO_DEL_CORTE, hora },
+    });
+  }
+
+  it('con el último del día libre y ofrecido, no queda nada más tarde', () => {
+    const evaluado = delSabado([], '14:40');
+
+    expect(horasDe(evaluado.horarios).at(-1)).toBe('14:40');
+    expect(evaluado.hayMasTardeEseDia).toBe(false);
+  });
+
+  it('pidiendo temprano, sí queda', () => {
+    const evaluado = delSabado([], '09:20');
+
+    expect(horasDe(evaluado.horarios).at(-1)).toBe('10:40');
+    expect(evaluado.hayMasTardeEseDia).toBe(true);
+  });
+
+  it('con el último del día tomado, lo último **libre** también cierra el día', () => {
+    // El que engaña: 14:40 está declarado y ocupado, así que lo último que se
+    // puede ofrecer es 14:00. Mirar la grilla diría que todavía queda algo más
+    // tarde, y al cliente se le estaría prometiendo un horario que no existe.
+    const evaluado = delSabado([aUtc(SABADO_DEL_CORTE, '14:40', FUNES)], '14:40');
+
+    expect(horasDe(evaluado.horarios).at(-1)).toBe('14:00');
+    expect(evaluado.hayMasTardeEseDia).toBe(false);
+  });
+
+  it('cuando la oferta cruza días, el día que cuenta es el del último', () => {
+    // Del martes quedan libres solo las puntas, así que la oferta se lleva las
+    // dos y completa con el miércoles temprano: `['09:20', '19:20']` del martes
+    // y `09:20` del miércoles.
+    //
+    // El miércoles recién empieza, así que la respuesta es `true`. Mirar el
+    // **día** del primer ofrecido daría `false` —después del miércoles 09:20 no
+    // hay ningún martes—, que es el error que este test existe para cazar.
+    const libresDelMartes = ['09:20', '19:20'];
+    const ocupados = [...grilla('09:20', '12:00'), ...grilla('14:00', '19:20')]
+      .filter((hora) => !libresDelMartes.includes(hora))
+      .map((hora) => aUtc(MARTES, hora, FUNES));
+
+    const evaluado = evaluarDisponibilidad({
+      servicio: CORTE,
+      ocupados,
+      parametros: PARAMETROS,
+      ahora: AHORA,
+      preferencia: {},
+    });
+
+    expect(horasDe(evaluado.horarios)).toEqual(['09:20', '19:20', '09:20']);
+    expect(fechasDe(evaluado.horarios)).toEqual([MARTES, MARTES, '2026-10-07']);
+    expect(evaluado.hayMasTardeEseDia).toBe(true);
+  });
+
+  it('sin ningún horario para ofrecer no afirma nada', () => {
+    // Agenda llena: no hay "ese día" del que hablar, así que la respuesta es
+    // `false` y el compositor no tiene nada que decir.
+    const todoElSabado = grilla('09:20', '14:40').map((hora) =>
+      aUtc(SABADO_DEL_CORTE, hora, FUNES),
+    );
+    const evaluado = evaluarDisponibilidad({
+      servicio: { bloques: 1, horarios: dias([6], grilla('09:20', '14:40')) },
+      ocupados: todoElSabado,
+      parametros: { ...PARAMETROS, ventanaReservaDias: 6 },
+      ahora: AHORA,
+      preferencia: { fecha: SABADO_DEL_CORTE, hora: '14:40' },
+    });
+
+    expect(evaluado.horarios).toEqual([]);
+    expect(evaluado.hayMasTardeEseDia).toBe(false);
+  });
+});

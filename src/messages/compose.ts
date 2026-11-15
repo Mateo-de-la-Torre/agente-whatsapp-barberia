@@ -53,6 +53,17 @@ export interface ContextoDelTexto {
   /** `Barberia.zonaHoraria`: el día se cuenta en la zona del barbero, no en UTC. */
   zonaHoraria: string;
   /**
+   * Si en esta sesión ya se le ofrecieron horarios alguna vez (T52b).
+   *
+   * Sale de `Conversacion.horariosOfrecidos`, leído **antes** de que el
+   * ejecutor de este ciclo lo pise, y se resetea solo cuando arranca una
+   * sesión nueva. Con esto la frase que explica que puede pedir otra cosa se
+   * dice una vez y no en cada mensaje: cuatro ofertas seguidas cerrando con
+   * las mismas catorce palabras es lo que hizo que la primera conversación
+   * real sonara a máquina.
+   */
+  yaHuboOferta: boolean;
+  /**
    * Lo último que escribió el cliente, que es lo que RF-6.4 pide que lea el
    * barbero en el aviso de la derivación (T47).
    *
@@ -148,6 +159,26 @@ const BOTONES_PROPUESTA: BotonDeRespuesta[] = [
  * formulario de tres casilleros.
  */
 const SALIDA_ABIERTA = 'Si te viene mejor otro día u otro horario, decime y me fijo.';
+
+/**
+ * El cierre de la **segunda** oferta en adelante (T52b).
+ *
+ * La frase larga ya se dijo y repetirla suena a plantilla, pero terminar en
+ * la lista de horas deja el mensaje seco y sin pedirle nada: lo que queda es
+ * una pregunta corta, que es como sigue una conversación.
+ */
+const CIERRE_CORTO = '¿Te sirve alguno?';
+
+/**
+ * El cierre del que llegó al borde del día (T52b).
+ *
+ * Acá hacen falta las dos cosas a la vez: volver a invitarlo a otro día —es lo
+ * único que le queda por pedir— y no repetir la frase de arriba. La relectura
+ * de la conversación del 2026-11-12 mostró por qué: con el cierre entero, la
+ * oferta y el borde salían **dos mensajes seguidos terminados palabra por
+ * palabra igual**, que es justo lo que esta tarea vino a sacar.
+ */
+const SALIDA_EN_EL_BORDE = '¿Te sirve alguno, o te busco otro día?';
 
 /**
  * El cierre del catálogo entero (RF-6.9).
@@ -503,7 +534,18 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
 
   if ('horarios' in salida) {
     // El camino feliz de RF-2.3, y el mensaje que más se ve.
-    return ofreciendo(`Para ${salida.servicio.nombre} tengo:`, salida.horarios, contexto);
+    //
+    // Al que pidió algo más tarde y llegó al final del día se le contesta eso
+    // **antes** de ofrecerle nada (T52b): en la primera conversación real tuvo
+    // que pedirlo dos veces para enterarse de que el sábado cerraba 14:40.
+    const borde = 'sinNadaMasTarde' in salida && salida.sinNadaMasTarde;
+
+    return ofreciendo(
+      borde ? elFinalDelDia(salida.horarios, contexto) : `Para ${salida.servicio.nombre} tengo:`,
+      salida.horarios,
+      contexto,
+      borde,
+    );
   }
 
   return enCatalogo(salida.servicios, salida.ofrecerDia);
@@ -576,12 +618,39 @@ function enumerar(partes: string[]): string {
   return `${partes.slice(0, -1).join(', ')} y ${partes[partes.length - 1]}`;
 }
 
+/**
+ * El encabezado del que llegó al final del día: qué día y cuál es el último.
+ *
+ * Sale del último horario ofrecido, que es el mismo que el dominio miró para
+ * decir que no queda nada después (principio 3: acá no se inventa una hora).
+ */
+function elFinalDelDia(horarios: HorarioOfrecido[], contexto: ContextoDelTexto): string {
+  const ultimo = horarios[horarios.length - 1];
+  if (ultimo === undefined) return 'Lo que tengo:';
+
+  return (
+    `No tengo nada más tarde ${diaEnPalabras(ultimo.fecha, contexto)}: lo último es a ` +
+    `las ${ultimo.hora}. Lo que me queda:`
+  );
+}
+
 function ofreciendo(
   encabezado: string,
   horarios: HorarioOfrecido[],
   contexto: ContextoDelTexto,
+  enElBordeDelDia = false,
 ): string {
-  return `${encabezado}\n${enOferta(horarios, contexto)}\n\n${SALIDA_ABIERTA}`;
+  // La frase entera va la primera vez y gana a todo lo demás: es la que le
+  // enseña que puede pedir otra cosa (RF-2.4) y todavía no la leyó. Después
+  // cierra corto, salvo en el borde del día, donde la invitación a otro día
+  // tiene que volver —dicha distinto, no repetida—.
+  const cierre = !contexto.yaHuboOferta
+    ? SALIDA_ABIERTA
+    : enElBordeDelDia
+      ? SALIDA_EN_EL_BORDE
+      : CIERRE_CORTO;
+
+  return `${encabezado}\n${enOferta(horarios, contexto)}\n\n${cierre}`;
 }
 
 /**

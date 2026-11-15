@@ -31,6 +31,9 @@ const CONTEXTO: ContextoDelTexto = {
   ahora: AHORA,
   zonaHoraria: ZONA,
   ultimoMensajeDelCliente: ULTIMO,
+  // La primera oferta de la sesión: es el caso que ve el cliente que recién
+  // llega, y el que la mayoría de estos tests describe (T52b).
+  yaHuboOferta: false,
 };
 
 const PILOTO: Politica = {
@@ -141,6 +144,7 @@ describe('diaEnPalabras: el día se nombra como lo diría una persona', () => {
       ahora: new Date('2026-10-27T02:00:00.000Z'),
       zonaHoraria: ZONA,
       ultimoMensajeDelCliente: null,
+      yaHuboOferta: false,
     };
 
     expect(diaEnPalabras('2026-10-27', deNoche)).toBe('mañana');
@@ -504,7 +508,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
 
   /** Los cinco mensajes que ofrecen horarios. El `ok` es el camino feliz. */
   const LOS_CINCO: SalidaDeUnEjecutor[] = [
-    { resultado: 'ok', servicio: CORTE, horarios: HORARIOS },
+    { resultado: 'ok', servicio: CORTE, horarios: HORARIOS, sinNadaMasTarde: false },
     {
       resultado: 'DIA_SIN_ATENCION',
       servicio: CORTE,
@@ -555,15 +559,24 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       { inicio: new Date('2026-10-29T12:20:00.000Z'), fecha: '2026-10-29', hora: '09:20' },
     ];
 
-    expect(texto({ resultado: 'ok', servicio: CORTE, horarios: hoy })).toContain('hoy');
-    expect(texto({ resultado: 'ok', servicio: CORTE, horarios: HORARIOS })).toContain('mañana');
-    expect(texto({ resultado: 'ok', servicio: CORTE, horarios: enTresDias })).toContain(
-      'el jueves',
-    );
+    expect(
+      texto({ resultado: 'ok', servicio: CORTE, horarios: hoy, sinNadaMasTarde: false }),
+    ).toContain('hoy');
+    expect(
+      texto({ resultado: 'ok', servicio: CORTE, horarios: HORARIOS, sinNadaMasTarde: false }),
+    ).toContain('mañana');
+    expect(
+      texto({ resultado: 'ok', servicio: CORTE, horarios: enTresDias, sinNadaMasTarde: false }),
+    ).toContain('el jueves');
   });
 
   it('una tanda que cruza días va en un renglón por día, cada hora con el suyo', () => {
-    const t = texto({ resultado: 'ok', servicio: CORTE, horarios: DOS_DIAS });
+    const t = texto({
+      resultado: 'ok',
+      servicio: CORTE,
+      horarios: DOS_DIAS,
+      sinNadaMasTarde: false,
+    });
     const renglones = t.split('\n').filter((linea) => /\d\d:\d\d/.test(linea));
 
     expect(renglones).toHaveLength(2);
@@ -579,7 +592,12 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
   });
 
   it('las horas de un día se leen como las diría una persona, con "y" al final', () => {
-    const t = texto({ resultado: 'ok', servicio: CORTE, horarios: HORARIOS });
+    const t = texto({
+      resultado: 'ok',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      sinNadaMasTarde: false,
+    });
 
     expect(t).toContain('14:00 y 14:40');
   });
@@ -637,7 +655,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       { inicio: new Date('2026-10-27T19:00:00.000Z'), fecha: '2026-10-27', hora: '16:00' },
       { inicio: new Date('2026-10-27T19:40:00.000Z'), fecha: '2026-10-27', hora: '16:40' },
     ];
-    const t = texto({ resultado: 'ok', servicio: CORTE, horarios: cinco });
+    const t = texto({ resultado: 'ok', servicio: CORTE, horarios: cinco, sinNadaMasTarde: false });
 
     for (const horario of cinco) {
       expect(t, `falta ${horario.hora}`).toContain(horario.hora);
@@ -772,7 +790,9 @@ describe('los botones que quedaron después de D18 (RF-3.1, RF-5.2)', () => {
   });
 
   it('los mensajes que no piden una decisión no llevan botones', () => {
-    expect(botones({ resultado: 'ok', servicio: CORTE, horarios: HORARIOS })).toBeUndefined();
+    expect(
+      botones({ resultado: 'ok', servicio: CORTE, horarios: HORARIOS, sinNadaMasTarde: false }),
+    ).toBeUndefined();
     expect(
       botones({ resultado: 'CANCELADO', turno: TURNO_ACTIVO, penalidad: SIN_CARGO }),
     ).toBeUndefined();
@@ -1018,7 +1038,7 @@ describe('RNF-4: el texto es para WhatsApp, que no entiende Markdown', () => {
     { resultado: 'SIN_PROPUESTA' },
     { resultado: 'YA_CONFIRMADO', turno: TURNO_ACTIVO },
     { resultado: 'AGENDA_LLENA', servicio: CORTE },
-    { resultado: 'ok', servicio: CORTE, horarios: HORARIOS },
+    { resultado: 'ok', servicio: CORTE, horarios: HORARIOS, sinNadaMasTarde: false },
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO_ACTIVO, penalidad: CON_CARGO },
     { resultado: 'CANCELADO', turno: TURNO_ACTIVO, penalidad: SIN_CARGO },
     {
@@ -1050,5 +1070,155 @@ describe('RNF-4: el texto es para WhatsApp, que no entiende Markdown', () => {
     for (const salida of todas) {
       expect(componer(salida, CONTEXTO).resultado).toBe(salida.resultado);
     }
+  });
+});
+
+describe('el cierre que no se repite (RNF-4, T52b)', () => {
+  /**
+   * Cuatro mensajes seguidos cerrando con la misma frase es lo que hizo que la
+   * primera conversación real sonara a máquina (T52, 2026-11-12). La frase
+   * entera se dice **una vez**: es la que le enseña que puede pedir otra cosa
+   * (RF-2.4). De ahí en más, el mensaje cierra corto y sin repetirla.
+   *
+   * La señal no es nueva: `Conversacion.horariosOfrecidos` ya dice si en esta
+   * sesión hubo una oferta, y `RESETEO` la borra cuando arranca otra.
+   */
+  const OFERTA: SalidaDeUnEjecutor = {
+    resultado: 'ok',
+    servicio: { id: CORTE.id, nombre: CORTE.nombre },
+    horarios: [
+      { inicio: MANANA, fecha: '2026-10-27', hora: '14:00' },
+      { inicio: new Date('2026-10-27T18:00:00.000Z'), fecha: '2026-10-27', hora: '15:00' },
+    ],
+    sinNadaMasTarde: false,
+  };
+
+  function ofertaCon(yaHuboOferta: boolean, salida: SalidaDeUnEjecutor = OFERTA): string {
+    return componer(salida, { ...CONTEXTO, yaHuboOferta }).texto;
+  }
+
+  it('la primera oferta de la sesión lleva la frase entera', () => {
+    expect(ofertaCon(false)).toContain(
+      'Si te viene mejor otro día u otro horario, decime y me fijo.',
+    );
+  });
+
+  it('la segunda no la repite', () => {
+    expect(ofertaCon(true)).not.toContain('Si te viene mejor otro día');
+  });
+
+  it('pero no termina en una lista pelada: cierra con una pregunta', () => {
+    const texto = ofertaCon(true);
+
+    expect(texto.trimEnd().endsWith('?')).toBe(true);
+    expect(texto).toMatch(/\?$/);
+  });
+
+  it('los dos cierres son distintos', () => {
+    expect(ofertaCon(false)).not.toBe(ofertaCon(true));
+  });
+
+  it('el día cerrado también deja de repetir la frase', () => {
+    // RF-2.10 pasa por el mismo ayudante que la oferta feliz, así que lo que se
+    // arregla en uno tiene que verse en los seis.
+    const delDomingo: SalidaDeUnEjecutor = {
+      resultado: 'DIA_SIN_ATENCION',
+      servicio: { id: CORTE.id, nombre: CORTE.nombre },
+      horarios: OFERTA.resultado === 'ok' ? OFERTA.horarios : [],
+      vigente: [{ dias: [2, 3], desde: '09:20', hasta: '19:20' }],
+    };
+
+    expect(ofertaCon(false, delDomingo)).toContain('Si te viene mejor otro día');
+    expect(ofertaCon(true, delDomingo)).not.toContain('Si te viene mejor otro día');
+  });
+});
+
+describe('el borde del día en el texto (T52b)', () => {
+  /**
+   * *"algo mas tarde?"* se contestó con otra tanda de horarios y el cliente
+   * tuvo que insistir para enterarse de que el sábado cerraba a las 14:40. El
+   * dato sale del ejecutor; acá se verifica que el mensaje **lo diga primero**
+   * y recién después ofrezca.
+   */
+  const SABADO_14_40 = new Date('2026-10-31T17:40:00.000Z');
+
+  const ELULTIMO: SalidaDeUnEjecutor = {
+    resultado: 'ok',
+    servicio: { id: CORTE.id, nombre: CORTE.nombre },
+    horarios: [
+      { inicio: new Date('2026-10-31T16:20:00.000Z'), fecha: '2026-10-31', hora: '13:20' },
+      { inicio: SABADO_14_40, fecha: '2026-10-31', hora: '14:40' },
+    ],
+    sinNadaMasTarde: true,
+  };
+
+  it('dice que no hay nada más tarde, y cuál es el último', () => {
+    // La hora va **en la frase** y no solo en la lista de abajo: pedir que el
+    // mensaje "contenga 14:40" lo cumple la oferta sola, y entonces el aviso
+    // podría quedarse sin el dato que lo hace útil. Lo encontró un mutante.
+    const [primera] = componer(ELULTIMO, { ...CONTEXTO, yaHuboOferta: true }).texto.split('\n');
+
+    expect(primera).toMatch(/no tengo nada más tarde/i);
+    expect(primera).toContain('14:40');
+  });
+
+  it('lo dice antes de ofrecer, no después', () => {
+    const texto = componer(ELULTIMO, { ...CONTEXTO, yaHuboOferta: true }).texto;
+
+    expect(texto.indexOf('más tarde')).toBeLessThan(texto.indexOf('13:20'));
+  });
+
+  it('nombra el día del que habla', () => {
+    const texto = componer(ELULTIMO, { ...CONTEXTO, yaHuboOferta: true }).texto;
+
+    expect(texto).toMatch(/sábado/);
+  });
+
+  it('con el borde vuelve a invitarlo a otro día', () => {
+    // Es justo el momento en que "otro día" es lo único que le queda por
+    // pedir, así que el cierre corto no alcanza: la invitación tiene que
+    // estar.
+    expect(componer(ELULTIMO, { ...CONTEXTO, yaHuboOferta: true }).texto).toMatch(/otro día/);
+  });
+
+  it('pero no con la misma frase que el mensaje anterior', () => {
+    // La relectura de la conversación del 2026-11-12 mostró la frase entera
+    // **dos mensajes seguidos**, palabra por palabra: la oferta y, atrás, el
+    // borde. Eso es exactamente lo que esta tarea vino a sacar, así que acá la
+    // invitación se dice de nuevo y distinto.
+    expect(componer(ELULTIMO, { ...CONTEXTO, yaHuboOferta: true }).texto).not.toContain(
+      'Si te viene mejor otro día u otro horario, decime y me fijo.',
+    );
+  });
+
+  it('si el borde cae en la primera oferta, la frase entera igual va', () => {
+    // Nada que repetir todavía: si la primera cosa que le llega es que el día
+    // se terminó, la frase que le enseña que puede pedir otra cosa (RF-2.4) no
+    // se dijo nunca, y esa sí va completa.
+    expect(componer(ELULTIMO, { ...CONTEXTO, yaHuboOferta: false }).texto).toContain(
+      'Si te viene mejor otro día u otro horario, decime y me fijo.',
+    );
+  });
+
+  it('los tres cierres son distintos entre sí', () => {
+    const borde = componer(ELULTIMO, { ...CONTEXTO, yaHuboOferta: true }).texto;
+    const primera = componer(
+      { ...ELULTIMO, sinNadaMasTarde: false },
+      { ...CONTEXTO, yaHuboOferta: false },
+    ).texto;
+    const segunda = componer(
+      { ...ELULTIMO, sinNadaMasTarde: false },
+      { ...CONTEXTO, yaHuboOferta: true },
+    ).texto;
+
+    expect(new Set([borde, primera, segunda]).size).toBe(3);
+  });
+
+  it('sin el borde, el mensaje no lo menciona', () => {
+    const sinBorde = { ...ELULTIMO, sinNadaMasTarde: false };
+
+    expect(componer(sinBorde, { ...CONTEXTO, yaHuboOferta: false }).texto).not.toMatch(
+      /más tarde/i,
+    );
   });
 });

@@ -150,7 +150,12 @@ describe('datos del piloto', () => {
         servicios: servicios.map((s) => ({ ...s, precio: s.precio.toNumber() })),
         ofrecerDia: false,
       },
-      { ahora: new Date(), zonaHoraria: barberia.zonaHoraria, ultimoMensajeDelCliente: null },
+      {
+        ahora: new Date(),
+        zonaHoraria: barberia.zonaHoraria,
+        ultimoMensajeDelCliente: null,
+        yaHuboOferta: false,
+      },
     );
 
     const largo = [...mensaje.texto].length;

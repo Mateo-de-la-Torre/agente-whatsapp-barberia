@@ -75,7 +75,21 @@ export interface ServicioBuscado {
 }
 
 export type SalidaBuscarDisponibilidad =
-  | { resultado: 'ok'; servicio: ServicioBuscado; horarios: HorarioOfrecido[] }
+  | {
+      resultado: 'ok';
+      servicio: ServicioBuscado;
+      horarios: HorarioOfrecido[];
+      /**
+       * El cliente pidió una hora —o una franja— y después del último que se
+       * le ofrece no queda nada más ese día (T52b).
+       *
+       * Las dos condiciones juntas y resueltas acá, porque las dos son
+       * política: el dato de la agenda lo da el dominio, y **cuándo
+       * corresponde decírselo** lo decide el ejecutor. Al que no pidió hora no
+       * se le dice: no está empujando contra el borde y sería ruido.
+       */
+      sinNadaMasTarde: boolean;
+    }
   /**
    * Pidió un día en que ese servicio no se atiende (RF-2.10). Trae alternativas
    * igual, porque el requisito pide responder con el horario vigente **y**
@@ -267,6 +281,10 @@ export async function buscarDisponibilidad(
     hora: horaPedida(argumentos, servicio.horarios, diaPedido),
   };
 
+  // Una franja ya viene traducida a hora por `horaPedida`, así que el que
+  // dice "a la tarde" cuenta igual que el que dice "tipo 7".
+  const pidioHora = preferencia.hora !== undefined;
+
   const evaluado = evaluarDisponibilidad({
     servicio: agenda,
     ocupados: bloques.map((bloque) => bloque.inicio),
@@ -308,5 +326,10 @@ export async function buscarDisponibilidad(
     };
   }
 
-  return { resultado: 'ok', servicio: buscado, horarios };
+  return {
+    resultado: 'ok',
+    servicio: buscado,
+    horarios,
+    sinNadaMasTarde: pidioHora && !evaluado.hayMasTardeEseDia,
+  };
 }

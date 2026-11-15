@@ -228,6 +228,39 @@ describe('lo que llega bien se ejecuta', () => {
     expect(conversacion?.horariosOfrecidos).toHaveLength(3);
   });
 
+  prueba('la primera oferta de la sesión explica que puede pedir otra cosa (T52b)', async () => {
+    // El cable que los mutantes encontraron suelto: `yaHuboOferta` sale del
+    // estado que el ciclo leyó **antes** de ejecutar, y de él depende cómo
+    // cierra el mensaje. Sin estos dos tests, el despachador podía mandar
+    // siempre `true` o siempre `false` y nadie se enteraba.
+    await prisma.conversacion.update({
+      where: { id: ids.conversacion },
+      data: { horariosOfrecidos: Prisma.DbNull },
+    });
+
+    const salida = await despachar('buscar_disponibilidad', { servicio_id: ids.corte });
+
+    expect(salida.texto).toContain('Si te viene mejor otro día u otro horario');
+  });
+
+  prueba('la segunda no repite la misma frase (T52b)', async () => {
+    // El estado llega con una oferta anterior, que es lo que pasa en cuanto el
+    // cliente contesta "¿y más tarde?": el mensaje cierra corto.
+    const salida = await despachar(
+      'buscar_disponibilidad',
+      { servicio_id: ids.corte },
+      {
+        estado: {
+          ...contexto().estado,
+          horariosOfrecidos: [new Date('2027-05-04T13:20:00.000Z')],
+        },
+      },
+    );
+
+    expect(salida.texto).not.toContain('Si te viene mejor otro día');
+    expect(salida.texto).toContain('¿Te sirve alguno?');
+  });
+
   prueba('registrar_nombre escribe en la base', async () => {
     const salida = await despachar('registrar_nombre', { nombre: 'Mateo' });
 

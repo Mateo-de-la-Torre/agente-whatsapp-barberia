@@ -64,6 +64,10 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
       ahora: contexto.ahora,
       zonaHoraria: contexto.barberia.zonaHoraria,
       ultimoMensajeDelCliente: ultimoDelCliente(contexto.mensajes),
+      // El estado **antes** de este ciclo: `buscar_disponibilidad` lo pisa
+      // cuando ofrece, y lo que hace falta saber es si ya había ofrecido antes
+      // (T52b). Por eso se lee acá y no adentro del compositor.
+      yaHuboOferta: contexto.estado.horariosOfrecidos !== null,
     };
 
     /** Lo que las dos mitades del turno necesitan del ciclo. */
