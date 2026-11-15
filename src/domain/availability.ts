@@ -741,6 +741,75 @@ export type RevisionDeInicio =
  * `maxOfrecidos` no se usa para nada acá: viene porque los parámetros entran
  * enteros, como en el resto del módulo.
  */
+/**
+ * El horario de la grilla al que el cliente le estaba apuntando, si hay uno.
+ *
+ * Nace de la segunda conversación real por WhatsApp (T52d): escribió *"9:30"*,
+ * que no es un inicio declarado —la grilla salta de las 09:20 a las 10:00—, y
+ * el agente le contestó *"Ese horario no lo tengo"* con la misma tanda de tres
+ * debajo. Recién cuando insistió el modelo **improvisó** las 09:20. Esa cuenta
+ * tiene que salir de acá: qué hay libre lo sabe el dominio y nadie más
+ * (principio 3).
+ *
+ * El mecanismo es el de RF-2.9 —devolver lo más cercano— aplicado a la hora que
+ * el cliente **escribe**, y no al horario que se ocupó mientras tanto.
+ *
+ * Tres condiciones, que son lo que separa "le erró a la grilla por diez minutos"
+ * de "no tengo nada parecido a lo que me pidió":
+ *
+ * - **El mismo día local.** Proponerle otro día no es acercarle la hora, y el
+ *   mensaje terminaría nombrando una fecha que no pidió.
+ * - **A menos de un bloque.** `bloqueMinutos` es la separación de la grilla y
+ *   vive en la base (RNF-3): más lejos que eso quiere decir que el horario de al
+ *   lado está tomado, y ahí lo que corresponde es mostrarle lo que hay y no
+ *   empujarle un turno que no pidió. El límite es estricto: a un bloque justo,
+ *   lo que escribió es **otro** horario de la grilla.
+ * - **Que haya candidatos**, que es el caso de la agenda sin nada cerca.
+ *
+ * Empatado —el que pide las 09:40 entre las 09:20 y las 10:00— gana el **más
+ * temprano**: de los dos es el que lo atiende antes, y la regla tiene que ser una
+ * sola o el mensaje cambia según el orden en que lleguen los candidatos.
+ *
+ * Devuelve un candidato, nunca una hora calculada: lo que se propone es siempre
+ * algo que ya estaba libre.
+ */
+export function horarioAlQueApuntaba(args: {
+  pedido: Date;
+  candidatos: Date[];
+  parametros: ParametrosAgenda;
+}): Date | null {
+  const { pedido, candidatos, parametros } = args;
+  validarParametros(parametros);
+
+  // Lo que el modelo manda puede no ser una fecha: sin un instante no hay a qué
+  // apuntarle, y el ejecutor ya tiene su camino para eso.
+  if (Number.isNaN(pedido.getTime())) return null;
+
+  const zona = parametros.zonaHoraria;
+  const dia = aLocal(pedido, zona).fecha;
+  const limite = parametros.bloqueMinutos * 60 * 1_000;
+
+  let mejor: Date | null = null;
+  for (const candidato of candidatos) {
+    if (aLocal(candidato, zona).fecha !== dia) continue;
+
+    const distancia = Math.abs(candidato.getTime() - pedido.getTime());
+    if (distancia >= limite) continue;
+
+    if (mejor === null) {
+      mejor = candidato;
+      continue;
+    }
+
+    const deMejor = Math.abs(mejor.getTime() - pedido.getTime());
+    if (distancia < deMejor || (distancia === deMejor && candidato.getTime() < mejor.getTime())) {
+      mejor = candidato;
+    }
+  }
+
+  return mejor;
+}
+
 export function revisarInicio(args: ArgumentosDisponibilidad & { inicio: Date }): RevisionDeInicio {
   const { inicio, servicio, ocupados, parametros, ahora } = args;
   const zona = parametros.zonaHoraria;

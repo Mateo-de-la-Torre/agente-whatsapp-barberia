@@ -3,6 +3,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   prepararTurno,
+  leApuntaba,
   preferenciaDeAlternativas,
   HORAS_PARA_CONFIRMAR,
   type ArgumentosPrepararTurno,
@@ -549,6 +550,57 @@ describe('un horario que no se puede preparar', () => {
     expect(salida.porque).toBe('fuera_de_la_grilla');
   });
 
+  prueba('la hora que no cae en la grilla trae el horario de al lado (T52d)', async () => {
+    // Lo que el cliente escribió el 2026-11-13: *"9:30"*, con la grilla saltando
+    // de las 09:20 a las 10:00. Antes de esto el ejecutor devolvía las
+    // alternativas y nada más, y la propuesta de las 09:20 la **improvisaba el
+    // modelo** dos mensajes después.
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '09:30') });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.porque).toBe('fuera_de_la_grilla');
+    expect(salida.alQueApuntaba?.pedida).toBe('09:30');
+    expect(salida.alQueApuntaba?.horario.hora).toBe('09:20');
+    // Y lo que propone está entre las alternativas: no es una hora nueva.
+    expect(salida.horarios.map((horario) => horario.hora)).toContain('09:20');
+  });
+
+  prueba('propone el más cercano, no el primero de la tanda', async () => {
+    // Las 10:30 están a diez minutos de las 10:40 y a treinta de las 10:00, y la
+    // tanda sale en orden cronológico, así que la primera es la **lejana**.
+    // Tomar la primera y llamarla "lo más cerca" le ofrece al cliente una hora
+    // que no es la que tenía al lado: un mutante sobrevivió justo por acá.
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '10:30') });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.horarios[0]?.hora).toBe('10:00');
+    expect(salida.alQueApuntaba?.horario.hora).toBe('10:40');
+  });
+
+  prueba('la pausa del mediodía no le apunta a ninguno', async () => {
+    // Las 13:00 están a una hora de las 12:00 y de las 14:00, los dos horarios
+    // declarados más cercanos: nadie que pide las 13:00 le apuntaba a esos.
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.alQueApuntaba).toBeNull();
+  });
+
+  prueba('fuera de la ventana no se propone ningún horario', async () => {
+    // Una hora que **sí** está en la grilla, en un día que no entra: si la hora
+    // también fallara, el motivo sería `fuera_de_la_grilla` y este caso no
+    // existiría. El aviso acá es otro —*"para tan lejos no puedo"*— y una
+    // propuesta de horario le contestaría algo que no preguntó.
+    const salida = await preparar({
+      servicio_id: ids.corte,
+      inicio: enFunes('2026-11-10', '09:20'),
+    });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.porque).toBe('fuera_de_la_ventana');
+    expect(salida.alQueApuntaba).toBeNull();
+  });
+
   prueba('un horario inválido trae alternativas, no solo un no', async () => {
     const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
 
@@ -861,6 +913,46 @@ describe('los parámetros de agenda salen de la barbería, no del código', () =
         data: { direccion: DIRECCION },
       });
     }
+  });
+});
+
+describe('leApuntaba: solo el que le erró a la grilla (T52d)', () => {
+  const PARAMETROS = {
+    zonaHoraria: FUNES,
+    bloqueMinutos: 40,
+    ventanaReservaDias: 14,
+    anticipacionMinimaMin: 60,
+    maxOfrecidos: 3,
+  };
+
+  const NUEVE_VEINTE = {
+    inicio: aUtc(MARTES, '09:20', FUNES),
+    fecha: MARTES,
+    hora: '09:20',
+  };
+
+  function conPorque(porque: 'fuera_de_la_grilla' | 'fuera_de_la_ventana') {
+    return leApuntaba({
+      pedido: aUtc(MARTES, '09:30', FUNES),
+      pedida: '09:30',
+      porque,
+      alternativas: [NUEVE_VEINTE],
+      parametros: PARAMETROS,
+    });
+  }
+
+  it('con la hora fuera de la grilla, propone el de al lado', () => {
+    expect(conPorque('fuera_de_la_grilla')?.horario.hora).toBe('09:20');
+  });
+
+  it('fuera de la ventana no propone nada, aunque haya uno al lado', () => {
+    // El guardia se prueba acá porque con la grilla del piloto la combinación no
+    // se puede armar contra la base: una hora que no está declarada sale por
+    // `fuera_de_la_grilla` antes de que la ventana opine. Pero con otra grilla
+    // sí pasa —un barbero que abre 08:00 y una anticipación de una hora— y ahí
+    // *"a las 08:30 no arranco"* sería mentira: arranca, pero para hoy ya no
+    // llega. Ese mensaje es otro.
+    expect(conPorque('fuera_de_la_ventana')).toBeNull();
   });
 });
 

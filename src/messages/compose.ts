@@ -20,7 +20,7 @@ import type {
   SalidaListarServicios,
   ServicioDelCatalogo,
 } from '../agent/executors/listar-servicios';
-import type { SalidaPrepararTurno } from '../agent/executors/preparar-turno';
+import type { AlQueApuntaba, SalidaPrepararTurno } from '../agent/executors/preparar-turno';
 import type { SalidaRegistrarNombre } from '../agent/executors/registrar-nombre';
 
 /**
@@ -385,6 +385,15 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
   }
 
   if (salida.resultado === 'SLOT_NO_VALIDO') {
+    // El que le erró a la grilla por poco se va con una propuesta y no con una
+    // lista (T52d). Es la única de las cuatro cosas de esa conversación que
+    // dejaba al cliente sin turno: escribió *"9:30"*, leyó *"ese horario no lo
+    // tengo"* con los mismos tres debajo, y tuvo que insistir para que
+    // apareciera la hora que tenía al lado.
+    if (salida.alQueApuntaba !== null) {
+      return elDeAlLado(salida.alQueApuntaba, contexto);
+    }
+
     const aviso =
       salida.porque === 'fuera_de_la_ventana'
         ? 'Para ese momento no puedo tomarte turno.'
@@ -568,18 +577,38 @@ function juntar(lineas: (string | null)[]): string {
  * horarios cerca no es ninguno de los dos motivos de RF-6.1. Lo que va es
  * decirle la verdad y dejarle la salida abierta, que es lo único que le queda.
  */
+/**
+ * El horario de al lado, propuesto de una (RF-2.9, T52d).
+ *
+ * Nombra las tres cosas que el cliente necesita para decir que sí sin volver a
+ * preguntar: la hora que pidió —para que vea que se le leyó bien—, el día y la
+ * hora que se le propone. El día no es relleno: lo que se reserva es un
+ * instante, y el fallo de T39 fue justamente un día que el cliente no había
+ * pedido.
+ *
+ * Y termina en pregunta, que es la parte que no se puede perder: acá se
+ * **propone**, el turno lo toma el cliente aceptando esa hora. Nada se agenda
+ * con un horario distinto del que él aceptó.
+ *
+ * La lista no va. Si al lado de una propuesta concreta se le pegan los otros
+ * horarios, el mensaje vuelve a ser el formulario que T52b y T52d vinieron a
+ * sacar, y la propuesta compite con su propia alternativa.
+ */
+function elDeAlLado(apuntaba: AlQueApuntaba, contexto: ContextoDelTexto): string {
+  const { pedida, horario } = apuntaba;
+
+  return (
+    `A las ${pedida} no arranco: lo más cerca que tengo es ` +
+    `${diaEnPalabras(horario.fecha, contexto)} a las ${horario.hora}. ¿Te lo tomo?`
+  );
+}
+
 function conLoQueHay(horarios: HorarioOfrecido[], contexto: ContextoDelTexto): string {
   return horarios.length === 0
     ? `Y no me queda nada cerca. ${SALIDA_ABIERTA}`
     : ofreciendo('Lo que tengo:', horarios, contexto);
 }
 
-/**
- * Encabezado, la oferta en renglones, y la salida abierta separada por un
- * renglón en blanco. Lo usan los seis mensajes que ofrecen horarios, para que
- * no haya dos que se espacien distinto: con los textos a la vista se ve
- * enseguida, y en un test no se ve nunca.
- */
 /**
  * El horario vigente en una frase, o nada.
  *
@@ -623,6 +652,11 @@ function enumerar(partes: string[]): string {
  *
  * Sale del último horario ofrecido, que es el mismo que el dominio miró para
  * decir que no queda nada después (principio 3: acá no se inventa una hora).
+ *
+ * El encabezado dice **de qué habla**, y eso es T52d (2). Cerraba con *"Lo que
+ * me queda:"*, que un cliente lee como "esto es todo lo que tengo", y el
+ * mensaje siguiente lo desmintió solo: a *"a la mañana nada?"* aparecieron las
+ * 09:20, las 10:00 y las 10:40. Lo que queda más tarde no es todo lo que queda.
  */
 function elFinalDelDia(horarios: HorarioOfrecido[], contexto: ContextoDelTexto): string {
   const ultimo = horarios[horarios.length - 1];
@@ -630,10 +664,16 @@ function elFinalDelDia(horarios: HorarioOfrecido[], contexto: ContextoDelTexto):
 
   return (
     `No tengo nada más tarde ${diaEnPalabras(ultimo.fecha, contexto)}: lo último es a ` +
-    `las ${ultimo.hora}. Lo que me queda:`
+    `las ${ultimo.hora}. Lo más tarde que me queda:`
   );
 }
 
+/**
+ * Encabezado, la oferta en renglones, y el cierre separado por un renglón en
+ * blanco. Lo usan los seis mensajes que ofrecen horarios, para que no haya dos
+ * que se espacien distinto: con los textos a la vista se ve enseguida, y en un
+ * test no se ve nunca.
+ */
 function ofreciendo(
   encabezado: string,
   horarios: HorarioOfrecido[],

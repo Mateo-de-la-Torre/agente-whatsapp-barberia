@@ -635,6 +635,66 @@ describe('contestar antes de ofrecer (RNF-4, T52b)', () => {
   });
 });
 
+describe('el error que no es culpa suya (T52d, RNF-2)', () => {
+  /**
+   * De la segunda conversación real (2026-11-13, 12:51): la API de Claude
+   * devolvió un 503, el ciclo hizo lo correcto —`sin_decision → ERROR_INTERNO` y
+   * el aviso de RNF-2— y el problema vino después. Cuando el cliente preguntó
+   * *"q no entendiste?"*, el modelo se hizo cargo de una culpa que no era suya y
+   * le inventó el motivo: *"Tenés razón, perdón. Te pregunté tarde y mezclé las
+   * cosas"*. El aviso del error queda en el historial y el modelo lo lee como
+   * una metída de pata propia.
+   *
+   * El renglón describe ese mensaje por lo que dice y **no lo copia**:
+   * `TEXTO_ERROR` es provisorio (vive en `orchestrator.ts`, lo cambia T41/T54) y
+   * una copia literal acá se desactualizaría sola, que es lo mismo que este
+   * archivo ya evita con los nombres de las herramientas.
+   */
+  function reglaDelError(): string {
+    const renglones = promptDeFunes()
+      .split('\n')
+      .filter((renglon) => /no pudiste procesar/i.test(renglon));
+
+    expect(renglones, 'el renglón del error de infraestructura').toHaveLength(1);
+
+    return renglones[0] ?? '';
+  }
+
+  it('dice que ese mensaje no lo escribió por haber entendido mal', () => {
+    const regla = reglaDelError();
+
+    expect(regla).toMatch(/lo escribió el sistema|no fue un malentendido/i);
+  });
+
+  it('dice qué contestarle al que pregunta qué pasó', () => {
+    // Que no se quede callado tampoco: RNF-2 vale igual acá.
+    expect(reglaDelError()).toMatch(/repita|repetí/i);
+  });
+
+  it('dice que no se haga cargo ni invente el motivo', () => {
+    const regla = reglaDelError();
+
+    expect(regla).toMatch(/no te hagas cargo/i);
+    expect(regla).toMatch(/no le inventes|ni le inventes/i);
+  });
+
+  it('dice qué le pasa al cliente, que es la lección de T51c', () => {
+    expect(reglaDelError()).toMatch(/más perdido|peor/i);
+  });
+
+  it('no copia el texto del error, que es provisorio y vive en otro archivo', () => {
+    // La segunda copia que se desactualiza sola: el aviso es de
+    // `orchestrator.ts` y lo reescribe T41. Acá se lo describe, no se lo pega.
+    expect(promptDeFunes()).not.toContain('se me complicó');
+  });
+
+  it('no nombra ninguna herramienta', () => {
+    for (const nombre of NOMBRES_DE_HERRAMIENTAS) {
+      expect(reglaDelError()).not.toContain(nombre);
+    }
+  });
+});
+
 describe('lo que el prompt no dice', () => {
   it('no nombra ninguna herramienta', () => {
     // Las ocho viajan en el campo `tools` con su propia descripción (T32), que

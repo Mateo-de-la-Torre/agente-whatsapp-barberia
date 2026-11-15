@@ -164,6 +164,13 @@ export function armarSystemPrompt(datos: {
       'conversación, no lo sabés**, y lo mismo con cuánto dura un servicio: la lista de arriba ' +
       'no los tiene. Pedilos, también cuando el cliente pregunta por uno solo o por una ' +
       'categoría entera. Si algo no está, no lo supongas.\n' +
+      '- Si más arriba en la conversación hay un mensaje tuyo diciendo que se te complicó ' +
+      'algo y que **no pudiste procesar** lo que te escribió, eso **lo escribió el sistema porque ' +
+      'se cayó algo de este lado**: no fue un malentendido tuyo ni una pregunta mal hecha. ' +
+      'Si te pregunta qué pasó o qué no entendiste, decile que se cortó algo acá y pedile ' +
+      'que te repita lo último. **No te hagas cargo de una confusión que no hubo ni le ' +
+      'inventes el motivo**: explicarle una falla que ni vos sabés cuál fue lo deja más ' +
+      'perdido que antes, y lo único que necesita es volver a mandar el mensaje.\n' +
       '- Pasarle la conversación al barbero es el **último recurso**: de ahí en más dejás de ' +
       'contestarle y eso no se deshace hasta que vence. Hay **dos** motivos y nada más, y en los ' +
       'dos se deriva de inmediato y sin tocar la agenda: que el cliente pida hablar con el ' +

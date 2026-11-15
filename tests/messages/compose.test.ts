@@ -454,6 +454,7 @@ describe('cuando no hay alternativas cerca (T46b)', () => {
     porque: 'fuera_de_la_ventana',
     servicio: CORTE,
     horarios: [],
+    alQueApuntaba: null,
   };
 
   it('no promete una derivación que no va a pasar', () => {
@@ -523,6 +524,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       servicio: CORTE,
       porque: 'fuera_de_la_grilla',
       horarios: HORARIOS,
+      alQueApuntaba: null,
     },
     { resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: HORARIOS },
     { resultado: 'FECHA_FUERA_DE_VENTANA', cuando: 'muy_lejana', ultimaFecha: '2026-11-09' },
@@ -1162,6 +1164,18 @@ describe('el borde del día en el texto (T52b)', () => {
     expect(primera).toContain('14:40');
   });
 
+  it('el encabezado dice de qué habla y no se lee como "esto es todo" (T52d)', () => {
+    // Hallazgo (2) de la segunda conversación real: el encabezado cerraba con
+    // *"Lo que me queda:"*, y un cliente lee ahí *"esto es todo lo que tengo"*.
+    // El mensaje siguiente lo desmintió solo: a *"a la mañana nada?"*
+    // aparecieron las 09:20, 10:00 y 10:40. Lo que queda **más tarde** no es
+    // todo lo que queda.
+    const texto = componer(ELULTIMO, { ...CONTEXTO, yaHuboOferta: true }).texto;
+
+    expect(texto).toContain('Lo más tarde que me queda:');
+    expect(texto).not.toContain('. Lo que me queda:');
+  });
+
   it('lo dice antes de ofrecer, no después', () => {
     const texto = componer(ELULTIMO, { ...CONTEXTO, yaHuboOferta: true }).texto;
 
@@ -1220,5 +1234,67 @@ describe('el borde del día en el texto (T52b)', () => {
     expect(componer(sinBorde, { ...CONTEXTO, yaHuboOferta: false }).texto).not.toMatch(
       /más tarde/i,
     );
+  });
+});
+
+describe('la hora que no cae en la grilla (RF-2.9, T52d)', () => {
+  /**
+   * El cliente escribió *"9:30"* y el agente le contestó *"Ese horario no lo
+   * tengo"* con la misma tanda de tres debajo. Recién cuando insistió —*"es lo
+   * mismo"*— el modelo **improvisó** *"¿Lo querés a las 09:20?"*. De las cuatro
+   * cosas que mostró esa conversación, es la única que deja al cliente **sin
+   * turno**: la propuesta tenía que salir del dominio y decirse de una.
+   *
+   * Acá se propone y **no se agenda nada**: el turno sigue necesitando que el
+   * cliente acepte esa hora, que es la regla que esta tarea no puede romper.
+   */
+  const NUEVE_VEINTE = {
+    inicio: new Date('2026-10-27T12:20:00.000Z'),
+    fecha: '2026-10-27',
+    hora: '09:20',
+  };
+
+  const LE_ERRO: SalidaDeUnEjecutor = {
+    resultado: 'SLOT_NO_VALIDO',
+    porque: 'fuera_de_la_grilla',
+    servicio: CORTE,
+    horarios: [NUEVE_VEINTE],
+    alQueApuntaba: { pedida: '09:30', horario: NUEVE_VEINTE },
+  };
+
+  it('nombra la hora que pidió y la que tiene al lado', () => {
+    const t = texto(LE_ERRO);
+
+    expect(t).toContain('09:30');
+    expect(t).toContain('09:20');
+  });
+
+  it('nombra el día, que es el único dato que no estaba a la vista', () => {
+    // Lo que se reserva es un instante, no una hora: el día tiene que estar en
+    // el mensaje que el cliente acepta. Es el mismo fallo de T39, que acá
+    // costaría un turno en el día equivocado.
+    expect(texto(LE_ERRO)).toMatch(/mañana/);
+  });
+
+  it('se lo pregunta, no se lo da por hecho', () => {
+    // El dominio propone y el cliente confirma. Sin la pregunta, el mensaje
+    // anuncia un turno que nadie aceptó.
+    expect(texto(LE_ERRO).trimEnd().endsWith('?')).toBe(true);
+  });
+
+  it('no le vuelve a listar la tanda', () => {
+    // La queja de fondo era la repetición: si ya hay una propuesta concreta,
+    // la lista de abajo compite con ella y el mensaje vuelve a sonar a
+    // formulario (RNF-4).
+    expect(texto(LE_ERRO)).not.toContain('Lo que tengo:');
+  });
+
+  it('cuando no le apuntaba a ninguno, el mensaje es el de siempre', () => {
+    // Las 13:00 de un martes, con la pausa del mediodía: ahí no hay nada que
+    // proponer y lo que corresponde es mostrarle lo que hay.
+    const t = texto({ ...LE_ERRO, alQueApuntaba: null, horarios: HORARIOS });
+
+    expect(t).toContain('Ese horario no lo tengo.');
+    expect(t).toContain('Lo que tengo:');
   });
 });

@@ -4,6 +4,7 @@ import {
   type ParametrosAgenda,
   type ServicioAgenda,
   evaluarDisponibilidad,
+  horarioAlQueApuntaba,
   horarioVigente,
   horariosOfrecibles,
   rangoDeOcupacion,
@@ -1675,5 +1676,87 @@ describe('hayMasTardeEseDia: el borde del día (T52b)', () => {
 
     expect(evaluado.horarios).toEqual([]);
     expect(evaluado.hayMasTardeEseDia).toBe(false);
+  });
+});
+
+describe('horarioAlQueApuntaba: la hora que no cae en la grilla (RF-2.9, T52d)', () => {
+  /**
+   * De la segunda conversación real por WhatsApp (2026-11-13): el cliente
+   * escribió *"9:30"* y el evento quedó `preparar_turno {inicio: 09:30} →
+   * SLOT_NO_VALIDO`. El mensaje le contestó *"Ese horario no lo tengo"* y le
+   * volvió a listar los tres, y recién cuando el cliente insistió con *"es lo
+   * mismo"* el modelo **improvisó** la propuesta de las 09:20. Esa cuenta sale
+   * de acá, que es el único que sabe qué hay libre (principio 3).
+   *
+   * Las 09:20 están a diez minutos de lo que pidió; la grilla salta de 40 en 40.
+   */
+  const CANDIDATOS = ['09:20', '10:00', '10:40'].map((hora) => aUtc(MARTES, hora, FUNES));
+
+  function apuntaba(hora: string, candidatos: Date[] = CANDIDATOS): string | null {
+    const elegido = horarioAlQueApuntaba({
+      pedido: aUtc(MARTES, hora, FUNES),
+      candidatos,
+      parametros: PARAMETROS,
+    });
+
+    return elegido === null ? null : aLocal(elegido, FUNES).hora;
+  }
+
+  it('le erró por diez minutos: devuelve el de al lado', () => {
+    expect(apuntaba('09:30')).toBe('09:20');
+  });
+
+  it('el más cercano puede ser el de después, no el primero de la lista', () => {
+    // Las 10:30 están a 10 minutos de las 10:40 y a 30 de las 10:00. Si esto
+    // devolviera el primero del arreglo, al cliente se le propondría un horario
+    // más lejano que el que tenía al lado.
+    expect(apuntaba('10:30')).toBe('10:40');
+  });
+
+  it('empatados gana el más temprano', () => {
+    // Las 09:40 están a 20 minutos de las 09:20 y a 20 de las 10:00: de los dos,
+    // el que lo atiende antes. La regla tiene que ser una sola o el mensaje
+    // cambia según el orden en que vengan los candidatos.
+    expect(apuntaba('09:40')).toBe('09:20');
+  });
+
+  it('no devuelve nada si el de al lado está tomado y lo libre queda lejos', () => {
+    // Las 13:00 de un martes caen en la pausa del mediodía: lo declarado más
+    // cerca son las 12:00 y las 14:00, a una hora de distancia. Nadie que pide
+    // las 13:00 le estaba apuntando a las 14:00, y empujarle ese horario es
+    // justo lo que esta tarea no tiene que hacer.
+    const lejos = ['12:00', '14:00'].map((hora) => aUtc(MARTES, hora, FUNES));
+
+    expect(apuntaba('13:00', lejos)).toBeNull();
+  });
+
+  it('a exactamente un bloque de distancia ya no le apuntaba', () => {
+    // El límite es estricto y sale de `bloqueMinutos`, que vive en la base: a 40
+    // minutos justos de las 10:00, lo que pidió es **otro** horario de la
+    // grilla, no un error de tipeo.
+    expect(apuntaba('09:20', [aUtc(MARTES, '10:00', FUNES)])).toBeNull();
+  });
+
+  it('no cruza de día', () => {
+    // Las 23:50 del martes están a diez minutos de la medianoche, pero el
+    // horario de al lado sería del miércoles: proponerle otro día no es
+    // acercarle la hora, y el mensaje diría una fecha que el cliente no pidió.
+    const temprano = [aUtc('2026-10-07', '00:00', FUNES)];
+
+    expect(apuntaba('23:50', temprano)).toBeNull();
+  });
+
+  it('sin candidatos no hay ninguno', () => {
+    expect(apuntaba('09:30', [])).toBeNull();
+  });
+
+  it('un instante ilegible no le apunta a nada', () => {
+    expect(
+      horarioAlQueApuntaba({
+        pedido: new Date('el martes a la tarde'),
+        candidatos: CANDIDATOS,
+        parametros: PARAMETROS,
+      }),
+    ).toBeNull();
   });
 });

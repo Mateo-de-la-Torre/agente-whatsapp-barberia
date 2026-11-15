@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import {
+  horarioAlQueApuntaba,
   revisarInicio,
   type ParametrosAgenda,
   type ServicioAgenda,
@@ -115,6 +116,18 @@ export interface TurnoVigente {
   nombreTercero: string | null;
 }
 
+/**
+ * La hora que el cliente escribió y el horario de la grilla que tenía al lado,
+ * cuando le estaba apuntando a uno (RF-2.9, T52d). Las dos cosas juntas porque
+ * el mensaje nombra las dos: *"a las 09:30 no arranco, lo más cerca que tengo
+ * es mañana a las 09:20"*. `null` cuando no hay nada que proponer, y el cliente
+ * lee lo que hay como siempre.
+ */
+export interface AlQueApuntaba {
+  pedida: Hora;
+  horario: HorarioOfrecido;
+}
+
 /** Por qué un horario no se puede tomar, de los dos motivos que no son ocupación. */
 export type PorqueNoValido = 'fuera_de_la_grilla' | 'fuera_de_la_ventana';
 
@@ -133,6 +146,8 @@ export type SalidaPrepararTurno =
       porque: PorqueNoValido;
       servicio: ServicioPropuesto;
       horarios: HorarioOfrecido[];
+      /** El de al lado, cuando le erró a la grilla por poco (T52d). */
+      alQueApuntaba: AlQueApuntaba | null;
     }
   /** Se lo ganaron entre la oferta y el pedido (RF-3.4), con alternativas. */
   | { resultado: 'SLOT_OCUPADO'; servicio: ServicioPropuesto; horarios: HorarioOfrecido[] }
@@ -328,6 +343,45 @@ export async function alternativasA(
 }
 
 /**
+ * Qué proponerle al que le erró a la grilla, para el mensaje.
+ *
+ * La cuenta la hace el dominio; acá solo se busca de vuelta el `HorarioOfrecido`
+ * que le corresponde, porque el mensaje necesita la fecha y la hora locales y no
+ * un instante.
+ *
+ * Solo con `fuera_de_la_grilla`. Fuera de la ventana el problema no es la hora
+ * sino el día —el aviso es *"para tan pronto"* o *"para tan lejos no puedo"*— y
+ * ahí una propuesta de horario le contesta algo que no preguntó.
+ *
+ * Las alternativas se piden con la fecha y la hora que escribió, así que el más
+ * cercano de todos está entre ellas: buscar sobre esta lista y no sobre la
+ * grilla entera deja de regalo que lo que se propone **ya se le está
+ * ofreciendo**.
+ */
+export function leApuntaba(args: {
+  pedido: Date;
+  pedida: Hora;
+  porque: PorqueNoValido;
+  alternativas: HorarioOfrecido[];
+  parametros: ParametrosAgenda;
+}): AlQueApuntaba | null {
+  if (args.porque !== 'fuera_de_la_grilla') return null;
+
+  const elegido = horarioAlQueApuntaba({
+    pedido: args.pedido,
+    candidatos: args.alternativas.map((horario) => horario.inicio),
+    parametros: args.parametros,
+  });
+  if (elegido === null) return null;
+
+  const horario = args.alternativas.find(
+    (candidato) => candidato.inicio.getTime() === elegido.getTime(),
+  );
+
+  return horario === undefined ? null : { pedida: args.pedida, horario };
+}
+
+/**
  * La preferencia con la que se piden las alternativas, según por qué falló.
  *
  * Fuera de la ventana se piden **sin la fecha**: el día que pidió no se puede, y
@@ -394,6 +448,8 @@ export async function prepararTurno(
       porque: 'fuera_de_la_grilla',
       servicio: datos.servicio,
       horarios: await alternativasA(db, contexto, datos.servicio.id, {}),
+      // Sin un instante no hay hora que nombrar ni a qué apuntarle.
+      alQueApuntaba: null,
     };
   }
 
@@ -424,16 +480,25 @@ export async function prepararTurno(
     const porque: PorqueNoValido =
       revision.motivo === 'FUERA_DE_LA_VENTANA' ? 'fuera_de_la_ventana' : 'fuera_de_la_grilla';
 
+    const alternativas = await alternativasA(
+      db,
+      contexto,
+      datos.servicio.id,
+      preferenciaDeAlternativas(local, porque),
+    );
+
     return {
       resultado: 'SLOT_NO_VALIDO',
       porque,
       servicio: datos.servicio,
-      horarios: await alternativasA(
-        db,
-        contexto,
-        datos.servicio.id,
-        preferenciaDeAlternativas(local, porque),
-      ),
+      horarios: alternativas,
+      alQueApuntaba: leApuntaba({
+        pedido: inicio,
+        pedida: local.hora,
+        porque,
+        alternativas,
+        parametros: datos.parametros,
+      }),
     };
   }
 

@@ -90,12 +90,20 @@ export type SalidaConfirmarTurno =
     }
   /** Se lo ganaron entre el resumen y el sí (RF-3.4), con alternativas cercanas. */
   | { resultado: 'SLOT_OCUPADO'; servicio: ServicioPropuesto; horarios: HorarioOfrecido[] }
-  /** El horario dejó de existir en la grilla, o ya no está en la ventana. */
+  /**
+   * El horario dejó de existir en la grilla, o ya no está en la ventana.
+   *
+   * `alQueApuntaba` viaja para que el compositor vea la misma forma por los
+   * dos caminos, y va siempre en `null`: la hora de acá no la escribió el
+   * cliente —la propuso el sistema y él la aceptó—, así que no le erró a
+   * nada. Lo que cambió fue la grilla abajo del turno (T52d).
+   */
   | {
       resultado: 'SLOT_NO_VALIDO';
       porque: PorqueNoValido;
       servicio: ServicioPropuesto;
       horarios: HorarioOfrecido[];
+      alQueApuntaba: null;
     }
   | { resultado: 'SERVICIO_INEXISTENTE' }
   | { resultado: 'NEGOCIO_SIN_CONFIGURAR' };
@@ -196,6 +204,7 @@ export async function confirmarTurno(
         datos.servicio.id,
         preferenciaDeAlternativas(local, porque),
       ),
+      alQueApuntaba: null,
     };
   }
 
