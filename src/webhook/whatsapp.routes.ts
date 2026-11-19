@@ -70,6 +70,15 @@ export interface OpcionesWebhook {
    * sin levantar Redis.
    */
   encolar: (clave: ClaveConversacion) => Promise<void>;
+  /**
+   * Le muestra al cliente los puntitos de “escribiendo” (T52i). Es
+   * `crearAvisoDeEscritura` de `whatsapp.client.ts`.
+   *
+   * Entra por parámetro por lo mismo que los otros tres, y además porque es la
+   * única forma de ver en un test que **no** se avisa por un duplicado ni por
+   * un número que no es de ninguna barbería, sin tocar la Graph API.
+   */
+  avisarQueEscribe: (phoneNumberId: string, waMessageId: string) => Promise<void>;
 }
 
 /** El único `hub.mode` que Meta manda al verificar. */
@@ -268,6 +277,22 @@ async function procesar(cuerpo: unknown, opciones: OpcionesWebhook): Promise<voi
       // esperando el job del original. Sin este corte el cliente recibe dos
       // respuestas por un mensaje.
       if (duplicado) continue;
+
+      // Los puntitos (T52i), y **sin esperarlos**: entre este mensaje y la
+      // respuesta pasan 12 a 13,5 s por la ventana de T52h, y este es el único
+      // lugar que se entera a tiempo —el job recién despierta al final de esa
+      // espera—. No contradice la nota de arriba sobre no mandar mensajes desde
+      // el webhook: un indicador no tiene contenido, no puede estar equivocado y
+      // no es una respuesta. El ciclo sigue siendo el único que manda mensajes.
+      //
+      // El `catch` está aunque `crearAvisoDeEscritura` ya se trague lo suyo: el
+      // puerto es una interfaz, y lo que no puede pasar nunca es que un aviso
+      // fallido deje el mensaje sin encolar y al cliente sin respuesta (RNF-2).
+      void opciones
+        .avisarQueEscribe(mensaje.phoneNumberId, mensaje.waMessageId)
+        .catch((error: unknown) => {
+          console.warn('[webhook] no se pudo avisar que el agente escribe:', error);
+        });
 
       await opciones.encolar(clave);
     }

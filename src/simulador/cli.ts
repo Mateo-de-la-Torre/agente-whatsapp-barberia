@@ -132,7 +132,12 @@ async function conversar(): Promise<void> {
    */
   const correrCiclo = (
     clave: ClaveConversacion,
-    ciclo: { sesionNueva: boolean; idRespuesta: string | null; ahora: Date },
+    ciclo: {
+      sesionNueva: boolean;
+      idRespuesta: string | null;
+      ahora: Date;
+      enviadoEn: Date | null;
+    },
   ) =>
     ejecutarCiclo(
       {
@@ -147,7 +152,15 @@ async function conversar(): Promise<void> {
         },
       },
       barberia,
-      { telefono: clave.telefono, ...ciclo },
+      {
+        telefono: clave.telefono,
+        sesionNueva: ciclo.sesionNueva,
+        idRespuesta: ciclo.idRespuesta,
+        ahora: ciclo.ahora,
+        // Lo que se escribe en la consola acaba de escribirse: acá no hay
+        // reintentos de Meta que puedan entregar algo viejo (T52c).
+        atraso: null,
+      },
     );
 
   const nuevoId = generadorDeIds();

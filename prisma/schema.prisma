@@ -14,14 +14,14 @@ datasource db {
 // y RNF-3 prohíben hardcodear cualquiera de estos valores: la barbería que
 // vendas la semana que viene tiene otros horarios, otros precios y otra política.
 model Barberia {
-  id                    String @id @default(uuid())
+  id                    String  @id @default(uuid())
   nombre                String
-  telefono              String @unique // número del negocio en la Cloud API
-  whatsappPhoneNumberId String @unique // lo manda Meta en cada webhook: enruta a este inquilino
+  telefono              String  @unique // número del negocio en la Cloud API
+  whatsappPhoneNumberId String  @unique // lo manda Meta en cada webhook: enruta a este inquilino
   telefonoAdmin         String // teléfono personal del barbero
   nombreBarbero         String? // con quién habla el cliente derivado (RF-6.3)
   direccion             String
-  zonaHoraria           String @default("America/Argentina/Cordoba")
+  zonaHoraria           String  @default("America/Argentina/Cordoba")
 
   // Agenda
   bloqueMinutos         Int @default(40) // el corte es el servicio más pedido y dura 40
@@ -36,6 +36,7 @@ model Barberia {
   // Conversación
   horasDerivacion Int @default(12)
   maxRepreguntas  Int @default(10)
+  atrasoMaximoMin Int @default(10) // a partir de acá, un mensaje de Meta llega viejo (T52c)
 
   createdAt DateTime @default(now())
 
@@ -193,13 +194,17 @@ model Conversacion {
   // humano, que es justo lo que RF-6.5 prohíbe.
   derivadaHasta DateTime?
 
-  // Estos cuatro sí se resetean cuando arranca una sesión nueva, es decir
+  // Estos cinco sí se resetean cuando arranca una sesión nueva, es decir
   // cuando venció el historial de Redis. Sin eso, un contador que llegó a su
   // tope queda ahí para siempre y el cliente no se recupera nunca.
   repreguntas       Int     @default(0) // RF-6.2
   turnoOfrecido     Boolean @default(false) // RF-6.10
   propuesta         Json? // { servicioId, inicio, expiraEn } — RF-3.1 y RF-3.6
   horariosOfrecidos Json? // los últimos que se mostraron, para validar el botón
+  // El turno que quiso cuando ya tenía uno, y cuál se lo bloqueaba (T52f):
+  // { servicioId, inicio, nombreTercero, turnoId, expiraEn }. Es lo que hace
+  // que, al cancelar ese turno, el sistema sepa que era media mudanza.
+  mudanza           Json?
 
   ultimoMensajeEn DateTime? // abre la ventana de 24 h de Meta
 

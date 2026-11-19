@@ -44,6 +44,45 @@ export const NOMBRE_JOB_CICLO = 'ciclo';
 export type JobBandeja = ClaveConversacion;
 
 /**
+ * Cuánto espera un job antes de atender la conversación (T52c).
+ *
+ * Existe porque el lote que el worker junta es "lo que había cuando empecé", y
+ * sin esto el job arranca de inmediato: la ventana real para que entre un
+ * segundo mensaje son los milisegundos entre que el webhook lo anota y el worker
+ * lee la lista. Medido en WhatsApp de verdad: a *"a okey"* y enseguida *"entonces
+ * para el de las 14:00 del sábado"* el agente contestó solo el primero.
+ *
+ * **El reinicio sale gratis de que haya un job por mensaje.** Cada mensaje trae
+ * el suyo con esta espera, así que el del último despierta siempre esta misma
+ * espera después de ese último mensaje; el que despierta antes ve que entró
+ * algo más nuevo y lo deja pasar (`hayQueEsperar`, en el worker). No hace falta
+ * reprogramar nada ni un `jobId` por conversación —que además perdería
+ * mensajes, ver `encolar`—.
+ *
+ * **Diez segundos, y antes eran cuatro.** Los cuatro salían del presupuesto de
+ * RNF-1 y no alcanzaron ni una vez en WhatsApp de verdad (T52h): tres tandas
+ * escritas a un ritmo normal llegaron separadas por 5, 4 y 6 segundos, y las
+ * tres quedaron afuera. La causa de que el margen fuera más chico de lo
+ * calculado también está medida: **Meta tarda 3 o 4 segundos en entregarnos
+ * cada mensaje** —escrito 09:51:25, recibido 09:51:29—, así que dos mensajes
+ * escritos casi juntos nos llegan más separados de lo que el cliente los
+ * escribió, y esa demora se le cobra igual al presupuesto.
+ *
+ * El precio asumido: con el ciclo en 2 a 3,5 s medidos, la respuesta sale a los
+ * 12 o 13,5 s y **RNF-1 queda excedido** cuando el cliente escribe dos veces.
+ * Es una decisión del builder del 2026-11-18, a cambio de que el caso límite de
+ * la spec —una sola respuesta con el contexto completo— se cumpla con la gente
+ * escribiendo como escribe. Un mensaje solo, que es el caso de siempre, no paga
+ * nada de esto: su job es el último y contesta a los 10 s... que también se
+ * pagan. Ese es el costo real y hay que medirlo en T53.
+ *
+ * No es configurable por barbería (RNF-3), por lo mismo que
+ * `TTL_LOCK_MILISEGUNDOS`: no es una regla del negocio sino cuánto tolera
+ * nuestro propio proceso.
+ */
+export const VENTANA_JUNTAR_MS = 10_000;
+
+/**
  * Cómo se reintenta un job. El motivo no es un Redis caído: es el lock. Si otro
  * worker está atendiendo esta misma conversación, este job tiene que volver a
  * intentar más tarde, y mientras tanto el otro ciclo puede haber contestado por
@@ -109,10 +148,13 @@ export function colaBandeja(): Queue<JobBandeja> {
  * uno que no encuentra nada que hacer, es el precio correcto.
  */
 export async function encolar(clave: ClaveConversacion): Promise<void> {
-  await colaBandeja().add(NOMBRE_JOB_CICLO, {
-    barberiaId: clave.barberiaId,
-    telefono: clave.telefono,
-  });
+  await colaBandeja().add(
+    NOMBRE_JOB_CICLO,
+    { barberiaId: clave.barberiaId, telefono: clave.telefono },
+    // La espera que junta los mensajes seguidos. Va por job y no en las opciones
+    // por omisión de la cola para que se lea al lado de quién la necesita.
+    { delay: VENTANA_JUNTAR_MS },
+  );
 }
 
 /**

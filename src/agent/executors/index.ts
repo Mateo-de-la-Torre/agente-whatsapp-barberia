@@ -68,6 +68,10 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
       // cuando ofrece, y lo que hace falta saber es si ya había ofrecido antes
       // (T52b). Por eso se lee acá y no adentro del compositor.
       yaHuboOferta: contexto.estado.horariosOfrecidos !== null,
+      // La mudanza a medio hacer (T52f), por el mismo camino y el mismo motivo:
+      // el compositor la necesita para cerrar el círculo al cancelar, y el
+      // ejecutor de cancelar no conoce la conversación.
+      mudanza: contexto.estado.mudanza,
     };
 
     /** Lo que las dos mitades del turno necesitan del ciclo. */

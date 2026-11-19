@@ -45,7 +45,29 @@ export function cadena(valor: unknown): string | undefined {
 }
 
 /** Los campos comunes, ya validados, de un mensaje que se puede contestar. */
-type Base = Pick<MensajeEntranteNormalizado, 'phoneNumberId' | 'waMessageId' | 'telefono'>;
+type Base = Pick<
+  MensajeEntranteNormalizado,
+  'phoneNumberId' | 'waMessageId' | 'telefono' | 'enviadoEn'
+>;
+
+/**
+ * Cuándo lo mandó el cliente: el `timestamp` de Meta, en segundos unix.
+ *
+ * Devuelve `null` cuando no vino o no se entiende, y eso **no descarta el
+ * mensaje**: la regla de este archivo es que se descarta lo que no se puede ni
+ * contestar ni deduplicar, y sin la hora el mensaje se contesta igual. Río
+ * abajo un `null` se trata como recén llegado (`src/domain/atraso.ts`).
+ *
+ * Acepta la cadena que manda Meta y también el número: la Graph API ya cambió
+ * de tipo otros campos del payload, y la tolerancia acá no cuesta nada. Un cero
+ * o un negativo no son una hora de envío, son un payload que no entendemos.
+ */
+function cuandoLoMando(valor: unknown): Date | null {
+  const segundos = typeof valor === 'number' ? valor : Number(cadena(valor));
+  if (!Number.isFinite(segundos) || segundos <= 0) return null;
+
+  return new Date(segundos * 1000);
+}
 
 function noSoportado(base: Base, tipoOriginal: string): MensajeEntranteNormalizado {
   return { ...base, tipo: 'no_soportado', tipoOriginal };
@@ -111,7 +133,12 @@ function normalizar(crudo: unknown, phoneNumberId: string): MensajeEntranteNorma
     return undefined;
   }
 
-  const base: Base = { phoneNumberId, waMessageId, telefono };
+  const base: Base = {
+    phoneNumberId,
+    waMessageId,
+    telefono,
+    enviadoEn: cuandoLoMando(crudo.timestamp),
+  };
   // El `type` es lo que Meta dice que mandó. Si no viniera, el mensaje igual se
   // contesta: el cliente escribió algo y merece una respuesta.
   const tipoOriginal = cadena(crudo.type) ?? 'desconocido';

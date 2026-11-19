@@ -34,6 +34,7 @@ const base = {
   phoneNumberId: '111',
   telefono: '543415557001',
   waMessageId: 'wamid.1',
+  enviadoEn: null,
 };
 
 /** Un mensaje de texto, que es el caso normal. */
@@ -155,7 +156,13 @@ describe('bandeja.ts', () => {
       const { mensajes } = await leerHistorial(clave());
       expect(mensajes.map((m) => [m.rol, m.texto])).toEqual([['cliente', 'hola']]);
       expect(await leerPendientes(clave())).toEqual([
-        { waMessageId: 'wamid.1', sesionNueva: true, idRespuesta: null },
+        {
+          waMessageId: 'wamid.1',
+          sesionNueva: true,
+          idRespuesta: null,
+          enviadoEn: null,
+          recibidoEn: expect.any(Number),
+        },
       ]);
     });
 
@@ -164,9 +171,47 @@ describe('bandeja.ts', () => {
       await anotarEnBandeja(clave(), texto({ waMessageId: 'wamid.2' }));
 
       expect(await leerPendientes(clave())).toEqual([
-        { waMessageId: 'wamid.1', sesionNueva: true, idRespuesta: null },
-        { waMessageId: 'wamid.2', sesionNueva: false, idRespuesta: null },
+        {
+          waMessageId: 'wamid.1',
+          sesionNueva: true,
+          idRespuesta: null,
+          enviadoEn: null,
+          recibidoEn: expect.any(Number),
+        },
+        {
+          waMessageId: 'wamid.2',
+          sesionNueva: false,
+          idRespuesta: null,
+          enviadoEn: null,
+          recibidoEn: expect.any(Number),
+        },
       ]);
+    });
+
+    prueba('la hora de Meta viaja al pendiente, y la nuestra aparte', async () => {
+      // Las dos horas que T52c necesita, y cada una mide lo que la otra no
+      // puede: con solo la nuestra, el mensaje que Meta retuvo cinco días se
+      // ve igual que el que acaba de entrar.
+      const enviadoEn = new Date('2026-11-12T17:24:40.000Z');
+      const antes = Date.now();
+
+      await anotarEnBandeja(clave(), texto({ enviadoEn }));
+
+      const [pendiente] = await leerPendientes(clave());
+      expect(pendiente?.enviadoEn).toBe(enviadoEn.getTime());
+      expect(pendiente?.recibidoEn).toBeGreaterThanOrEqual(antes);
+      expect(pendiente?.recibidoEn).toBeLessThanOrEqual(Date.now());
+    });
+
+    prueba('un mensaje sin la hora de Meta igual se anota, y queda pendiente', async () => {
+      // El parser deja `enviadoEn` en `null` cuando el payload no lo trae, y ese
+      // mensaje se tiene que contestar igual (RNF-2): descartarlo acá sería
+      // dejar sin respuesta a un cliente por un campo que no mandó Meta.
+      await anotarEnBandeja(clave(), texto({ enviadoEn: null }));
+
+      const [pendiente] = await leerPendientes(clave());
+      expect(pendiente?.enviadoEn).toBeNull();
+      expect(pendiente?.recibidoEn).toEqual(expect.any(Number));
     });
 
     prueba('un reintento de Meta no deja nada: ni historial ni pendiente', async () => {
@@ -236,7 +281,13 @@ describe('bandeja.ts', () => {
       await quitarPendientes(clave(), leidos.length);
 
       expect(await leerPendientes(clave())).toEqual([
-        { waMessageId: 'wamid.3', sesionNueva: false, idRespuesta: null },
+        {
+          waMessageId: 'wamid.3',
+          sesionNueva: false,
+          idRespuesta: null,
+          enviadoEn: null,
+          recibidoEn: expect.any(Number),
+        },
       ]);
     });
 
@@ -250,7 +301,13 @@ describe('bandeja.ts', () => {
       const { mensajes } = await leerHistorial(clave());
       expect(mensajes.map((m) => m.texto)).toEqual(['Confirmar']);
       expect(await leerPendientes(clave())).toEqual([
-        { waMessageId: 'wamid.1', sesionNueva: true, idRespuesta: 'confirmar' },
+        {
+          waMessageId: 'wamid.1',
+          sesionNueva: true,
+          idRespuesta: 'confirmar',
+          enviadoEn: null,
+          recibidoEn: expect.any(Number),
+        },
       ]);
     });
 
@@ -258,16 +315,26 @@ describe('bandeja.ts', () => {
       await anotarEnBandeja(clave(), fila('srv:abc', 'Corte de pelo'));
 
       expect(await leerPendientes(clave())).toEqual([
-        { waMessageId: 'wamid.1', sesionNueva: true, idRespuesta: 'srv:abc' },
+        {
+          waMessageId: 'wamid.1',
+          sesionNueva: true,
+          idRespuesta: 'srv:abc',
+          enviadoEn: null,
+          recibidoEn: expect.any(Number),
+        },
       ]);
     });
 
     prueba('un pendiente de antes del despliegue se sigue leyendo', async () => {
       // **Esto no es cosmético.** `leerPendientes` descarta lo que no valida, y
-      // en Redis hay pendientes escritos antes de que el campo existiera, que
+      // en Redis hay pendientes escritos antes de que los campos existieran, que
       // viven 48 h más. Si el esquema los rechazara, esos clientes no recibirían
       // respuesta nunca (RNF-2). Se escribe a mano porque es la única forma de
       // tener la forma vieja: `anotarEnBandeja` ya escribe la nueva.
+      //
+      // Guarda tres campos y no uno: `idRespuesta` desde T45, y `enviadoEn` y
+      // `recibidoEn` desde T52c. Cada uno se agregó con un despliegue encima de
+      // una cola que ya tenía mensajes adentro.
       await redis.rpush(
         `pend:${clave().barberiaId}:${clave().telefono}`,
         JSON.stringify({ waMessageId: 'wamid.viejo', sesionNueva: true }),

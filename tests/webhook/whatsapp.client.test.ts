@@ -3,6 +3,8 @@ import type { MensajeParaMandar } from '../../src/messages/mensaje';
 import {
   armarPayload,
   armarPayloadDeContacto,
+  armarPayloadDeEscritura,
+  crearAvisoDeEscritura,
   crearEnvioPorWhatsApp,
   ErrorDeWhatsApp,
   ESPERA_ENTRE_INTENTOS_MS,
@@ -302,6 +304,80 @@ describe('armarPayloadDeContacto (RF-6.3)', () => {
 
     expect(payload.contacts[0]?.name.formatted_name).toBe("Suncho's BarberStudio");
     expect(payload.contacts[0]?.name.first_name).toBe("Suncho's");
+  });
+});
+
+/** El `wamid` de un mensaje que entró por el webhook. */
+const ENTRANTE = 'wamid.HBgNNTQ5MzQxNTg5OTAyOBUCABIYFjNFQjAyRDFD';
+
+describe('armarPayloadDeEscritura (T52i)', () => {
+  it('tiene la forma exacta de la doc de Meta', () => {
+    // Escrito a mano contra la doc oficial y no derivado del código: si Meta
+    // cambia la forma o alguien le agrega un campo, esto se rompe. Un `type`
+    // de más o de menos hace que la Graph API rechace la llamada entera.
+    expect(armarPayloadDeEscritura(ENTRANTE)).toEqual({
+      messaging_product: 'whatsapp',
+      status: 'read',
+      message_id: ENTRANTE,
+      typing_indicator: { type: 'text' },
+    });
+  });
+
+  it('no lleva el teléfono del cliente', () => {
+    // El aviso viaja por el `wamid` del mensaje entrante y nada más: el
+    // destinatario sale de ahí. Un `to` de más sería el teléfono de alguien en
+    // un payload que no lo necesita (RNF-6).
+    expect(armarPayloadDeEscritura(ENTRANTE)).not.toHaveProperty('to');
+  });
+});
+
+describe('crearAvisoDeEscritura (T52i)', () => {
+  /** El aviso, con el mismo `fetch` doble que el envío. */
+  function aviso(pedir: ReturnType<typeof fetchQueDevuelve>) {
+    return crearAvisoDeEscritura({
+      accessToken: TOKEN,
+      fetch: pedir as unknown as typeof globalThis.fetch,
+    });
+  }
+
+  it('postea al mismo endpoint que los mensajes, con el token', async () => {
+    const pedir = fetchQueDevuelve(new Response(JSON.stringify({ success: true })));
+
+    await aviso(pedir)(PHONE_NUMBER_ID, ENTRANTE);
+
+    const [url, opciones] = pedir.mock.calls[0] ?? [];
+    expect(url).toBe(`https://graph.facebook.com/${VERSION_GRAPH}/${PHONE_NUMBER_ID}/messages`);
+    expect(opciones?.method).toBe('POST');
+    expect((opciones?.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(cuerpoDelPedido(pedir)).toEqual(armarPayloadDeEscritura(ENTRANTE));
+  });
+
+  it('un rechazo de Meta no tira: el aviso es decorado', async () => {
+    // Es la regla entera de esta pieza. El que llama es el webhook, y si esto
+    // tirara, un indicador que no salió dejaría el mensaje sin encolar y al
+    // cliente sin respuesta (RNF-2). Lo que no se puede mostrar se pierde en
+    // silencio; lo que no se puede contestar, no.
+    const pedir = fetchQueDevuelve(falloConCodigo(400, 131009));
+
+    await expect(aviso(pedir)(PHONE_NUMBER_ID, ENTRANTE)).resolves.toBeUndefined();
+  });
+
+  it('una red caída tampoco', async () => {
+    const pedir = fetchQueDevuelve(new Error('ECONNRESET'));
+
+    await expect(aviso(pedir)(PHONE_NUMBER_ID, ENTRANTE)).resolves.toBeUndefined();
+  });
+
+  it('no reintenta, ni siquiera un tope de velocidad', async () => {
+    // `CODIGOS_QUE_SE_REINTENTAN` es para mensajes que el cliente tiene que
+    // leer. Este aviso **se vence**: reintentarlo medio segundo después llega
+    // tarde a una espera que dura diez, y gasta una llamada en algo que ya no
+    // sirve.
+    const pedir = fetchQueDevuelve(falloConCodigo(400, 130429));
+
+    await aviso(pedir)(PHONE_NUMBER_ID, ENTRANTE);
+
+    expect(pedir).toHaveBeenCalledTimes(1);
   });
 });
 

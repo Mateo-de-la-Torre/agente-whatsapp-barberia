@@ -237,7 +237,9 @@ beforeEach(async () => {
   await prisma.turno.deleteMany({ where: { barberiaId: { in: barberias } } });
   await prisma.conversacion.updateMany({
     where: { barberiaId: { in: barberias } },
-    data: { propuesta: Prisma.DbNull },
+    // La mudanza también: sin esto, la que deja un test se la encuentra el
+    // siguiente y los asertos de “no quedó nada escrito” miran basura vieja.
+    data: { propuesta: Prisma.DbNull, mudanza: Prisma.DbNull },
   });
 });
 
@@ -270,6 +272,30 @@ async function preparar(argumentos: ArgumentosPrepararTurno, sobre: Record<strin
 /** El horario local de la barbería como lo manda el modelo: ISO con huso. */
 function enFunes(fecha: string, hora: string): string {
   return aUtc(fecha, hora, FUNES).toISOString();
+}
+
+async function mudanzaGuardada(conversacionId = ids.conversacion) {
+  const { mudanza } = await prisma.conversacion.findUniqueOrThrow({
+    where: { id: conversacionId },
+    select: { mudanza: true },
+  });
+
+  return mudanza as {
+    servicioId: string;
+    inicio: string;
+    nombreTercero: string | null;
+    turnoId: string;
+    expiraEn: string;
+  } | null;
+}
+
+async function horariosGuardados(conversacionId = ids.conversacion) {
+  const { horariosOfrecidos } = await prisma.conversacion.findUniqueOrThrow({
+    where: { id: conversacionId },
+    select: { horariosOfrecidos: true },
+  });
+
+  return horariosOfrecidos as string[] | null;
 }
 
 async function propuestaGuardada(conversacionId = ids.conversacion) {
@@ -550,6 +576,34 @@ describe('un horario que no se puede preparar', () => {
     expect(salida.porque).toBe('fuera_de_la_grilla');
   });
 
+  prueba('la hora de al lado **queda escrita** en el estado (T52f)', async () => {
+    // Viene de T52e: el modelo ve el rechazo y una frase ajena que ofrece las
+    // 09:20, y prepara **4 de 7 veces**; las otras vuelve a buscar o se
+    // desdice. Es lo mismo que la propuesta y los horarios ofrecidos: lo que
+    // el sistema prometió no se le confía a la memoria del modelo.
+    //
+    // **Solo esa hora**, y no la tanda de alternativas que `alternativasA`
+    // acaba de guardar: el mensaje que la propone no lista nada más, así que
+    // es lo único que el cliente tiene a la vista (D6).
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '09:30') });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    const guardados = await horariosGuardados();
+    expect(guardados).toHaveLength(1);
+    expect(guardados?.[0]).toBe(salida.alQueApuntaba?.horario.inicio.toISOString());
+  });
+
+  prueba('sin hora de al lado no se pisa lo que se le ofreció', async () => {
+    // Las 13:00 de un martes, con la pausa del mediodía: ahí no hay nada que
+    // proponer y lo que el cliente ve es la tanda de alternativas, que es lo
+    // que el atajo tiene que poder cotejar.
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.alQueApuntaba).toBeNull();
+    expect((await horariosGuardados())?.length).toBe(salida.horarios.length);
+  });
+
   prueba('la hora que no cae en la grilla trae el horario de al lado (T52d)', async () => {
     // Lo que el cliente escribió el 2026-11-13: *"9:30"*, con la grilla saltando
     // de las 09:20 a las 10:00. Antes de esto el ejecutor devolvía las
@@ -688,6 +742,80 @@ describe('el cliente ya tiene un turno (RF-3.5)', () => {
     expect(salida.turno.fecha).toBe(SABADO);
     expect(salida.turno.hora).toBe('10:00');
     expect(salida.turno.servicio.nombre).toBe('Corte de pelo');
+  });
+
+  prueba('anota la mudanza: qué quiso y qué turno se lo bloqueaba (T52f)', async () => {
+    // Es el instante exacto en que el sistema se entera de que el cliente
+    // quiso otro horario teniendo uno. Sin esto, la intención viaja solo
+    // adentro del modelo y se pierde entre la cancelación y el turno
+    // siguiente: el 2026-11-14 el cliente terminó sin ningún turno.
+    const turno = await darleUnTurno();
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    const mudanza = await mudanzaGuardada();
+    expect(mudanza?.inicio).toBe(enFunes(MARTES, '14:00'));
+    expect(mudanza?.servicioId).toBe(ids.corte);
+    expect(mudanza?.turnoId).toBe(turno.id);
+  });
+
+  prueba('la mudanza lleva el nombre del tercero (RF-3.7)', async () => {
+    await darleUnTurno();
+
+    await preparar({
+      servicio_id: ids.corte,
+      inicio: enFunes(MARTES, '14:00'),
+      nombre_tercero: 'Benja',
+    });
+
+    expect((await mudanzaGuardada())?.nombreTercero).toBe('Benja');
+  });
+
+  prueba('un inicio ilegible no deja una mudanza a medio escribir', async () => {
+    // Si se guardara igual, el mensaje de la cancelación le ofrecería al
+    // cliente preparar un horario que nadie puede leer.
+    await darleUnTurno();
+
+    await preparar({ servicio_id: ids.corte, inicio: 'el viernes a la tarde' });
+
+    expect(await mudanzaGuardada()).toBeNull();
+  });
+
+  prueba('un horario que la grilla no tiene no se anota como mudanza', async () => {
+    // `YA_TIENE_TURNO` corta antes de mirar la grilla, así que hasta acá llega
+    // cualquier cosa. Hallado en la relectura del 2026-11-19: un *"a las 13?"*
+    // se guardó como mudanza y el mensaje de la cancelación terminó
+    // ofreciendo las 13:00, que en esta agenda no existen. Prometer un horario
+    // que la grilla no tiene es inventar disponibilidad.
+    await darleUnTurno();
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    expect(await mudanzaGuardada()).toBeNull();
+  });
+
+  prueba('y la mudanza que sí era tomable no se pierde por ese pedido', async () => {
+    // Borrarla dejaría la cancelación sin nada que ofrecer, que es el agujero
+    // que T52f vino a tapar: lo que queda escrito es la última intención que
+    // el sistema sí pudo validar.
+    await darleUnTurno();
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    expect((await mudanzaGuardada())?.inicio).toBe(enFunes(MARTES, '14:00'));
+  });
+
+  prueba('un horario ocupado tampoco se anota', async () => {
+    // El mismo motivo: si al cancelar se lo ofreciera, el `sí` del cliente
+    // chocaría con `SLOT_OCUPADO` y la mudanza volvería a cortarse en el
+    // último eslabón, que es exactamente lo que no puede pasar.
+    await darleUnTurno();
+    await ocupar([enFunes(MARTES, '14:00')]);
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(await mudanzaGuardada()).toBeNull();
   });
 
   prueba('no guarda la propuesta nueva', async () => {

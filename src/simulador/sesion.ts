@@ -29,7 +29,13 @@ import type { ClaveConversacion, MensajeEntranteNormalizado } from '../types';
 export interface PuertosDeLaSesion {
   correrCiclo: (
     clave: ClaveConversacion,
-    ciclo: { sesionNueva: boolean; idRespuesta: string | null; ahora: Date },
+    ciclo: {
+      sesionNueva: boolean;
+      idRespuesta: string | null;
+      ahora: Date;
+      /** La hora de Meta del último mensaje (T52c). En la consola, siempre ahora. */
+      enviadoEn: Date | null;
+    },
   ) => Promise<ResultadoDelCiclo>;
 }
 

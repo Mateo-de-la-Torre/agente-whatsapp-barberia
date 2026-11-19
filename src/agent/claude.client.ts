@@ -195,6 +195,12 @@ export function crearAgenteDeClaude(puertos: PuertosDelAgente): Agente {
         // ella el modelo vuelve a ofrecer el turno en una `respuesta_directa`,
         // donde ningún ejecutor puede frenarlo.
         turnoOfrecido: contexto.estado.turnoOfrecido,
+        // Quién escribe (T52j). El ciclo ya lo tenía y los ejecutores ya lo
+        // usaban; lo que faltaba era que llegara hasta acá.
+        cliente: contexto.cliente,
+        // El cambio de turno a medio hacer (T52f): el viejo ya se canceló y el
+        // sí del cliente tiene que encontrar un modelo que sepa qué preparar.
+        mudanza: contexto.estado.mudanza,
       }),
       tools: HERRAMIENTAS_DEL_SDK,
       // Una función por mensaje, que es lo que el ciclo ejecuta. Sin esto el
@@ -213,11 +219,19 @@ export function crearAgenteDeClaude(puertos: PuertosDelAgente): Agente {
 /**
  * Del historial (T24) a los mensajes de la API.
  *
- * Dos reglas de la API que el historial no conoce: el primero tiene que ser del
- * cliente, y el contenido no puede estar vacío. Lo primero importa en cuanto
- * existan los recordatorios (spec 002), donde el agente escribe primero y el
- * cliente contesta: sin recortar, la llamada entera falla con un 400 y el
- * cliente se queda sin respuesta por algo que no tiene nada que ver con él.
+ * **Tres** reglas de la API que el historial no conoce: la conversación tiene
+ * que empezar con un mensaje del cliente, tiene que **terminar** con uno, y el
+ * contenido no puede estar vacío. En las tres, si no se recorta, la llamada
+ * entera falla con un 400 y el cliente se queda sin respuesta por algo que no
+ * tiene nada que ver con él.
+ *
+ * Lo del principio importa en cuanto existan los recordatorios (spec 002),
+ * donde el agente escribe primero y el cliente contesta. Lo del final pasa
+ * todos los días y está medido en WhatsApp (T52h): el historial guarda el
+ * mensaje del cliente cuando lo recibe el webhook y la respuesta cuando el
+ * ciclo **termina**, así que un mensaje que entra mientras el ciclo anterior
+ * corre queda anotado *antes* de la respuesta a la que no contesta, y el
+ * historial termina del lado del agente.
  *
  * Lo que no viaja: el `waMessageId` y el momento de cada mensaje. Son
  * contabilidad nuestra —deduplicar y vencer el historial— y al modelo no le
@@ -237,18 +251,45 @@ export function aMensajesDeClaude(mensajes: EntradaDelHistorial[]): Anthropic.Me
     );
   }
 
-  return utiles.slice(primeroDelCliente).flatMap((mensaje, posicion) => {
-    if (mensaje.rol !== 'herramienta') {
-      return [
-        {
-          role: mensaje.rol === 'cliente' ? ('user' as const) : ('assistant' as const),
-          content: mensaje.texto,
-        },
-      ];
-    }
+  // Hasta el último del cliente, inclusive. Lo que queda abajo es, por
+  // construcción, algo que el cliente **no había leído cuando escribió**: si lo
+  // hubiera leído, su mensaje estaría después. Por eso sacarlo no le esconde al
+  // modelo nada que haya influido en lo que el cliente dijo, y lo deja
+  // contestando el mensaje pendiente con todo el contexto de arriba.
+  return utiles
+    .slice(primeroDelCliente, ultimoDelCliente(utiles) + 1)
+    .flatMap((mensaje, posicion) => {
+      if (mensaje.rol !== 'herramienta') {
+        return [
+          {
+            role: mensaje.rol === 'cliente' ? ('user' as const) : ('assistant' as const),
+            content: mensaje.texto,
+          },
+        ];
+      }
 
-    return aMensajesDeUnaLlamada(mensaje, `${PREFIJO_TOOL_USE}${posicion}`);
-  });
+      return aMensajesDeUnaLlamada(mensaje, `${PREFIJO_TOOL_USE}${posicion}`);
+    });
+}
+
+/**
+ * Dónde está el último mensaje del cliente, que es donde termina lo que se le
+ * puede mandar al modelo.
+ *
+ * Se busca un `rol === 'cliente'` y no el último bloque `user` que saldría de
+ * convertir: una llamada a herramienta sin texto también termina en un `user`
+ * —el `tool_result`— y dejarla al final sería válido para la API pero no para la
+ * conversación: el modelo seguiría esa llamada en vez de contestarle al cliente,
+ * que es justo lo que quedó pendiente.
+ *
+ * Nunca devuelve -1 donde se usa: quien llama ya comprobó que hay al menos un
+ * mensaje del cliente.
+ */
+function ultimoDelCliente(mensajes: EntradaDelHistorial[]): number {
+  for (let posicion = mensajes.length - 1; posicion >= 0; posicion -= 1) {
+    if (mensajes[posicion].rol === 'cliente') return posicion;
+  }
+  return -1;
 }
 
 /**

@@ -177,6 +177,7 @@ describe('interpretarLinea', () => {
         phoneNumberId: PHONE_NUMBER_ID_SIMULADO,
         waMessageId: 'sim-1-1',
         telefono: '543415551234',
+        enviadoEn: expect.any(Date),
         tipo: 'texto',
         texto: 'hola, quiero un turno',
       },

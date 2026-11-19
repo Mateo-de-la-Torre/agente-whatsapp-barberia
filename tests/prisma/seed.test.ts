@@ -42,7 +42,7 @@ describe('datos del piloto', () => {
     const b = barberias[0];
     expect(b.zonaHoraria).toBe('America/Argentina/Cordoba');
     expect(b.direccion).toContain('Funes');
-    // Los ocho parámetros de negocio, con los valores del piloto.
+    // Los nueve parámetros de negocio, con los valores del piloto.
     expect(b.bloqueMinutos).toBe(40);
     expect(b.ventanaReservaDias).toBe(14);
     expect(b.anticipacionMinimaMin).toBe(60);
@@ -51,6 +51,7 @@ describe('datos del piloto', () => {
     expect(b.pctPenalidadNoShow).toBe(100);
     expect(b.horasDerivacion).toBe(12);
     expect(b.maxRepreguntas).toBe(10);
+    expect(b.atrasoMaximoMin).toBe(10);
   });
 
   // El valor de relleno "pendiente-de-meta" dejaba roto el enrutamiento de

@@ -51,12 +51,33 @@ export interface MensajePendiente {
    * historial tomó en T40.
    */
   idRespuesta?: string | null;
+  /**
+   * Cuándo lo mandó el cliente según Meta, y cuándo nos llegó a nosotros. Los
+   * dos en epoch milisegundos, porque el pendiente viaja como JSON por Redis y
+   * un `Date` no sobrevive a ese viaje.
+   *
+   * **Son dos porque miden lo que el otro no puede.** `enviadoEn` es la hora de
+   * Meta y es la única con la que se puede saber que un mensaje estuvo cinco
+   * días trabado (T52c): la nuestra dice "ahora" para el fresco y para el viejo
+   * igual. `recibidoEn` es la nuestra y es la que mide la ventana que junta los
+   * mensajes seguidos, donde la de Meta expondría la ventana al desfasaje entre
+   * su reloj y el nuestro —un `timestamp` adelantado daría una edad negativa y
+   * la ventana no cerraría nunca—.
+   *
+   * **Opcionales por el mismo motivo que `idRespuesta`:** si fueran
+   * obligatorios, al desplegar cada pendiente que ya está en Redis se volvería
+   * ilegible y esos clientes no recibirían respuesta nunca (RNF-2).
+   */
+  enviadoEn?: number | null;
+  recibidoEn?: number | null;
 }
 
 const esquemaPendiente = z.object({
   waMessageId: z.string().min(1),
   sesionNueva: z.boolean(),
   idRespuesta: z.string().min(1).nullish(),
+  enviadoEn: z.number().positive().nullish(),
+  recibidoEn: z.number().positive().nullish(),
 });
 
 /** Lo pendiente de atender de una conversación. */
@@ -130,6 +151,11 @@ export async function anotarEnBandeja(
         waMessageId: mensaje.waMessageId,
         sesionNueva: alta.sesionNueva,
         idRespuesta: idDeLaRespuesta(mensaje),
+        enviadoEn: mensaje.enviadoEn?.getTime() ?? null,
+        // La hora la toma este archivo, como ya la toma el historial con el
+        // `en` de cada entrada: es el momento en que el mensaje entró, y no hay
+        // nadie más arriba que lo sepa mejor.
+        recibidoEn: Date.now(),
       }),
     )
     // El mismo vencimiento que el historial (D5b): un pendiente que nadie

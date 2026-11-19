@@ -64,6 +64,7 @@ const CONTEXTO: ContextoDelAgente = {
     turnoOfrecido: false,
     propuesta: null,
     horariosOfrecidos: null,
+    mudanza: null,
   },
   mensajes: [{ rol: 'cliente', texto: 'hola', en: 1_760_000_000_000, waMessageId: 'wamid.1' }],
   // Escribió, no tocó un botón: al modelo se llega así (T45).
@@ -346,6 +347,27 @@ describe('lo que se le manda al modelo', () => {
     expect(pedido().system).not.toMatch(/no vuelvas a ofrec/i);
   });
 
+  it('el prompt lleva el nombre del cliente (T52j)', async () => {
+    // El bug del 2026-11-18, y el test que lo habría cazado: el nombre vive en
+    // el contexto y los ejecutores lo usan, pero no llegaba al prompt, así que
+    // el modelo decía “no tengo tu nombre registrado” treinta segundos después
+    // de confirmarle un turno sin pedírselo. Prueba **el cableado**, que es lo
+    // que los tests de `systemPrompt.ts` no pueden ver.
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente({ ...CONTEXTO, cliente: { id: 'cli-1', nombre: 'Mateo' } });
+
+    expect(String(pedido().system)).toContain('Mateo');
+  });
+
+  it('sin nombre, el prompt dice que no lo tiene', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }));
+
+    await agente(CONTEXTO);
+
+    expect(String(pedido().system)).toMatch(/no sabés cómo se llama/i);
+  });
+
   it('llama una sola vez por ciclo', async () => {
     // El ciclo registra un `EventoAgente` con una latencia; dos llamadas
     // adentro serían el doble de espera y de gasto sin que se note en la fila.
@@ -395,6 +417,86 @@ describe('el historial que la API no acepta', () => {
       { role: 'user', content: 'hola' },
       { role: 'user', content: 'quiero un corte' },
     ]);
+  });
+
+  it('el último mensaje también tiene que ser del cliente: lo de abajo se descarta', () => {
+    // El caso medido en WhatsApp el 2026-11-18 a las 09:51:34. El cliente
+    // escribió dos veces y el ciclo del primero ya estaba corriendo, así que su
+    // respuesta entró al historial **después** del segundo mensaje: el mensaje
+    // se anota cuando lo recibe el webhook y la respuesta cuando el ciclo
+    // termina. Sin este recorte la llamada falla con un 400 —*the conversation
+    // must end with a user message*— y el cliente recibe el texto de “se me
+    // complicó” en vez de una respuesta.
+    expect(
+      aMensajesDeClaude([
+        { rol: 'cliente', texto: 'hola, queria cortarme el pelo', en: 1, waMessageId: 'wamid.1' },
+        { rol: 'cliente', texto: 'mañana a la tarde', en: 2, waMessageId: 'wamid.2' },
+        { rol: 'agente', texto: '¿Para qué día te gustaría el turno?', en: 3 },
+      ]),
+    ).toEqual([
+      { role: 'user', content: 'hola, queria cortarme el pelo' },
+      { role: 'user', content: 'mañana a la tarde' },
+    ]);
+  });
+
+  it('se descarta todo lo de abajo, no solo el último', () => {
+    expect(
+      aMensajesDeClaude([
+        { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
+        { rol: 'agente', texto: 'contesto', en: 2 },
+        { rol: 'agente', texto: 'y agrego', en: 3 },
+      ]),
+    ).toEqual([{ role: 'user', content: 'hola' }]);
+  });
+
+  it('una llamada a herramienta de abajo también se descarta, con sus tres bloques', () => {
+    // El otro caso del mismo día, a las 10:21:54: lo que quedó al final era una
+    // búsqueda con su resultado y su texto. Los tres bloques se van juntos, que
+    // es lo que mantiene el `tool_use` con su `tool_result` —partirlos es la otra
+    // forma de que la llamada falle con un 400—. El precio es que el modelo va a
+    // repetir la búsqueda: una llamada de más, no una respuesta equivocada.
+    expect(
+      aMensajesDeClaude([
+        { rol: 'cliente', texto: 'mostrame a la mañana', en: 1, waMessageId: 'wamid.1' },
+        {
+          rol: 'herramienta',
+          funcion: 'buscar_disponibilidad',
+          argumentos: { franja: 'tarde' },
+          resultado: 'ok',
+          texto: 'el viernes 16:00',
+          en: 2,
+        },
+      ]),
+    ).toEqual([{ role: 'user', content: 'mostrame a la mañana' }]);
+  });
+
+  it('cuando ya termina con el cliente no se recorta nada', () => {
+    // El caso normal, y el que falla si el recorte se pasa de largo: la
+    // respuesta del agente del medio **tiene** que viajar, o el modelo no sabe
+    // qué contestó antes.
+    expect(
+      aMensajesDeClaude([
+        { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
+        { rol: 'agente', texto: '¿qué día?', en: 2 },
+        { rol: 'cliente', texto: 'el viernes', en: 3, waMessageId: 'wamid.2' },
+      ]),
+    ).toEqual([
+      { role: 'user', content: 'hola' },
+      { role: 'assistant', content: '¿qué día?' },
+      { role: 'user', content: 'el viernes' },
+    ]);
+  });
+
+  it('un mensaje en blanco al final no cuenta como mensaje del cliente', () => {
+    // Los dos recortes se tienen que llevar bien: el blanco ya no viaja, así
+    // que el último que vale es el de arriba y lo del agente se va igual.
+    expect(
+      aMensajesDeClaude([
+        { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
+        { rol: 'agente', texto: 'contesto', en: 2 },
+        { rol: 'cliente', texto: '   ', en: 3, waMessageId: 'wamid.2' },
+      ]),
+    ).toEqual([{ role: 'user', content: 'hola' }]);
   });
 
   it('un historial que no tiene ni un mensaje del cliente no se puede mandar', () => {
@@ -454,9 +556,13 @@ describe('las llamadas a herramientas del historial (T40)', () => {
   it('el id del pedido y el del resultado son el mismo', () => {
     // La API rechaza la llamada entera si no coinciden. No hace falta que sea
     // el id que devolvió el modelo —no se guarda— sino que cierre acá adentro.
+    // La llamada va **en el medio** y no al final, que es la forma que tiene en
+    // producción cuando el ciclo siguiente la lee: el historial no puede
+    // terminar del lado del agente, y si termina se recorta (T52h).
     const mensajes = aMensajesDeClaude([
       { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
       LLAMADA,
+      { rol: 'cliente', texto: 'dale', en: 9, waMessageId: 'wamid.9' },
     ]);
 
     const pedido = (mensajes[1]?.content as Anthropic.ToolUseBlockParam[])[0];
@@ -471,6 +577,7 @@ describe('las llamadas a herramientas del historial (T40)', () => {
       { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
       LLAMADA,
       { ...LLAMADA, funcion: 'confirmar_turno', argumentos: {}, resultado: 'ok', en: 4 },
+      { rol: 'cliente', texto: 'dale', en: 9, waMessageId: 'wamid.9' },
     ]);
 
     const primera = (mensajes[1]?.content as Anthropic.ToolUseBlockParam[])[0];
@@ -485,10 +592,14 @@ describe('las llamadas a herramientas del historial (T40)', () => {
     const mensajes = aMensajesDeClaude([
       { rol: 'cliente', texto: 'hola', en: 1, waMessageId: 'wamid.1' },
       { ...LLAMADA, texto: '  ' },
+      { rol: 'cliente', texto: 'dale', en: 9, waMessageId: 'wamid.9' },
     ]);
 
-    expect(mensajes).toHaveLength(3);
+    // Cuatro y no cinco: falta el bloque de texto. El tercero es el
+    // `tool_result` y el cuarto ya es el mensaje siguiente del cliente.
+    expect(mensajes).toHaveLength(4);
     expect(mensajes[2]?.role).toBe('user');
+    expect(mensajes[3]).toEqual({ role: 'user', content: 'dale' });
   });
 
   it('una llamada antes del primer mensaje del cliente se descarta', () => {

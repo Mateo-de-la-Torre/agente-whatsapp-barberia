@@ -2,8 +2,8 @@ import { Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { conexionParaCola } from '../db/redis';
 import type { ClaveConversacion } from '../types';
-import { leerPendientes, quitarPendientes } from './bandeja';
-import { NOMBRE_COLA_BANDEJA, type JobBandeja } from './inbox.queue';
+import { leerPendientes, quitarPendientes, type MensajePendiente } from './bandeja';
+import { NOMBRE_COLA_BANDEJA, VENTANA_JUNTAR_MS, type JobBandeja } from './inbox.queue';
 import { conLock } from './lock';
 
 /**
@@ -27,7 +27,18 @@ export interface PuertosDeLaBandeja {
   /** Un ciclo del orquestador (T29) para esta conversación. */
   correrCiclo: (
     clave: ClaveConversacion,
-    ciclo: { sesionNueva: boolean; idRespuesta: string | null; ahora: Date },
+    ciclo: {
+      sesionNueva: boolean;
+      idRespuesta: string | null;
+      ahora: Date;
+      /**
+       * Cuándo mandó el cliente el último de los mensajes que se están
+       * atendiendo, según Meta (T52c). Viaja crudo y sin comparar contra nada:
+       * el límite de la barbería lo conoce `index.ts`, que es el único que sabe
+       * de dónde sale la configuración.
+       */
+      enviadoEn: Date | null;
+    },
   ) => Promise<unknown>;
 }
 
@@ -48,6 +59,62 @@ export type ResultadoDeLaBandeja =
  * aguanta nuestro propio proceso.
  */
 export const CICLOS_EN_PARALELO = 5;
+
+/**
+ * Hasta cuándo se puede seguir esperando a alguien que no para de escribir.
+ *
+ * Sin tope, cada mensaje nuevo corre la ventana otra vez y el que escribe sin
+ * parar no recibe respuesta nunca. Pasado este rato —medido desde el pendiente
+ * **más viejo**, que es el que lleva más tiempo esperando— se contesta igual,
+ * con lo que haya.
+ *
+ * **El doble de `VENTANA_JUNTAR_MS`, y los dos números se mueven juntos.** Con
+ * el tope igual a la ventana el reinicio **deja de existir**: el primer job se
+ * despierta justo cuando el más viejo cumple el tope, procesa igual, y lo que
+ * queda es una espera fija desde el primer mensaje —que es lo que la decisión
+ * (a) de T52c descartó explícitamente, porque el que escribe tres veces despacio
+ * recibe dos respuestas de todas formas—. El doble deja lugar para que entre al
+ * menos un mensaje más después del primer reinicio.
+ *
+ * Veinte segundos es el peor caso de espera y está **arriba** del techo de
+ * RNF-1, a propósito: solo lo paga quien no deja de escribir, y ahí la
+ * alternativa es contestarle a medias lo que todavía está diciendo. No es
+ * configurable por barbería (RNF-3), por lo mismo que `VENTANA_JUNTAR_MS` y
+ * `TTL_LOCK_MILISEGUNDOS`.
+ */
+export const TOPE_JUNTAR_MS = 20_000;
+
+/**
+ * Si todavía conviene esperar antes de contestar, o si ya es hora.
+ *
+ * Función pura sobre lo que hay pendiente: es la decisión entera de la ventana
+ * de T52c, y por eso se prueba sin Redis y sin cola. La usa el job, **no**
+ * `procesarBandeja`: la espera es de quien atiende la cola, y el simulador
+ * —que llama al ciclo directo (D16)— no tiene por qué esperar a nadie.
+ *
+ * Dice que sí cuando el último mensaje tiene menos de `VENTANA_JUNTAR_MS`:
+ * quiere decir que el cliente sigue escribiendo, y el job del mensaje que venga
+ * —o el de ese mismo, cuatro segundos después— va a encontrar el lote completo.
+ *
+ * Dice que no en tres casos, y los tres terminan en "contestale": que se haya
+ * cumplido la ventana, que el más viejo haya pasado el tope, y que **ningún
+ * pendiente tenga hora** —los que quedaron en Redis de antes del despliegue de
+ * T52c—, porque no se puede esperar por algo que no se puede medir y un mensaje
+ * sin respuesta rompe RNF-2.
+ */
+export function hayQueEsperar(pendientes: MensajePendiente[], ahora: number): boolean {
+  const horas = pendientes
+    .map((pendiente) => pendiente.recibidoEn)
+    .filter((recibidoEn): recibidoEn is number => typeof recibidoEn === 'number');
+  if (horas.length === 0) return false;
+
+  // El tope se mide contra el más viejo y se pregunta primero: cuando los dos
+  // se contradicen —sigue escribiendo pero el primero ya espera demasiado—,
+  // gana contestar.
+  if (ahora - Math.min(...horas) >= TOPE_JUNTAR_MS) return false;
+
+  return ahora - Math.max(...horas) < VENTANA_JUNTAR_MS;
+}
 
 /**
  * Atiende lo que haya pendiente en una conversación.
@@ -85,6 +152,10 @@ export async function procesarBandeja(
       sesionNueva,
       idRespuesta: ultimo?.idRespuesta ?? null,
       ahora: new Date(),
+      // **El último y no el primero**, por la misma regla que el `idRespuesta`
+      // de arriba: lo que vale es lo último que el cliente hizo. Si el último
+      // es fresco, el lote es fresco, aunque arrastre uno viejo.
+      enviadoEn: ultimo?.enviadoEn == null ? null : new Date(ultimo.enviadoEn),
     });
     await quitarPendientes(clave, pendientes.length);
 
@@ -106,6 +177,16 @@ export async function manejarJob(
   clave: ClaveConversacion,
   puertos: PuertosDeLaBandeja,
 ): Promise<void> {
+  // La ventana que junta los mensajes seguidos, antes del lock: es una lectura
+  // y no hace falta tener la conversación tomada para decidir que todavía no es
+  // hora. Si entre esta lectura y la de adentro del lock entra otro mensaje, el
+  // ciclo lo encuentra y contesta por los dos, que es lo que se busca.
+  //
+  // Vuelve sin tirar: a diferencia de `ocupado`, acá no hay nada que reintentar
+  // —el job del último mensaje es el que va a atender el lote— y tirar gastaría
+  // los cinco intentos que están reservados para el lock.
+  if (hayQueEsperar(await leerPendientes(clave), Date.now())) return;
+
   const resultado = await procesarBandeja(clave, puertos);
 
   if (resultado.estado === 'ocupado') {

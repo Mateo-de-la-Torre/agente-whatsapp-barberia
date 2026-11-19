@@ -12,6 +12,8 @@ import type {
   SalidaBuscarDisponibilidad,
 } from '../agent/executors/buscar-disponibilidad';
 import type { TramoVigente } from '../domain/availability';
+import type { Franja } from '../domain/franja';
+import type { MudanzaPendiente } from '../conversation/state';
 import type { SalidaCancelarTurno } from '../agent/executors/cancelar-turno';
 import type { SalidaConfirmarTurno } from '../agent/executors/confirmar-turno';
 import type { SalidaConsultarTurno } from '../agent/executors/consultar-turno';
@@ -50,6 +52,15 @@ import type { SalidaRegistrarNombre } from '../agent/executors/registrar-nombre'
 export interface ContextoDelTexto {
   /** El instante del ciclo, para poder decir "hoy" y "mañana". */
   ahora: Date;
+  /**
+   * La mudanza a medio hacer, si hay una viva (T52f).
+   *
+   * Viene del estado leído **antes** de este ciclo, por el mismo camino y el
+   * mismo motivo que `yaHuboOferta`: el despachador la tiene en la mano y el
+   * ejecutor de cancelar no conoce la conversación —su contexto es el de
+   * `consultar_turno`, que no lleva `conversacionId`—.
+   */
+  mudanza?: MudanzaPendiente | null;
   /** `Barberia.zonaHoraria`: el día se cuenta en la zona del barbero, no en UTC. */
   zonaHoraria: string;
   /**
@@ -127,6 +138,49 @@ export const PREGUNTA_CUANDO = '¿Qué día y a qué hora te viene bien?';
  * y llama a `buscar_disponibilidad` con el servicio y la fecha juntos.
  */
 export const TEXTO_PEDIR_CUANDO = `Dale. ${PREGUNTA_CUANDO}`;
+
+/**
+ * El atraso en palabras, como lo diría una persona: "12 minutos", "3 horas",
+ * "5 días".
+ *
+ * Trunca hacia abajo y **no mezcla unidades** —"5 días" y no "5 días y 4
+ * horas"—: el cliente no necesita la cuenta exacta, necesita entender que lo
+ * que escribió es viejo. El `enTiempo` del system prompt no sirve acá porque
+ * llega hasta horas, y un mensaje de cinco días saldría como "120 horas"; y
+ * duplicarlo es más barato que compartirlo, porque ese es texto para el modelo
+ * y este es texto para el cliente.
+ */
+export function atrasoEnPalabras(minutos: number): string {
+  if (minutos < 60) return minutos === 1 ? '1 minuto' : `${minutos} minutos`;
+
+  const horas = Math.floor(minutos / 60);
+  if (horas < 24) return horas === 1 ? '1 hora' : `${horas} horas`;
+
+  const dias = Math.floor(horas / 24);
+  return dias === 1 ? '1 día' : `${dias} días`;
+}
+
+/**
+ * Lo que se le contesta a un mensaje que Meta entregó viejo (T52c).
+ *
+ * Tres cosas y en este orden: que llegó recién, de cuándo es, y que **no se
+ * hizo nada con él**. La tercera es la que importa: el cliente que escribió
+ * *"cancelalo"* hace cinco días necesita saber que su turno sigue en pie.
+ *
+ * No pide perdón. El atraso es real —a diferencia del error inventado que
+ * T52d sacó del prompt— pero no es nuestro, y disculparse por el camino que
+ * hizo el mensaje suena a call center (RNF-4).
+ *
+ * Lo escribe el ciclo **sin pasar por el modelo**, que es lo que hace imposible
+ * que un mensaje viejo toque la agenda: no hay decisión que validar porque no
+ * hubo quien decida.
+ */
+export function textoMensajeAtrasado(minutosDeAtraso: number): string {
+  return (
+    `Me llegó recién un mensaje tuyo de hace ${atrasoEnPalabras(minutosDeAtraso)}: se quedó ` +
+    'trabado en el camino. Como es de hace rato, no hice nada con él. ¿Lo seguís necesitando?'
+  );
+}
 
 /** La etiqueta del botón que abre la lista de servicios. */
 const BOTON_SERVICIOS = 'Ver servicios';
@@ -482,6 +536,10 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
       penalidad.hayPenalidad
         ? `Queda un cargo de ${enPesos(penalidad.monto)}, el ${penalidad.porcentaje} % del servicio.`
         : null,
+      // El círculo de la mudanza, cuando esta cancelación era su primera
+      // mitad (T52f). Va **después** del cargo: lo que el cliente paga no se
+      // tapa con una pregunta (RF-5.3).
+      laMudanzaQueCierra(contexto, turno.id),
     ]);
   }
 
@@ -549,6 +607,22 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     // que pedirlo dos veces para enterarse de que el sábado cerraba 14:40.
     const borde = 'sinNadaMasTarde' in salida && salida.sinNadaMasTarde;
 
+    // Y al que pidió una franja que quedó vacía se le dice **eso primero**
+    // (T52g): sin el aviso lee la lista creyendo que es lo que pidió, que es lo
+    // que pasó el 2026-11-17 con tres horarios de la tarde contestando *“a la
+    // mañana”*.
+    //
+    // **Le gana al borde del día** cuando los dos son ciertos, y el otro se
+    // calla: la franja explica por qué los horarios no son los que pidió —que
+    // es lo que le falta saber— y que no haya nada más tarde ya se deduce de
+    // la lista. Dos avisos antes de ver un horario es el formulario que RNF-4
+    // viene evitando desde T52b.
+    const vacia = 'franjaVacia' in salida ? salida.franjaVacia : null;
+
+    if (vacia !== null) {
+      return ofreciendo(laFranjaVacia(vacia, salida.horarios, contexto), salida.horarios, contexto);
+    }
+
     return ofreciendo(
       borde ? elFinalDelDia(salida.horarios, contexto) : `Para ${salida.servicio.nombre} tengo:`,
       salida.horarios,
@@ -558,6 +632,30 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
   }
 
   return enCatalogo(salida.servicios, salida.ofrecerDia);
+}
+
+/**
+ * La pregunta que cierra una mudanza, o nada (T52f).
+ *
+ * **Las dos condiciones son la tarea entera.** Que el turno cancelado sea
+ * **el que bloqueaba** la mudanza es lo que distingue un cambio de una
+ * cancelación cualquiera: sin eso, al que cancela un turno porque no puede ir
+ * se le ofrecería preparar algo que nunca pidió mover. Y el vencimiento es el
+ * mismo criterio que la propuesta: una intención de anoche le ofrece un
+ * horario que el cliente no tiene a la vista.
+ *
+ * Sin la hora no se arma la frase: preguntar *“¿te preparo el otro?”* sin decir
+ * cuál es pedirle al cliente que se acuerde de lo que el sistema sí sabe.
+ */
+function laMudanzaQueCierra(contexto: ContextoDelTexto, turnoCancelado: string): string | null {
+  const mudanza = contexto.mudanza ?? null;
+  if (mudanza === null) return null;
+  if (mudanza.turnoId !== turnoCancelado) return null;
+  if (mudanza.expiraEn.getTime() <= contexto.ahora.getTime()) return null;
+
+  const local = aLocal(mudanza.inicio, contexto.zonaHoraria);
+
+  return `¿Te preparo el de ${diaEnPalabras(local.fecha, contexto)} a las ${local.hora}?`;
 }
 
 /** Las líneas que quedaron, una por renglón. Las vacías no ocupan lugar. */
@@ -597,8 +695,14 @@ function juntar(lineas: (string | null)[]): string {
 function elDeAlLado(apuntaba: AlQueApuntaba, contexto: ContextoDelTexto): string {
   const { pedida, horario } = apuntaba;
 
+  // **No dice nada sobre el horario de apertura** (T52g). La frase anterior
+  // empezaba con “A las 09:30 no arranco”, y eso solo es cierto cuando la hora
+  // pedida cae antes de que la barbería abra: con “10:30” o “16:15” el local
+  // está abierto y lo que no existe es un **inicio de turno** a esa hora, que
+  // no es lo mismo. Lo que el sistema sabe de verdad es cuál es el más cercano,
+  // y eso es todo lo que afirma.
   return (
-    `A las ${pedida} no arranco: lo más cerca que tengo es ` +
+    `Lo más cerca de las ${pedida} que tengo es ` +
     `${diaEnPalabras(horario.fecha, contexto)} a las ${horario.hora}. ¿Te lo tomo?`
   );
 }
@@ -665,6 +769,56 @@ function elFinalDelDia(horarios: HorarioOfrecido[], contexto: ContextoDelTexto):
   return (
     `No tengo nada más tarde ${diaEnPalabras(ultimo.fecha, contexto)}: lo último es a ` +
     `las ${ultimo.hora}. Lo más tarde que me queda:`
+  );
+}
+
+/**
+ * Lo que se le dice al que pidió una franja en la que no quedó nada (T52g).
+ *
+ * Va **antes** de la lista, que es el patrón de T43b con el día cerrado: el
+ * aviso primero y los horarios después. Al revés el cliente lee tres horarios
+ * de la tarde creyendo que son la mañana que pidió, y el que termina
+ * explicándolo —mal, y disculpándose por algo que escribió el sistema— es el
+ * modelo en el mensaje siguiente.
+ *
+ * **La segunda frase se da vuelta según la franja.** Con la mañana vacía lo
+ * que hay es más tarde, así que lo útil es decirle desde cuándo; con la tarde
+ * vacía es al revés. Decirle “lo más temprano” a quien pidió la tarde no le
+ * dice nada.
+ */
+function laFranjaVacia(
+  vacia: { franja: Franja; fecha: Fecha | null },
+  horarios: HorarioOfrecido[],
+  contexto: ContextoDelTexto,
+): string {
+  const { franja } = vacia;
+
+  // La segunda frase habla de **ese día**, así que solo sale si quedó algo ese
+  // día. Medido el 2026-11-18: a las 18:42 no quedaba nada hoy y los tres
+  // horarios eran de mañana, el viernes y el martes —los tres a las 16:40—;
+  // *“lo más tarde que tengo es a las 16:40”* no es falso pero insinúa un
+  // marco de hoy que no existe, y la lista de abajo ya lo dice mejor.
+  const delDia =
+    vacia.fecha === null ? horarios : horarios.filter((horario) => horario.fecha === vacia.fecha);
+  const cuando = franja === 'mañana' ? delDia[0] : delDia[delDia.length - 1];
+
+  if (cuando === undefined) {
+    const dia = vacia.fecha === null ? horarios[0]?.fecha : vacia.fecha;
+    if (dia === undefined) return 'Lo que tengo:';
+
+    return `Para ${diaEnPalabras(dia, contexto)} a la ${franja} no me queda nada.\nLo que tengo:`;
+  }
+
+  // El día que **pidió**, no el del horario que se le ofrece: cuando el
+  // sábado no entra, la búsqueda se derrama al martes, y nombrar ese día
+  // diría *“el martes a la mañana no me queda nada”* a quien preguntó por el
+  // sábado. Sin día pedido, el del horario es el único que hay.
+  const dia = vacia.fecha ?? cuando.fecha;
+  const borde = franja === 'mañana' ? 'Lo más temprano' : 'Lo más tarde';
+
+  return (
+    `Para ${diaEnPalabras(dia, contexto)} a la ${franja} no me queda nada.\n` +
+    `${borde} que tengo es a las ${cuando.hora}:`
   );
 }
 

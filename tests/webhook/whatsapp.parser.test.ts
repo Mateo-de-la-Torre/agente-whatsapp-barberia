@@ -18,6 +18,10 @@ const PHONE_NUMBER_ID = '123456789012345';
 const WA_ID = '5493415551234';
 /** Y la forma canónica de ese mismo número, que es la que tiene que salir (D12). */
 const TELEFONO = '543415551234';
+/** El `timestamp` que manda Meta: segundos unix, y como cadena. */
+const TIMESTAMP = '1790000711';
+/** El mismo instante ya convertido, que es lo que tiene que salir (T52c). */
+const ENVIADO_EN = new Date(1790000711 * 1000);
 
 /** Envuelve mensajes en un payload de `field: "messages"` como el de Meta. */
 function conMensajes(mensajes: unknown, phoneNumberId: string = PHONE_NUMBER_ID): unknown {
@@ -47,7 +51,12 @@ function conMensajes(mensajes: unknown, phoneNumberId: string = PHONE_NUMBER_ID)
 
 /** Un mensaje entrante con lo mínimo que sirve para contestarlo. */
 function mensaje(resto: Record<string, unknown>): Record<string, unknown> {
-  return { from: WA_ID, id: 'wamid.HBgNNTQ5MzQxNTU1MTIzNBUCABIYFjNBMEIy', ...resto };
+  return {
+    from: WA_ID,
+    id: 'wamid.HBgNNTQ5MzQxNTU1MTIzNBUCABIYFjNBMEIy',
+    timestamp: TIMESTAMP,
+    ...resto,
+  };
 }
 
 describe('parsearPayload', () => {
@@ -89,6 +98,7 @@ describe('parsearPayload', () => {
           phoneNumberId: '123456789012345',
           waMessageId: 'wamid.HBgNNTQ5MzQxNTU1MTIzNBUCABIYFjNBMEIy',
           telefono: '543415551234',
+          enviadoEn: ENVIADO_EN,
           texto: 'hola, quería sacar un turno para el sábado a la tarde',
         },
       ]);
@@ -115,6 +125,7 @@ describe('parsearPayload', () => {
           phoneNumberId: PHONE_NUMBER_ID,
           waMessageId: 'wamid.HBgNNTQ5MzQxNTU1MTIzNBUCABIYFjNBMEIy',
           telefono: TELEFONO,
+          enviadoEn: ENVIADO_EN,
           idRespuesta: 'srv:srv-a1',
           titulo: 'Corte de pelo',
         },
@@ -138,6 +149,7 @@ describe('parsearPayload', () => {
           phoneNumberId: PHONE_NUMBER_ID,
           waMessageId: 'wamid.HBgNNTQ5MzQxNTU1MTIzNBUCABIYFjNBMEIy',
           telefono: TELEFONO,
+          enviadoEn: ENVIADO_EN,
           idRespuesta: 'confirmar',
           titulo: 'Confirmar',
         },
@@ -241,22 +253,71 @@ describe('parsearPayload', () => {
       expect(JSON.stringify(parsearPayload(payload))).not.toContain('Mateo');
     });
 
-    it('un mensaje de texto tiene exactamente cinco campos', () => {
+    it('un mensaje de texto tiene exactamente seis campos', () => {
       // El parser no es un lugar donde guardar cosas "por si acaso": cada campo
-      // que sale de acá es uno que alguien puede leer. El `timestamp` de Meta no
-      // está porque nadie en la 001 lo usa (el orden lo da la llegada y la
-      // deduplicación el `id`), y sumarlo después es una línea.
-      const payload = conMensajes([
-        mensaje({ timestamp: '1790000711', type: 'text', text: { body: 'hola' } }),
-      ]);
+      // que sale de acá es uno que alguien puede leer. El `timestamp` entró en
+      // T52c, cuando apareció quién lo lee: sin él, un mensaje que Meta retuvo
+      // cinco días se contesta como si acabara de llegar.
+      const payload = conMensajes([mensaje({ type: 'text', text: { body: 'hola' } })]);
       const [m] = parsearPayload(payload);
       expect(Object.keys(m ?? {}).sort()).toEqual([
+        'enviadoEn',
         'phoneNumberId',
         'telefono',
         'texto',
         'tipo',
         'waMessageId',
       ]);
+    });
+  });
+
+  describe('el `timestamp` de Meta', () => {
+    /** El `enviadoEn` del único mensaje de un payload de texto. */
+    function enviadoEnDe(timestamp: unknown): Date | null | undefined {
+      const mensajeCrudo: Record<string, unknown> = {
+        from: WA_ID,
+        id: 'wamid.HBgNNTQ5MzQxNTU1MTIzNBUCABIYFjNBMEIy',
+        type: 'text',
+        text: { body: 'hola' },
+      };
+      if (timestamp !== undefined) mensajeCrudo.timestamp = timestamp;
+
+      return parsearPayload(conMensajes([mensajeCrudo]))[0]?.enviadoEn;
+    }
+
+    it('la cadena de segundos unix se convierte al instante', () => {
+      expect(enviadoEnDe('1790000711')).toEqual(new Date('2026-09-21T14:25:11.000Z'));
+    });
+
+    it('también acepta el número, por si la Graph API cambia el tipo', () => {
+      expect(enviadoEnDe(1790000711)).toEqual(ENVIADO_EN);
+    });
+
+    // Lo importante de estos cuatro no es el `null`: es que el mensaje **sale
+    // igual**. Sin hora se puede contestar, y la regla del archivo es que se
+    // descarta solo lo que no se puede ni contestar ni deduplicar (RNF-2).
+    it('sin `timestamp` el mensaje sale con `enviadoEn` nulo', () => {
+      expect(enviadoEnDe(undefined)).toBeNull();
+    });
+
+    it('con un `timestamp` que no es un número, también', () => {
+      expect(enviadoEnDe('la semana pasada')).toBeNull();
+    });
+
+    it('con un `timestamp` en cero, también', () => {
+      expect(enviadoEnDe('0')).toBeNull();
+    });
+
+    it('con un `timestamp` negativo, también', () => {
+      expect(enviadoEnDe('-1790000711')).toBeNull();
+    });
+
+    it('un mensaje sin hora no se descarta', () => {
+      expect(
+        parsearPayload(
+          conMensajes([{ from: WA_ID, id: 'wamid.X', type: 'text', text: { body: 'hola' } }]),
+        ),
+      ).toHaveLength(1);
     });
   });
 

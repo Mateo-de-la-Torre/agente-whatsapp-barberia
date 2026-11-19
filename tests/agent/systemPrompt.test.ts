@@ -54,6 +54,169 @@ function promptDeFunes(): string {
   return armarSystemPrompt({ barberia: FUNES, servicios: SERVICIOS, ahora: AHORA });
 }
 
+describe('el sí que no es un sí al cancelar (T52f)', () => {
+  it('un mensaje que repite el pedido no cuenta como confirmación', () => {
+    // Medido el 2026-11-14: `cancelar_turno {confirmado: true}` se disparó con
+    // *“lo quiero cambiar por viernes a las 12 te dije”*, que es un reclamo. La
+    // cláusula que lo causó se ganó midiendo —sin ella el modelo repite el
+    // aviso y el turno queda en pie para siempre— así que **se agrega, no se
+    // afloja**: queda intacta y se le suma el caso que la pasaba de largo.
+    const prompt = promptDeFunes();
+
+    expect(prompt).toMatch(/repite|reclama|insiste/i);
+    expect(prompt).toMatch(/no es un sí/i);
+  });
+
+  it('y la cláusula que lo contrario sigue en pie', () => {
+    // El otro lado de la balanza: aflojarla de más devuelve el “¿te lo cancelo?”
+    // eterno, que es lo que ese texto vino a matar.
+    expect(promptDeFunes()).toMatch(/ese primer paso ya está hecho/i);
+  });
+});
+
+describe('la mudanza a medio hacer (T52f)', () => {
+  const MUDANZA = {
+    servicioId: SERVICIOS[0]?.id ?? '',
+    inicio: new Date('2026-10-23T15:00:00.000Z'),
+    nombreTercero: null,
+    turnoId: 'trn-el-que-bloquea',
+    expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
+  };
+
+  function conMudanza(mudanza: typeof MUDANZA | null): string {
+    return armarSystemPrompt({
+      barberia: FUNES,
+      servicios: SERVICIOS,
+      ahora: AHORA,
+      mudanza,
+    });
+  }
+
+  it('le dice qué turno falta preparar, con día y hora', () => {
+    // Es la otra mitad del arreglo: el texto de la cancelación pregunta y
+    // **el modelo tiene que saber qué preparar cuando el cliente diga que
+    // sí**. Sin esto, el sí llega a un modelo que no sabe de qué se habla.
+    const prompt = conMudanza(MUDANZA);
+
+    expect(prompt).toMatch(/12:00/);
+    expect(prompt).toMatch(/preparar_turno/);
+  });
+
+  it('sin mudanza no dice nada', () => {
+    // Una instrucción que no aplica es ruido que compite con las que sí: es
+    // el criterio de los otros bloques condicionales de este archivo.
+    expect(conMudanza(null)).not.toMatch(/preparar_turno/);
+  });
+
+  it('una mudanza vencida no sale', () => {
+    const vencida = { ...MUDANZA, expiraEn: new Date(AHORA.getTime() - 1000) };
+
+    expect(conMudanza(vencida)).not.toMatch(/preparar_turno/);
+  });
+
+  it('si el servicio ya no está en la lista, no se nombra', () => {
+    // Mismo criterio que la propuesta: el barbero pudo darlo de baja en el
+    // medio, y ofrecer algo que ya no existe manda al modelo contra un
+    // `SERVICIO_INEXISTENTE`.
+    const deOtro = { ...MUDANZA, servicioId: 'srv-que-no-existe' };
+
+    expect(conMudanza(deOtro)).not.toMatch(/preparar_turno/);
+  });
+});
+
+describe('quién le escribe (T52j)', () => {
+  /** El prompt para un cliente con nombre guardado. */
+  function paraCliente(nombre: string | null): string {
+    return armarSystemPrompt({
+      barberia: FUNES,
+      servicios: SERVICIOS,
+      ahora: AHORA,
+      cliente: { nombre },
+    });
+  }
+
+  it('cuando la base lo tiene, el nombre viaja al modelo', () => {
+    // El bug del 2026-11-18: el ejecutor sabía que era Mateo y no le pidió el
+    // nombre, y treinta segundos después el modelo contestó “no tengo tu
+    // nombre registrado”. El dato llegaba hasta la puerta del modelo y se
+    // quedaba afuera.
+    expect(paraCliente('Mateo')).toContain('Mateo');
+  });
+
+  it('le dice que ya lo tiene guardado, no solo cómo se llama', () => {
+    // Saber el nombre y saber que **ya está registrado** no es lo mismo: lo
+    // segundo es lo que evita que se lo vuelva a pedir. La frase va entera y
+    // no como alternativas sueltas: con un `guardado|registrado` el texto
+    // pasaba igual sin decir que ya lo tiene, porque más abajo dice “no le
+    // digas que no lo tenés registrado”.
+    expect(paraCliente('Mateo')).toContain('ya lo tenés guardado');
+  });
+
+  it('un nombre en blanco se trata como si no lo tuviera', () => {
+    // Un `nombre` con espacios no es un nombre, y sin esto el prompt diría
+    // “Se llama , y ya lo tenés guardado”: el modelo saluda a nadie.
+    const prompt = paraCliente('   ');
+
+    expect(prompt).toMatch(/no sabés cómo se llama/i);
+    expect(prompt).not.toContain('Se llama');
+  });
+
+  it('sin nombre, lo dice en vez de callarse', () => {
+    // Omitir el bloque dejaría al modelo sin distinguir “no te lo pasaron” de
+    // “no tiene”, y en la duda un modelo saluda con cualquier cosa.
+    const prompt = paraCliente(null);
+
+    expect(prompt).toMatch(/no sabés cómo se llama|todavía no/i);
+    expect(prompt).not.toContain('null');
+  });
+
+  it('sin el dato del cliente, el prompt sigue armando', () => {
+    // El lote (T51) y los tests del ciclo llaman sin cliente. Si esto tirara,
+    // la medición de RF-6.7 se caería entera.
+    const prompt = armarSystemPrompt({ barberia: FUNES, servicios: SERVICIOS, ahora: AHORA });
+
+    expect(prompt).not.toContain('QUIÉN TE ESCRIBE');
+    // Y no deja un hueco donde habría ido el bloque: los bloques se separan con
+    // dos saltos, así que tres seguidos son uno vacío en el medio.
+    expect(prompt).not.toMatch(/\n\n\n/);
+  });
+
+  it('sin nombre, le prohibe pedirlo de entrada (regresión medida de T52j)', () => {
+    // Medido con `--claude` el 2026-11-18: con la primera versión de este
+    // bloque, **2 de 4** corridas contestaron “¿cómo te llamás?” a un “hola,
+    // quiero sacar un turno”, y sin el bloque 0 de 3. Decirle que no lo tiene
+    // guardado lo empuja a salir a buscarlo, y el nombre recién hace falta al
+    // tomar el turno —ahí lo pide `confirmar_turno` con `pedirNombre`—.
+    const prompt = paraCliente(null);
+
+    expect(prompt).toMatch(/no se lo preguntes de entrada/i);
+    expect(prompt).toMatch(/formulario/i);
+  });
+
+  it('le pide saludar con el nombre', () => {
+    expect(paraCliente('Mateo')).toMatch(/salud/i);
+  });
+
+  it('con nombre y apellido, le dice que salude con el primero', () => {
+    // T51e hizo que el apellido vuelva a guardarse, así que el campo puede
+    // traer los dos. “Hola, Mateo de la Torre” no lo dice nadie.
+    const prompt = paraCliente('Mateo de la Torre');
+
+    expect(prompt).toContain('Mateo de la Torre');
+    expect(prompt).toMatch(/primer nombre/i);
+  });
+
+  it('no nombra ninguna de las ocho herramientas', () => {
+    // La regla del archivo: el contrato de cada herramienta vive en su
+    // descripción (T32, T33). Una segunda copia acá se desactualiza sola.
+    const prompt = paraCliente('Mateo') + paraCliente(null);
+
+    for (const herramienta of NOMBRES_DE_HERRAMIENTAS) {
+      expect(prompt).not.toContain(herramienta);
+    }
+  });
+});
+
 describe('con qué barbería trabaja', () => {
   it('la nombra y dice dónde queda', () => {
     const prompt = promptDeFunes();
@@ -367,6 +530,28 @@ describe('cómo conversa', () => {
 
     expect(prompt).toMatch(/rioplatense/i);
     expect(prompt).toMatch(/cortas|breve/i);
+  });
+
+  it('no deja pasar ni una palabra en inglés (T52g, RNF-4)', () => {
+    // Medido el 2026-11-17: el agente escribió *“Right, la mañana de hoy ya
+    // pasó”*. La regla del tono ya existía —“rioplatense”— y **no aguantó**:
+    // una muletilla suelta no se le parece a “contestar en otro idioma”. Lo que
+    // se agrega es el caso de la palabra suelta, que es el que se escapa.
+    const prompt = promptDeFunes();
+
+    expect(prompt).toMatch(/inglés/i);
+    expect(prompt).toMatch(/muletilla|palabra suelta|ni una palabra/i);
+  });
+
+  it('pero no nombra las palabras prohibidas (lección de T52e)', () => {
+    // T52e midió que un ejemplo nuevo en este párrafo le ganó a la regla que
+    // ilustraba. Una lista corta también corre el riesgo de que el modelo la
+    // tome por el límite de la regla y deje pasar todo lo demás.
+    const prompt = promptDeFunes().toLowerCase();
+
+    for (const palabra of ['right', 'sorry', 'anyway', 'ok,', 'please']) {
+      expect(prompt, palabra).not.toContain(palabra);
+    }
   });
 
   it('prohíbe inventar (principio 3)', () => {
@@ -884,6 +1069,27 @@ describe('el servicio que no se dijo (T51c, decisión 3)', () => {
     expect(reglaDeLaPropuesta()).toMatch(/ni el día ni el servicio/i);
   });
 
+  it('y ahí también le propone el servicio, no pregunta al aire (T52k)', () => {
+    // Medido por WhatsApp el 2026-11-18: sin esto el agente contesta *"si ya
+    // tenés en mente el servicio, decime cuál"*, que obliga al cliente a
+    // acordarse de una lista que no tiene delante. La regla de proponer ya
+    // existía para el caso de al lado —dijo el día pero no el servicio— y le
+    // faltaba alcanzar al cliente que arranca de cero, que es el más común.
+    const regla = reglaDeLaPropuesta();
+    const cierre = regla.slice(regla.search(/ni el día ni el servicio/i));
+
+    expect(cierre).toMatch(/el primero de la lista/i);
+    // **Una sola** pregunta, y esto no es una sutileza de redacción: la primera
+    // versión pedía el día y el servicio como dos preguntas, y midió 0 de 7
+    // porque dos renglones más arriba el prompt manda “de a una cosa por
+    // mensaje”. Partirlo en dos es volver al renglón que no prendió.
+    expect(cierre).toMatch(/una sola.{0,20}pregunta/i);
+    expect(cierre).toMatch(/misma pregunta/i);
+    // Y dice el motivo, como el resto del renglón: una instrucción sin el
+    // porqué es la que el modelo deja de lado cuando algo más la contradice.
+    expect(cierre).toMatch(/lista que no tiene delante/i);
+  });
+
   it('tampoco sale a buscar horarios, porque el servicio lo tendría que suponer', () => {
     // La corrida midió que la primera versión de la regla no prendió: decía
     // "no le preguntes, proponele" y el modelo no preguntó —hizo la otra cosa,
@@ -1058,5 +1264,56 @@ describe('no insistir con el turno (RF-6.10)', () => {
 
   it('la marca por omisión es que no se ofreció nada', () => {
     expect(promptDeFunes()).not.toMatch(/no vuelvas a ofrec/i);
+  });
+});
+
+describe('los mensajes seguidos son uno solo (T52c)', () => {
+  const prompt = promptDeFunes();
+
+  /** El renglón, sin los cortes de línea del código. */
+  const renglon = /dos o más mensajes suyos seguidos[^]*?mensajes tuyos\./;
+
+  it('está en el prompt', () => {
+    expect(prompt).toMatch(renglon);
+  });
+
+  it('está una sola vez', () => {
+    expect(prompt.match(/un solo mensaje partido en pedazos/g)).toHaveLength(1);
+  });
+
+  // La mitad que resuelve el caso del 2026-11-12: a *"a okey"* y enseguida
+  // *"entonces para el de las 14:00 del sábado"* el agente contestó solo el
+  // primero. La otra mitad es la ventana de la cola, que es la que hace que los
+  // dos lleguen al mismo ciclo.
+  it('dice que se contesta una sola vez', () => {
+    expect(prompt).toMatch(/una sola vez/i);
+  });
+
+  it('dice que vale el último cuando cambia lo anterior', () => {
+    expect(prompt).toMatch(/vale el último/i);
+  });
+
+  // La lección de T51c: una regla sin el porqué se pierde contra la que manda
+  // lo contrario.
+  it('dice el motivo', () => {
+    expect(prompt).toMatch(/escribe como habla/);
+    expect(prompt).toMatch(/repitiéndote algo que ya te dijo/);
+  });
+
+  // T33: es conducta, y las herramientas no se nombran en el prompt —el día que
+  // una cambie de nombre, este texto no tiene que quedar mintiendo—.
+  it('no nombra ninguna herramienta', () => {
+    const soloElRenglon = prompt.match(renglon)?.[0] ?? '';
+    expect(soloElRenglon).not.toBe('');
+    for (const nombre of NOMBRES_DE_HERRAMIENTAS) {
+      expect(soloElRenglon).not.toContain(nombre);
+    }
+  });
+
+  // La lección medida de T52e: un ejemplo en el prompt pesa más que la
+  // instrucción que ilustra, y el modelo termina buscando esa forma exacta.
+  it('no trae un ejemplo de conversación', () => {
+    const soloElRenglon = prompt.match(renglon)?.[0] ?? '';
+    expect(soloElRenglon).not.toMatch(/a okey|14:00/i);
   });
 });

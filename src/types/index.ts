@@ -21,12 +21,13 @@ export interface ClaveConversacion {
 /**
  * Lo que tiene todo mensaje entrante, venga de donde venga.
  *
- * Los tres campos son los que hacen falta antes de leer una sola palabra:
+ * Los cuatro campos son los que hacen falta antes de leer una sola palabra:
  * `phoneNumberId` resuelve la barbería, `waMessageId` deduplica los reintentos
- * de Meta (D5) y `telefono` identifica a quien escribe —ya en forma canónica
+ * de Meta (D5), `telefono` identifica a quien escribe —ya en forma canónica
  * (D12), porque si saliera crudo cada consumidor tendría que acordarse de
  * normalizarlo y el día que uno se olvide el barbero deja de ser reconocido
- * como administrador (RF-6.12)—.
+ * como administrador (RF-6.12)— y `enviadoEn` dice si el mensaje es de ahora o
+ * de hace cinco días (T52c).
  */
 interface MensajeEntranteBase {
   /** `metadata.phone_number_id`: el número de WhatsApp al que le escribieron. */
@@ -35,6 +36,18 @@ interface MensajeEntranteBase {
   waMessageId: string;
   /** El remitente en forma canónica, tal como lo devuelve `telefonoCanonico`. */
   telefono: string;
+  /**
+   * Cuándo lo mandó el cliente, según el `timestamp` de Meta. `null` cuando el
+   * payload no lo trajo o no se entendió, y entonces se trata como recién
+   * llegado (T52c).
+   *
+   * Es la hora de **Meta y no la nuestra**, a propósito: es el único dato que
+   * distingue un mensaje fresco de uno que Meta retuvo horas o días, porque
+   * nuestra hora de recepción es "ahora" para los dos. La nuestra también hace
+   * falta, para la ventana que junta los mensajes seguidos, y vive aparte en el
+   * pendiente de la bandeja: cada una mide lo que la otra no puede.
+   */
+  enviadoEn: Date | null;
 }
 
 /**

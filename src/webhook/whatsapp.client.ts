@@ -41,6 +41,17 @@ const BASE_GRAPH = 'https://graph.facebook.com';
  */
 export const TIMEOUT_MILISEGUNDOS = 10_000;
 
+/**
+ * Lo que se espera a Meta para el aviso de “escribiendo” (T52i), mucho menos
+ * que para un mensaje.
+ *
+ * El valor del aviso **se vence**: la espera que tapa dura 10 s, así que un
+ * indicador que sale a los nueve llega para nada, y uno que saliera **después**
+ * de la respuesta sería peor que no mandarlo —puntitos durante 25 segundos con
+ * nadie escribiendo del otro lado—.
+ */
+export const TIMEOUT_AVISO_MILISEGUNDOS = 3_000;
+
 /** Un reintento, igual que el cliente de Claude. Ver la nota de arriba. */
 export const REINTENTOS = 1;
 
@@ -216,6 +227,67 @@ function primerNombre(nombre: string): string {
 }
 
 /**
+ * El payload del aviso de “escribiendo”, con la forma de la doc de Meta (T52i).
+ *
+ * No lleva sobre: el destinatario sale del `wamid` del mensaje entrante, que
+ * es el único dato que viaja. Y `status: 'read'` va **pegado** al indicador
+ * porque la doc no documenta una forma de mandar uno sin el otro: el precio de
+ * los puntitos son los tildes azules, y es una decisión tomada (T52i).
+ */
+export function armarPayloadDeEscritura(waMessageId: string): Record<string, unknown> {
+  return {
+    messaging_product: 'whatsapp',
+    status: 'read',
+    message_id: waMessageId,
+    typing_indicator: { type: 'text' },
+  };
+}
+
+/** Mostrarle al cliente que del otro lado se está escribiendo (T52i). */
+export type AvisarQueEscribe = (phoneNumberId: string, waMessageId: string) => Promise<void>;
+
+/**
+ * El aviso de “escribiendo”, listo para pasarle al webhook.
+ *
+ * **No se ata a una barbería**, al revés que `crearEnvioPorWhatsApp`: lo llama
+ * el webhook, que atiende los números de todas y recién con el mensaje en la
+ * mano sabe a cuál le escribieron. El `phone_number_id` entra por llamada y es
+ * el del mensaje entrante, que es exactamente el número al que el cliente le
+ * escribió.
+ *
+ * **Nunca tira y nunca reintenta.** Es decorado: si no sale, el cliente espera
+ * sin puntitos, que es lo que pasaba antes de T52i. Lo que no puede pasar es
+ * que un indicador fallido le cueste la respuesta a alguien (RNF-2), y por eso
+ * el error muere acá adentro en vez de subir al webhook. Reintentar tampoco
+ * sirve: ver `TIMEOUT_AVISO_MILISEGUNDOS`.
+ */
+export function crearAvisoDeEscritura(puertos: {
+  accessToken: string;
+  fetch?: typeof globalThis.fetch;
+}): AvisarQueEscribe {
+  const pedir = puertos.fetch ?? globalThis.fetch;
+
+  return async (phoneNumberId, waMessageId) => {
+    try {
+      await unIntento(
+        pedir,
+        `${BASE_GRAPH}/${VERSION_GRAPH}/${phoneNumberId}/messages`,
+        puertos.accessToken,
+        armarPayloadDeEscritura(waMessageId),
+        TIMEOUT_AVISO_MILISEGUNDOS,
+      );
+    } catch (error) {
+      // Sin el `wamid` ni el número: lo único accionable es que Meta lo
+      // rechazó, y el candidato número uno es la versión de la Graph API
+      // —`VERSION_GRAPH` es anterior a que el indicador existiera—.
+      console.warn(
+        `[whatsapp] no se pudo mostrar que el agente está escribiendo: ${describir(error)}`,
+      );
+    }
+  };
+}
+
+/**
  * El envío de verdad, listo para pasarle al ciclo como puerto `Enviar`.
  *
  * Se arma **una vez por barbería**: el `phone_number_id` queda atado acá, así
@@ -277,6 +349,7 @@ async function unIntento(
   url: string,
   accessToken: string,
   payload: Record<string, unknown>,
+  timeoutMs = TIMEOUT_MILISEGUNDOS,
 ): Promise<string | null> {
   const respuesta = await pedir(url, {
     method: 'POST',
@@ -287,7 +360,7 @@ async function unIntento(
     body: JSON.stringify(payload),
     // Sin esto, un Meta que no contesta deja el job colgado y el lock de la
     // conversación tomado.
-    signal: AbortSignal.timeout(TIMEOUT_MILISEGUNDOS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   const cuerpo = await leerJson(respuesta);

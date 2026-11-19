@@ -8,10 +8,11 @@ import { cerrarColaBandeja, encolar } from './conversation/inbox.queue';
 import { cerrarWorkerBandeja, crearWorkerBandeja } from './conversation/inbox.worker';
 import { ejecutarCiclo } from './conversation/orchestrator';
 import { crearAgenteConAtajos } from './conversation/shortcuts';
+import { atrasoDelMensaje } from './domain/atraso';
 import { prisma } from './db/prisma';
 import { redis } from './db/redis';
 import type { ClaveConversacion } from './types';
-import { crearEnvioPorWhatsApp } from './webhook/whatsapp.client';
+import { crearAvisoDeEscritura, crearEnvioPorWhatsApp } from './webhook/whatsapp.client';
 import { crearRouterWhatsapp } from './webhook/whatsapp.routes';
 
 const app = express();
@@ -37,6 +38,11 @@ app.use(
     // La bandeja de entrada. El webhook contesta 200 antes de procesar, así que
     // esto es lo que hace que el mensaje no se pierda en el medio.
     encolar,
+    // Los puntitos mientras el cliente espera (T52i). Se arma una sola vez y
+    // **sin** `phoneNumberId`, al revés que el envío: el webhook atiende los
+    // números de todas las barberías y el del mensaje entrante es el único
+    // correcto, así que viaja por llamada.
+    avisarQueEscribe: crearAvisoDeEscritura({ accessToken: env.whatsapp.accessToken }),
   }),
 );
 
@@ -68,7 +74,12 @@ const agente = crearAgenteConAtajos(
  */
 async function correrCiclo(
   clave: ClaveConversacion,
-  ciclo: { sesionNueva: boolean; idRespuesta: string | null; ahora: Date },
+  ciclo: {
+    sesionNueva: boolean;
+    idRespuesta: string | null;
+    ahora: Date;
+    enviadoEn: Date | null;
+  },
 ) {
   const barberia = await prisma.barberia.findUnique({
     where: { id: clave.barberiaId },
@@ -79,6 +90,10 @@ async function correrCiclo(
       telefonoAdmin: true,
       zonaHoraria: true,
       whatsappPhoneNumberId: true,
+      // A partir de cuánto atraso un mensaje de Meta llega viejo (T52c). Es un
+      // límite por barbería (RNF-3) y la comparación se hace acá, que es el
+      // único lugar que sabe de dónde sale la configuración.
+      atrasoMaximoMin: true,
     },
   });
 
@@ -103,7 +118,20 @@ async function correrCiclo(
       }),
     },
     barberia,
-    { telefono: clave.telefono, ...ciclo },
+    {
+      telefono: clave.telefono,
+      sesionNueva: ciclo.sesionNueva,
+      idRespuesta: ciclo.idRespuesta,
+      ahora: ciclo.ahora,
+      // Acá se juntan las dos mitades: la hora de Meta la trajo la bandeja y el
+      // límite salió de la fila de la barbería. El ciclo recibe la decisión ya
+      // tomada, no los datos para tomarla.
+      atraso: atrasoDelMensaje({
+        enviadoEn: ciclo.enviadoEn,
+        ahora: ciclo.ahora,
+        limiteMin: barberia.atrasoMaximoMin,
+      }),
+    },
   );
 }
 

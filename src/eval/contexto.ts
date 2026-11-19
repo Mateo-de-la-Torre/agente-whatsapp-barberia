@@ -74,6 +74,7 @@ export function armarContexto(caso: CasoDeEvaluacion, datos: DatosDelContexto): 
       // un turno esperando el sí donde el caso no lo supone.
       propuesta: caso.requiere === 'propuesta' ? datos.propuesta : null,
       horariosOfrecidos: null,
+      mudanza: null,
     },
     mensajes,
     ahora: datos.ahora,

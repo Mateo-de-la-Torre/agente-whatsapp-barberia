@@ -9,7 +9,7 @@ import {
   type PreferenciaHorario,
   type ServicioAgenda,
 } from '../../domain/availability';
-import { normalizarFranja, tramoDeLaFranja } from '../../domain/franja';
+import { normalizarFranja, tramoDeLaFranja, type Franja } from '../../domain/franja';
 import { aLocal, diaSemanaLocal, type Fecha, type Hora } from '../../domain/time';
 import { guardarHorariosOfrecidos } from '../../conversation/state';
 
@@ -89,6 +89,27 @@ export type SalidaBuscarDisponibilidad =
        * se le dice: no está empujando contra el borde y sería ruido.
        */
       sinNadaMasTarde: boolean;
+      /**
+       * El cliente pidió una franja y **no quedó nada en ella**: lo que se le
+       * ofrece es de otra parte del día (T52g).
+       *
+       * Por el mismo motivo que `sinNadaMasTarde` se decide acá y no en el
+       * dominio: el dato de la agenda lo da `evaluarDisponibilidad`, y **cuándo
+       * corresponde decírselo** es política. Medido el 2026-11-17: a las 13:47
+       * el cliente pidió *“mostrame a la mañana”* y recibió tres horarios de la
+       * tarde sin una palabra de que eran de otra parte del día —los horarios
+       * estaban bien, lo que faltaba era decirlo—, y el modelo tapó el agujero
+       * solo, con una disculpa por algo que escribió el sistema.
+       *
+       * Lleva **cuál** franja y no un booleano porque el texto cambia: con la
+       * mañana vacía lo que hay es más tarde, y con la tarde vacía más
+       * temprano. Y lleva **de qué día**, que es el que el cliente pidió: la
+       * búsqueda se derrama al día siguiente cuando el pedido no entra, así
+       * que nombrar el día del primer horario ofrecido diría *“el martes a la
+       * mañana no me queda nada”* a quien preguntó por el sábado. `null`
+       * cuando no pidió día: ahí la franja se mira contra todo lo ofrecido.
+       */
+      franjaVacia: { franja: Franja; fecha: Fecha | null } | null;
     }
   /**
    * Pidió un día en que ese servicio no se atiende (RF-2.10). Trae alternativas
@@ -158,25 +179,76 @@ function horaPedida(
   argumentos: ArgumentosBuscarDisponibilidad,
   horarios: HorarioDeclarado[],
   diaPedido: number | null,
-): Hora | undefined {
+): { hora: Hora | undefined; franja: Franja | null; desde?: Hora; hasta?: Hora } {
   if (argumentos.hora_preferida !== undefined) {
-    return argumentos.hora_preferida;
+    // La hora concreta le gana, así que la franja **no se usó para buscar**:
+    // avisar después que quedó vacía sería hablar de algo que no se miró.
+    return { hora: argumentos.hora_preferida, franja: null };
   }
   if (argumentos.franja === undefined) {
-    return undefined;
+    return { hora: undefined, franja: null };
   }
 
   const franja = normalizarFranja(argumentos.franja);
   if (franja === null) {
-    return undefined;
+    return { hora: undefined, franja: null };
   }
 
   const delDia = diaPedido === null ? horarios : horarios.filter((h) => h.diaSemana === diaPedido);
 
-  return tramoDeLaFranja(
+  const tramo = tramoDeLaFranja(
     delDia.map((h) => h.hora),
     franja,
-  )?.centro;
+  );
+
+  // Sin tramo, esa franja **no existe ese día**: la búsqueda sigue como si no
+  // hubiera traído ninguna —no se rechaza el pedido— pero la franja viaja
+  // igual, porque al cliente lo que le llega sigue siendo de otra parte del
+  // día y eso hay que decírselo (T52g).
+  if (tramo === null) return { hora: undefined, franja };
+
+  return { hora: tramo.centro, franja, desde: tramo.desde, hasta: tramo.hasta };
+}
+
+/**
+ * Si lo que se le ofrece al cliente **no es de la franja que pidió** (T52g).
+ *
+ * Devuelve cuál franja quedó vacía, o `null` cuando no hay nada que avisar.
+ * Son dos situaciones y al cliente se le ven iguales: la franja existe ese
+ * día pero no quedó lugar en ella —la mañana de hoy que ya pasó—, y la franja
+ * no existe ese día —un servicio con un solo turno a las 09:20—. En la
+ * segunda `horaPedida` no trae tramo, y alcanza con que haya franja.
+ *
+ * **No decide qué horarios se ofrecen**, solo mira los que ya se eligieron: es
+ * una lectura, no un filtro. Si esta función cambiara la oferta, el arreglo
+ * estaría mal.
+ */
+function franjaQueQuedoVacia(
+  pedido: { franja: Franja | null; desde?: Hora; hasta?: Hora },
+  fecha: Fecha | null,
+  horarios: HorarioOfrecido[],
+): { franja: Franja; fecha: Fecha | null } | null {
+  const { franja, desde, hasta } = pedido;
+  if (franja === null) return null;
+
+  // Sin tramo, esa franja no existe ese día: todo lo que se ofrezca es de
+  // otra parte del día, por definición.
+  if (desde === undefined || hasta === undefined) return { franja, fecha };
+
+  // **Solo el día que pidió**, cuando pidió uno. La búsqueda se derrama al
+  // día siguiente si el pedido no entra, y un 10:00 del martes no es la
+  // mañana del sábado que el cliente preguntó. Sin día pedido se miran todos,
+  // porque ahí la franja no estaba atada a ninguno.
+  const delDiaPedido = fecha === null ? horarios : horarios.filter((h) => h.fecha === fecha);
+
+  // Las horas locales son `HH:mm` de largo fijo, así que comparar como texto
+  // es comparar cronológicamente. Es el mismo criterio que ya usan los tests
+  // de este ejecutor.
+  const algunoEnLaFranja = delDiaPedido.some(
+    (horario) => horario.hora >= desde && horario.hora <= hasta,
+  );
+
+  return algunoEnLaFranja ? null : { franja, fecha };
 }
 
 export async function buscarDisponibilidad(
@@ -276,9 +348,11 @@ export async function buscarDisponibilidad(
       ? null
       : diaSemanaLocal(argumentos.fecha_preferida, zona);
 
+  const pedido = horaPedida(argumentos, servicio.horarios, diaPedido);
+
   const preferencia: PreferenciaHorario = {
     fecha: argumentos.fecha_preferida,
-    hora: horaPedida(argumentos, servicio.horarios, diaPedido),
+    hora: pedido.hora,
   };
 
   // Una franja ya viene traducida a hora por `horaPedida`, así que el que
@@ -331,5 +405,6 @@ export async function buscarDisponibilidad(
     servicio: buscado,
     horarios,
     sinNadaMasTarde: pidioHora && !evaluado.hayMasTardeEseDia,
+    franjaVacia: franjaQueQuedoVacia(pedido, argumentos.fecha_preferida ?? null, horarios),
   };
 }

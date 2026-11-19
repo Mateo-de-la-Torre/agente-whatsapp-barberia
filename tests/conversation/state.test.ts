@@ -7,6 +7,7 @@ import {
   derivar,
   reiniciarRepreguntas,
   guardarHorariosOfrecidos,
+  guardarMudanza,
   guardarPropuesta,
   marcarTurnoOfrecido,
 } from '../../src/conversation/state';
@@ -196,6 +197,7 @@ describe('state.ts', () => {
         turnoOfrecido: false,
         propuesta: null,
         horariosOfrecidos: null,
+        mudanza: null,
       });
       const guardada = await fila(estado.id);
       expect(guardada.barberiaId).toBe(ids.barberia);
@@ -544,6 +546,113 @@ describe('state.ts', () => {
       });
 
       expect(estado.propuesta).toBeNull();
+      expect(aviso).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('la mudanza a medio hacer (T52f)', () => {
+    const MUDANZA = {
+      servicioId: 'srv-corte',
+      inicio: new Date('2027-05-07T15:00:00.000Z'),
+      nombreTercero: null,
+      turnoId: 'trn-el-que-bloquea',
+      expiraEn: new Date('2027-05-04T19:00:00.000Z'),
+    };
+
+    pruebaConBase('se guarda y vuelve con fechas, no con cadenas', async () => {
+      // Es lo que hace que la cancelación sepa que era media mudanza. El
+      // 2026-11-14 esa intención vivía solo adentro del modelo y se perdió:
+      // el cliente terminó sin ningún turno.
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      await guardarMudanza(prisma, id, MUDANZA);
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.mudanza).toEqual(MUDANZA);
+    });
+
+    pruebaConBase(
+      'lleva el turno que la bloqueaba, que es lo que ata las dos mitades',
+      async () => {
+        // Sin el `turnoId`, cualquier cancelación posterior cerraría un círculo
+        // que no se abrió: se le ofrecería preparar un turno que el cliente no
+        // pidió mover.
+        const id = await conversacionEnCurso();
+
+        await guardarMudanza(prisma, id, MUDANZA);
+
+        const estado = await abrirConversacion(prisma, clave(), {
+          sesionNueva: false,
+          ahora: AHORA,
+        });
+        expect(estado.mudanza?.turnoId).toBe('trn-el-que-bloquea');
+      },
+    );
+
+    pruebaConBase('el nombre del tercero va y vuelve', async () => {
+      const id = await conversacionEnCurso();
+
+      await guardarMudanza(prisma, id, { ...MUDANZA, nombreTercero: 'Benja' });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.mudanza?.nombreTercero).toBe('Benja');
+    });
+
+    pruebaConBase('guardar null la borra', async () => {
+      const id = await conversacionEnCurso();
+      await guardarMudanza(prisma, id, MUDANZA);
+
+      await guardarMudanza(prisma, id, null);
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.mudanza).toBeNull();
+    });
+
+    pruebaConBase('una sesión nueva la borra, como a la propuesta', async () => {
+      // Una intención de anoche que reaparezca a la mañana le ofrecería
+      // preparar un turno que el cliente no tiene a la vista, que es el mismo
+      // motivo por el que se resetea la propuesta (T27).
+      const id = await conversacionEnCurso();
+      await guardarMudanza(prisma, id, MUDANZA);
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      expect(estado.mudanza).toBeNull();
+    });
+
+    pruebaConBase('una mudanza ilegible se lee como que no hay', async () => {
+      // La columna es `Json` y un despliegue que cambie el formato se
+      // encuentra con lo que dejó el anterior. Con una mudanza a medio leer se
+      // le ofrecería al cliente un horario inventado; sin mudanza, el mensaje
+      // de la cancelación es el de siempre.
+      const aviso = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const id = await conversacionEnCurso();
+      await prisma.conversacion.update({
+        where: { id },
+        data: { mudanza: { servicioId: 'srv-1', inicio: 'el viernes' } },
+      });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+
+      expect(estado.mudanza).toBeNull();
       expect(aviso).toHaveBeenCalledOnce();
     });
   });

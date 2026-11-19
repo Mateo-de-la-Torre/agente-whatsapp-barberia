@@ -6,6 +6,7 @@ import {
   type EntradaDelHistorial,
 } from './historial';
 import type { AvisoAParte, MensajeAlCliente, MensajeParaMandar } from '../messages/mensaje';
+import { textoMensajeAtrasado } from '../messages/compose';
 import { RESULTADO_DERIVADA } from '../agent/executors/derivar';
 import { RESULTADO_ARGUMENTOS_INVALIDOS } from '../agent/executors';
 import { clasificarRemitente, type BarberiaDelMensaje } from './remitente';
@@ -60,8 +61,13 @@ export type BaseDelCiclo = Pick<PrismaClient, 'cliente' | 'conversacion' | 'even
  *
  * `falso` no está en el plan y se agregó acá: una fila dejada por el maniquí no
  * tiene que poder confundirse con una real cuando se mida.
+ *
+ * `sistema` es lo que contesta el ciclo por su cuenta, sin preguntarle a nadie:
+ * hoy, el mensaje que Meta entregó viejo (T52c). Está por el mismo motivo que
+ * `falso`: son ciclos de milisegundos, y mezclados con los del modelo el
+ * promedio de latencia de RNF-1 miente para abajo.
  */
-export type OrigenDecision = 'claude' | 'atajo' | 'falso';
+export type OrigenDecision = 'claude' | 'atajo' | 'falso' | 'sistema';
 
 /** Lo que el agente ve para decidir. */
 export interface ContextoDelAgente {
@@ -151,6 +157,16 @@ export const FUNCION_RESPUESTA_DIRECTA = 'respuesta_directa';
 /** Lo que se registra cuando el ciclo falló antes de que el agente decidiera. */
 export const FUNCION_SIN_DECISION = 'sin_decision';
 
+/**
+ * Lo que se registra cuando el mensaje llegó viejo y el ciclo cortó antes de
+ * preguntarle al modelo (T52c).
+ *
+ * Nombre propio y no `respuesta_directa`: en producción es la única forma de
+ * saber cuántos mensajes atrasados entran de verdad, que es lo único que puede
+ * decir si los 10 minutos de `atrasoMaximoMin` quedaron bien puestos.
+ */
+export const FUNCION_MENSAJE_ATRASADO = 'mensaje_atrasado';
+
 export const RESULTADO_ERROR = 'ERROR_INTERNO';
 
 /**
@@ -173,6 +189,11 @@ export const TEXTO_ADMINISTRADOR =
  *
  * `ahora` también entra por parámetro, como en todo el dominio: es lo que hace
  * que los plazos se prueben sin esperarlos.
+ *
+ * `atraso` llega ya decidido, y por eso acá no se compara nada contra ningún
+ * límite: quién sabe la hora de Meta es la bandeja y quién sabe el límite de la
+ * barbería es `index.ts`, que es el único que conoce de dónde sale la
+ * configuración. Acá solo se actúa (T52c).
  */
 export async function ejecutarCiclo(
   puertos: PuertosDelCiclo,
@@ -183,10 +204,15 @@ export async function ejecutarCiclo(
     /** Lo que el cliente tocó, si tocó algo. Lo resuelve el atajo (T45). */
     idRespuesta: string | null;
     ahora: Date;
+    /**
+     * Los minutos que el mensaje tardó en llegar, si llegó tarde (T52c).
+     * `null` es el caso normal: llegó a tiempo, o no hay con qué saberlo.
+     */
+    atraso: number | null;
   },
 ): Promise<ResultadoDelCiclo> {
   const { db, agente, ejecutar, enviar } = puertos;
-  const { telefono, sesionNueva, idRespuesta, ahora } = entrada;
+  const { telefono, sesionNueva, idRespuesta, ahora, atraso } = entrada;
   const arranque = Date.now();
 
   // Las tres se leen en el catch, que es el que tiene que poder registrar qué se
@@ -220,6 +246,36 @@ export async function ejecutarCiclo(
     if (estado.derivada) return { tipo: 'derivada' };
 
     const clave = { barberiaId: barberia.id, telefono };
+
+    // El mensaje que Meta entregó viejo (T52c). Corta acá, antes de leer el
+    // historial y antes del modelo, y por eso **no puede tocar la agenda**: no
+    // hay decisión que validar porque no hubo quien decida. El ejecutor no
+    // necesita una guarda para esto (D3).
+    //
+    // Va después de `derivada` a propósito: a una conversación derivada no se le
+    // contesta nada (RF-6.5), ni esto.
+    //
+    // Lo contesta igual —RNF-2— y le deja la respuesta en el historial, para que
+    // en el ciclo siguiente el modelo sepa que el mensaje viejo ya se atendió y
+    // no lo lea como algo pendiente.
+    if (atraso !== null) {
+      const texto = textoMensajeAtrasado(atraso);
+      await enviar(telefono, { texto });
+      respondido = true;
+      await agregarDelAgente(clave, texto);
+
+      const evento = await registrar(db, {
+        barberiaId: barberia.id,
+        conversacionId: estado.id,
+        decision: { tipo: 'respuesta', origen: 'sistema', texto },
+        funcion: FUNCION_MENSAJE_ATRASADO,
+        resultado: 'ok',
+        arranque,
+      });
+
+      return { tipo: 'respondido', texto, eventoId: evento.id };
+    }
+
     const { mensajes } = await leerHistorial(clave);
     const contexto: ContextoDelAgente = {
       barberia,
@@ -412,6 +468,11 @@ async function registrar(
     decision: DecisionDelAgente | null;
     resultado: string;
     arranque: number;
+    /**
+     * El nombre con el que queda registrado, cuando no sale de la decisión.
+     * Lo usa el corte del mensaje atrasado, que contesta sin que nadie decida.
+     */
+    funcion?: string;
   },
 ) {
   const { decision } = datos;
@@ -420,7 +481,7 @@ async function registrar(
     data: {
       barberiaId: datos.barberiaId,
       conversacionId: datos.conversacionId,
-      funcion: nombreDeLaFuncion(decision),
+      funcion: datos.funcion ?? nombreDeLaFuncion(decision),
       argumentos: decision?.tipo === 'funcion' ? decision.argumentos : Prisma.DbNull,
       resultado: datos.resultado,
       // Si todavía no había decisión, el origen es el del maniquí que tampoco

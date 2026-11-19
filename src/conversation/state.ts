@@ -62,6 +62,38 @@ export interface PropuestaPendiente {
   nombreTercero?: string | null;
 }
 
+/**
+ * La mitad hecha de una mudanza: el turno que el cliente quiso cuando ya
+ * tenía uno, y cuál se lo bloqueaba (T52f).
+ *
+ * Existe porque **el ciclo ejecuta una función por mensaje**: cancelar el
+ * viejo y preparar el nuevo no entran en la misma respuesta, así que entre
+ * las dos mitades hay un turno de conversación donde la intención se pierde.
+ * El 2026-11-14 se perdió de verdad: se canceló el turno del martes, el del
+ * viernes nunca se preparó y el cliente quedó **sin ninguno**.
+ *
+ * Es el mismo patrón que `propuesta` y `horariosOfrecidos`: lo que el sistema
+ * sabe no se le confía a la memoria del modelo, se escribe.
+ */
+export interface MudanzaPendiente {
+  servicioId: string;
+  /** El horario nuevo que pidió, en UTC. */
+  inicio: Date;
+  /** RF-3.7, igual que en la propuesta. */
+  nombreTercero: string | null;
+  /**
+   * El turno que se lo bloqueaba, el que `preparar_turno` devolvió en
+   * `YA_TIENE_TURNO`.
+   *
+   * **Es lo que ata las dos mitades.** El círculo se cierra solo si lo que se
+   * cancela es **este** turno: sin eso, cualquier cancelación posterior le
+   * ofrecería al cliente preparar algo que no pidió mover.
+   */
+  turnoId: string;
+  /** Hasta cuándo vale, por lo mismo que la propuesta. */
+  expiraEn: Date;
+}
+
 export interface EstadoConversacion {
   /** `Conversacion.id`, que es a lo que cuelga cada `EventoAgente` (T29). */
   id: string;
@@ -78,18 +110,22 @@ export interface EstadoConversacion {
   propuesta: PropuestaPendiente | null;
   /** Los últimos horarios que se le mostraron, para cotejar un atajo (D6). */
   horariosOfrecidos: Date[] | null;
+  /** La mudanza a medio hacer, si hay una viva (T52f). */
+  mudanza: MudanzaPendiente | null;
 }
 
 /**
  * Lo que se borra cuando arranca una sesión nueva. Un contador que llegó a su
- * tope y no se limpia nunca deja al cliente sin poder recuperarse, y una
- * propuesta de hace dos días no se puede confirmar.
+ * tope y no se limpia nunca deja al cliente sin poder recuperarse, una
+ * propuesta de hace dos días no se puede confirmar, y una mudanza de anoche
+ * le ofrecería esta mañana un turno que no tiene a la vista.
  */
 const RESETEO = {
   repreguntas: 0,
   turnoOfrecido: false,
   propuesta: Prisma.DbNull,
   horariosOfrecidos: Prisma.DbNull,
+  mudanza: Prisma.DbNull,
 } as const;
 
 const esquemaPropuesta = z.object({
@@ -99,6 +135,14 @@ const esquemaPropuesta = z.object({
   // Opcional y nullable: las propuestas guardadas antes de que esta columna
   // existiera no lo traen, y la mayoría de los turnos no son para un tercero.
   nombreTercero: z.string().nullish(),
+});
+
+const esquemaMudanza = z.object({
+  servicioId: z.string().min(1),
+  inicio: z.iso.datetime(),
+  nombreTercero: z.string().nullish(),
+  turnoId: z.string().min(1),
+  expiraEn: z.iso.datetime(),
 });
 
 const esquemaHorarios = z.array(z.iso.datetime());
@@ -145,6 +189,7 @@ export async function abrirConversacion(
     turnoOfrecido: fila.turnoOfrecido,
     propuesta: interpretarPropuesta(fila.propuesta),
     horariosOfrecidos: interpretarHorarios(fila.horariosOfrecidos),
+    mudanza: interpretarMudanza(fila.mudanza),
   };
 }
 
@@ -256,6 +301,35 @@ export async function guardarPropuesta(
   });
 }
 
+/**
+ * Guarda la mudanza a medio hacer, o la borra con `null` (T52f).
+ *
+ * La escribe `preparar_turno` cuando devuelve `YA_TIENE_TURNO`, que es el
+ * instante exacto en que el sistema se entera de que el cliente quiso otro
+ * horario teniendo uno. La borra el `preparar_turno` que sale bien.
+ */
+export async function guardarMudanza(
+  db: BaseConversaciones,
+  conversacionId: string,
+  mudanza: MudanzaPendiente | null,
+): Promise<void> {
+  await db.conversacion.update({
+    where: { id: conversacionId },
+    data: {
+      mudanza:
+        mudanza === null
+          ? Prisma.DbNull
+          : {
+              servicioId: mudanza.servicioId,
+              inicio: mudanza.inicio.toISOString(),
+              nombreTercero: mudanza.nombreTercero,
+              turnoId: mudanza.turnoId,
+              expiraEn: mudanza.expiraEn.toISOString(),
+            },
+    },
+  });
+}
+
 /** Guarda los horarios que se le mostraron al cliente, o los borra con `null`. */
 export async function guardarHorariosOfrecidos(
   db: BaseConversaciones,
@@ -292,6 +366,24 @@ function interpretarPropuesta(valor: Prisma.JsonValue): PropuestaPendiente | nul
     inicio: new Date(leida.data.inicio),
     expiraEn: new Date(leida.data.expiraEn),
     nombreTercero: leida.data.nombreTercero ?? null,
+  };
+}
+
+function interpretarMudanza(valor: Prisma.JsonValue): MudanzaPendiente | null {
+  if (valor === null) return null;
+
+  const leida = esquemaMudanza.safeParse(valor);
+  if (!leida.success) {
+    console.warn('[state] se ignoró una mudanza pendiente que no se pudo leer');
+    return null;
+  }
+
+  return {
+    servicioId: leida.data.servicioId,
+    inicio: new Date(leida.data.inicio),
+    nombreTercero: leida.data.nombreTercero ?? null,
+    turnoId: leida.data.turnoId,
+    expiraEn: new Date(leida.data.expiraEn),
   };
 }
 

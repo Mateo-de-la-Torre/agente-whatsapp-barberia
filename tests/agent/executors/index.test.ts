@@ -131,6 +131,7 @@ function contexto(sobre: Partial<ContextoDelAgente> = {}): ContextoDelAgente {
       turnoOfrecido: false,
       propuesta: null,
       horariosOfrecidos: null,
+      mudanza: null,
     },
     mensajes: [],
     idRespuesta: null,
@@ -445,6 +446,7 @@ describe('las dos mitades del turno (T37)', () => {
         ...sobre,
       },
       horariosOfrecidos: null,
+      mudanza: null,
     };
   }
 
@@ -550,6 +552,7 @@ describe('las dos mitades del turno (T37)', () => {
             expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
           },
           horariosOfrecidos: null,
+          mudanza: null,
         },
       },
     );
@@ -593,6 +596,7 @@ describe('las dos mitades del turno (T37)', () => {
             expiraEn: new Date(guardada.expiraEn),
           },
           horariosOfrecidos: null,
+          mudanza: null,
         },
       },
     );

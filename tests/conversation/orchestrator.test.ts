@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { RESULTADO_DERIVADA } from '../../src/agent/executors/derivar';
 import { RESULTADO_ARGUMENTOS_INVALIDOS } from '../../src/agent/executors';
 import {
+  FUNCION_MENSAJE_ATRASADO,
   TEXTO_ADMINISTRADOR,
   TEXTO_ERROR,
   ejecutarCiclo,
@@ -14,7 +15,12 @@ import {
   type PuertosDelCiclo,
 } from '../../src/conversation/orchestrator';
 import { agenteFalso, ejecutorFalso, FUNCION_FALSA } from '../../src/agent/agente.falso';
-import { agregarDelCliente, leerHistorial } from '../../src/conversation/historial';
+import { textoMensajeAtrasado } from '../../src/messages/compose';
+import {
+  agregarDelAgente,
+  agregarDelCliente,
+  leerHistorial,
+} from '../../src/conversation/historial';
 import { derivar } from '../../src/conversation/state';
 import { redis } from '../../src/db/redis';
 
@@ -65,7 +71,13 @@ function puertos(sobre: Partial<PuertosDelCiclo> = {}): PuertosDelCiclo {
 
 function correr(
   sobre: Partial<PuertosDelCiclo> = {},
-  entrada: { telefono?: string; sesionNueva?: boolean; idRespuesta?: string } = {},
+  entrada: {
+    telefono?: string;
+    sesionNueva?: boolean;
+    idRespuesta?: string;
+    /** Los minutos de atraso del mensaje (T52c). Por omisión, llegó a tiempo. */
+    atraso?: number;
+  } = {},
 ) {
   const puertosDelCiclo = puertos(sobre);
   return {
@@ -75,6 +87,7 @@ function correr(
       sesionNueva: entrada.sesionNueva ?? true,
       idRespuesta: entrada.idRespuesta ?? null,
       ahora: AHORA,
+      atraso: entrada.atraso ?? null,
     }),
   };
 }
@@ -569,6 +582,110 @@ describe('orchestrator.ts', () => {
    * si eso volteara el ciclo, el job reintentaría y le mandaría la tarjeta de
    * nuevo a un cliente que ya quedó mudo por 12 h.
    */
+  describe('el mensaje que Meta entregó viejo (T52c)', () => {
+    prueba('no llega al agente, y se le contesta igual', async () => {
+      // El corte entero: con atraso, el ciclo contesta por su cuenta y el modelo
+      // no ve el mensaje. Por eso **no puede** tocar la agenda: no hay decisión
+      // que validar porque no hubo quien decida (D3).
+      await llegaUnMensaje('?');
+      const agente = agenteQueDecide({ tipo: 'respuesta', origen: 'falso', texto: 'hola' });
+
+      const ejecutar = vi.fn(ejecutorFalso());
+      const { puertosDelCiclo, resultado } = correr({ agente, ejecutar }, { atraso: 7200 });
+      await resultado;
+
+      expect(agente).not.toHaveBeenCalled();
+      expect(ejecutar).not.toHaveBeenCalled();
+      expect(puertosDelCiclo.enviar).toHaveBeenCalledWith(CLIENTE, {
+        texto: textoMensajeAtrasado(7200),
+      });
+      expect(await resultado).toMatchObject({ tipo: 'respondido' });
+    });
+
+    // El caso del 2026-11-17 a las 14:24, escrito tal cual: el `?` de cinco días
+    // cayó encima de *"¿Te sirve mañana miércoles por la mañana?"* y el modelo lo
+    // leyó como el sí. Con la pregunta cambiada por *"¿Te cancelo el turno?"*, ese
+    // mismo `?` entraba como confirmación de una cancelación.
+    prueba('ni siquiera cuando contestaría perfecto la última pregunta', async () => {
+      await agregarDelCliente(clave(), {
+        texto: 'claro ya paso hoy a la mañana',
+        waMessageId: 'wamid.a',
+      });
+      await agregarDelAgente(clave(), '¿Te sirve mañana miércoles por la mañana?');
+      await llegaUnMensaje('?', 'wamid.b');
+      const agente = agenteQueDecide({
+        tipo: 'funcion',
+        origen: 'falso',
+        funcion: 'buscar_disponibilidad',
+        argumentos: { franja: 'mañana' },
+      });
+
+      const ejecutar = vi.fn(ejecutorFalso());
+      await correr({ agente, ejecutar }, { atraso: 7200 }).resultado;
+
+      expect(agente).not.toHaveBeenCalled();
+      expect(ejecutar).not.toHaveBeenCalled();
+    });
+
+    prueba('queda registrado con nombre propio y origen del sistema', async () => {
+      // El nombre propio es lo que permite contarlos en producción, y el origen
+      // es para que estos ciclos de milisegundos no bajen el promedio de
+      // latencia de RNF-1.
+      await llegaUnMensaje('?');
+
+      await correr({}, { atraso: 600 }).resultado;
+
+      const [evento] = await eventos();
+      expect(evento?.funcion).toBe(FUNCION_MENSAJE_ATRASADO);
+      expect(evento?.origen).toBe('sistema');
+      expect(evento?.resultado).toBe('ok');
+      expect(evento?.argumentos).toBeNull();
+    });
+
+    prueba('la respuesta queda en el historial, para el ciclo que venga', async () => {
+      // Si no quedara, el próximo ciclo vería el mensaje viejo sin contestar y
+      // podría atenderlo de nuevo.
+      await llegaUnMensaje('?');
+
+      await correr({}, { atraso: 600 }).resultado;
+
+      const { mensajes } = await leerHistorial(clave());
+      expect(mensajes.map((m) => m.rol)).toEqual(['cliente', 'agente']);
+      expect(mensajes.at(-1)?.texto).toBe(textoMensajeAtrasado(600));
+    });
+
+    prueba(
+      'a una conversación derivada no se le contesta, ni aunque el mensaje sea viejo',
+      async () => {
+        // El orden de los cortes importa: RF-6.5 gana. Al derivado no se le
+        // contesta nada, y un mensaje atrasado no es la excepción.
+        await llegaUnMensaje();
+        await correr().resultado;
+        const conversacion = await prisma.conversacion.findFirstOrThrow({
+          where: { barberiaId: ids.barberia },
+        });
+        await derivar(prisma, conversacion.id, { horasDerivacion: 12, ahora: AHORA });
+        await prisma.eventoAgente.deleteMany({ where: { barberiaId: ids.barberia } });
+
+        const { puertosDelCiclo, resultado } = correr({}, { atraso: 7200 });
+
+        expect(await resultado).toEqual({ tipo: 'derivada' });
+        expect(puertosDelCiclo.enviar).not.toHaveBeenCalled();
+        expect(await eventos()).toHaveLength(0);
+      },
+    );
+
+    prueba('sin atraso, el ciclo sigue normal y el agente decide', async () => {
+      // La contracara, que es la que prueba que el corte no se dispara solo.
+      await llegaUnMensaje('hola');
+      const agente = agenteQueDecide({ tipo: 'respuesta', origen: 'falso', texto: 'hola!' });
+
+      await correr({ agente }).resultado;
+
+      expect(agente).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('los efectos de la derivación (RF-6.4, RF-6.5)', () => {
     const AVISO = { texto: 'Te va a escribir un cliente.' };
 

@@ -34,6 +34,7 @@ function texto(waMessageId: string, cuerpo = 'hola'): MensajeEntranteNormalizado
     phoneNumberId: 'simulador',
     waMessageId: `${PREFIJO}${waMessageId}`,
     telefono: TELEFONO,
+    enviadoEn: null,
     tipo: 'texto',
     texto: cuerpo,
   };
@@ -136,6 +137,7 @@ describe('procesarMensaje', () => {
       phoneNumberId: 'simulador',
       waMessageId: `${PREFIJO}3`,
       telefono: TELEFONO,
+      enviadoEn: null,
       tipo: 'boton',
       idRespuesta: 'confirmar',
       titulo: 'Sí, dale',
@@ -157,6 +159,7 @@ describe('procesarMensaje', () => {
       phoneNumberId: 'simulador',
       waMessageId: `${PREFIJO}4`,
       telefono: TELEFONO,
+      enviadoEn: null,
       tipo: 'boton',
       idRespuesta: 'confirmar',
       titulo: 'Confirmar',

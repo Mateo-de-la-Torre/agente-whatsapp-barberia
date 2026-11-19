@@ -44,6 +44,7 @@ function opcionesBase(parcial: Partial<OpcionesWebhook> = {}): OpcionesWebhook {
     buscarBarberia: () => Promise.resolve({ id: 'brb-del-test' }),
     anotar: () => Promise.resolve({ duplicado: false }),
     encolar: () => Promise.resolve(),
+    avisarQueEscribe: () => Promise.resolve(),
     ...parcial,
   };
 }
@@ -347,6 +348,28 @@ function espiaAnotar(duplicados: string[] = []) {
       orden.push(`anotar:${mensaje.waMessageId}`);
 
       return { duplicado: duplicados.includes(mensaje.waMessageId) };
+    },
+  };
+}
+
+/**
+ * Un aviso de escritura falso que anota por qué mensajes se avisó (T52i).
+ *
+ * Entra por parámetro por lo mismo que `encolar`: es la única forma de ver que
+ * **no** se avisa por un duplicado ni por un número que no es de ninguna
+ * barbería, sin tocar la Graph API.
+ */
+function espiaAviso(resultado: () => Promise<void> = () => Promise.resolve()) {
+  const avisados: string[] = [];
+  return {
+    avisados,
+    // El resultado se arma **al llamar** y no antes: una promesa rechazada que
+    // espera guardada en una variable queda sin dueño durante un tick, y Node la
+    // denuncia como `unhandled rejection`. Vitest la cuenta como error del
+    // archivo y sale con código 1 aunque no falle ningún test.
+    avisarQueEscribe: (_phoneNumberId: string, waMessageId: string) => {
+      avisados.push(waMessageId);
+      return resultado();
     },
   };
 }
@@ -776,6 +799,97 @@ describe('POST /webhook/whatsapp', () => {
       const respuesta = await postear('');
 
       expect(respuesta.status).toBe(200);
+    });
+  });
+
+  describe('avisar que el agente está escribiendo (T52i)', () => {
+    it('avisa por el mensaje que entró, con su `wamid`', async () => {
+      // Los puntitos tapan los 10 s de la ventana de T52h, y el único que se
+      // entera del mensaje a tiempo es el webhook: el job recién despierta al
+      // final de esa espera.
+      const { avisados, avisarQueEscribe } = espiaAviso();
+
+      await postear(payload({ messages: [mensajeDeTexto()] }), {
+        parcial: { avisarQueEscribe },
+      });
+
+      await vi.waitFor(() => expect(avisados).toEqual(['wamid.1']));
+    });
+
+    it('no avisa por un reintento de Meta', async () => {
+      // Medido el 2026-11-18: con el servidor caído, Meta reentregó el mismo
+      // mensaje **siete veces**. Sin este corte serían siete avisos por un
+      // mensaje que ya se atendió.
+      const { anotar } = espiaAnotar(['wamid.1']);
+      const { avisados, avisarQueEscribe } = espiaAviso();
+
+      await postear(payload({ messages: [mensajeDeTexto()] }), {
+        parcial: { anotar, avisarQueEscribe },
+      });
+      await new Promise((listo) => setTimeout(listo, 25));
+
+      expect(avisados).toEqual([]);
+    });
+
+    it('no avisa por un mensaje a un número que no es de ninguna barbería', async () => {
+      const { avisados, avisarQueEscribe } = espiaAviso();
+
+      await postear(payload({ messages: [mensajeDeTexto()] }), {
+        parcial: { buscarBarberia: () => Promise.resolve(null), avisarQueEscribe },
+      });
+      await new Promise((listo) => setTimeout(listo, 25));
+
+      expect(avisados).toEqual([]);
+    });
+
+    it('si el aviso falla, el mensaje se encola igual', async () => {
+      // La regla que no se negocia: un indicador que no salió no puede dejar a
+      // nadie sin respuesta (RNF-2). Es cosmético; la respuesta no.
+      const { encoladas, encolar } = espiaEncolar();
+      const { avisarQueEscribe } = espiaAviso(() => Promise.reject(new Error('Meta dijo que no')));
+
+      await postear(payload({ messages: [mensajeDeTexto()] }), {
+        parcial: { encolar, avisarQueEscribe },
+      });
+
+      await vi.waitFor(() =>
+        expect(encoladas).toEqual([{ barberiaId: 'brb-del-test', telefono: '543415551234' }]),
+      );
+    });
+
+    it('el aviso no demora el encolado: no se lo espera', async () => {
+      // Si se esperara, un Meta lento correría la respuesta entera hacia el
+      // final de los 25 s del indicador, que es lo contrario de lo que se
+      // busca.
+      const { encoladas, encolar } = espiaEncolar();
+      let soltar = (): void => {};
+      const colgado = new Promise<void>((listo) => {
+        soltar = listo;
+      });
+
+      await postear(payload({ messages: [mensajeDeTexto()] }), {
+        parcial: { encolar, avisarQueEscribe: () => colgado },
+      });
+
+      await vi.waitFor(() => expect(encoladas).toHaveLength(1));
+      soltar();
+    });
+
+    it('de tres mensajes seguidos, avisa por los tres', async () => {
+      // Cada aviso **refresca** los 25 s del indicador, así que el que escribe
+      // sin parar lo mantiene vivo hasta el tope de la ventana.
+      const { avisados, avisarQueEscribe } = espiaAviso();
+      const cuerpo = payload({
+        messages: [
+          mensajeDeTexto('uno', 'wamid.1'),
+          mensajeDeTexto('dos', 'wamid.2'),
+          mensajeDeTexto('tres', 'wamid.3'),
+        ],
+      });
+
+      await postear(cuerpo, { parcial: { avisarQueEscribe } });
+
+      await vi.waitFor(() => expect(avisados).toEqual(['wamid.1', 'wamid.2', 'wamid.3']));
     });
   });
 

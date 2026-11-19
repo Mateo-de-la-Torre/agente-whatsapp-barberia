@@ -32,7 +32,7 @@ const CLAVE = { barberiaId: 't26-brb', telefono: '543415551234' };
  * la cola o del prefijo de BullMQ rompe estos tests, que es lo que tiene que
  * pasar —el worker de T30 y cualquier panel miran estas claves—.
  */
-const CLAVE_ESPERA = `bull:bandeja:wait`;
+const CLAVE_DEMORADOS = `bull:bandeja:delayed`;
 const claveJob = (id: string): string => `bull:bandeja:${id}`;
 
 interface JobCrudo {
@@ -41,9 +41,17 @@ interface JobCrudo {
   opts: JobsOptions;
 }
 
-/** Los jobs que están esperando, tal como quedaron escritos en Redis. */
-async function enEspera(): Promise<JobCrudo[]> {
-  const ids = await redis.lrange(CLAVE_ESPERA, 0, -1);
+/**
+ * Los jobs que están esperando, tal como quedaron escritos en Redis.
+ *
+ * Se leen de **`delayed` y no de `wait`**: desde T52c cada job sale con el
+ * `delay` que junta los mensajes seguidos, así que BullMQ lo parquea en el
+ * conjunto de los demorados y lo pasa a `wait` recién cuando le toca. Que este
+ * helper haya tenido que cambiar es justo lo que las claves a mano venían a
+ * avisar.
+ */
+async function enLaCola(): Promise<JobCrudo[]> {
+  const ids = await redis.zrange(CLAVE_DEMORADOS, 0, -1);
   const crudos = await Promise.all(ids.map((id) => redis.hgetall(claveJob(id))));
   return crudos.map((crudo) => ({
     name: crudo.name,
@@ -97,7 +105,7 @@ describe('inbox.queue.ts', () => {
     pruebaConRedis('el job queda visible en Redis', async () => {
       await encolar(CLAVE);
 
-      const [job, ...resto] = await enEspera();
+      const [job, ...resto] = await enLaCola();
       expect(resto).toEqual([]);
       // El nombre va literal y no contra la constante: es lo que ve el worker
       // de T30 y cualquier panel de BullMQ, así que cambiarlo tiene que doler.
@@ -106,37 +114,46 @@ describe('inbox.queue.ts', () => {
       expect(job.data).toEqual({ barberiaId: 't26-brb', telefono: '543415551234' });
     });
 
-    pruebaConRedis('un worker de verdad lo recibe con la conversación adentro', async () => {
-      // Lo que ningún test de claves de Redis puede asegurar: que lo escrito
-      // tenga la forma que BullMQ sabe consumir.
-      const conexion = conexionParaCola();
-      let recibido: unknown;
-      const worker = new Worker(
-        NOMBRE_COLA_BANDEJA,
-        async (job) => {
-          recibido = job.data;
-        },
-        { connection: conexion },
-      );
-      const procesado = new Promise<void>((resolver, rechazar) => {
-        worker.on('completed', () => resolver());
-        worker.on('failed', (_job, error) => rechazar(error));
-      });
+    pruebaConRedis(
+      'un worker de verdad lo recibe con la conversación adentro',
+      async () => {
+        // Lo que ningún test de claves de Redis puede asegurar: que lo escrito
+        // tenga la forma que BullMQ sabe consumir.
+        const conexion = conexionParaCola();
+        let recibido: unknown;
+        const worker = new Worker(
+          NOMBRE_COLA_BANDEJA,
+          async (job) => {
+            recibido = job.data;
+          },
+          { connection: conexion },
+        );
+        const procesado = new Promise<void>((resolver, rechazar) => {
+          worker.on('completed', () => resolver());
+          worker.on('failed', (_job, error) => rechazar(error));
+        });
 
-      await encolar(CLAVE);
-      await procesado;
+        await encolar(CLAVE);
+        await procesado;
 
-      expect(recibido).toEqual(CLAVE);
-      await worker.close();
-      await conexion.quit();
-    });
+        expect(recibido).toEqual(CLAVE);
+        await worker.close();
+        await conexion.quit();
+        // Arriba de la ventana de T52c: el job se despierta diez segundos
+        // después de encolarlo —medido, 10,16 s—, así que los 5 s por omisión de
+        // vitest no alcanzan. Si este se cae por tiempo con el resto en verde,
+        // lo más probable es que esté prendido `npm run dev`: su worker de
+        // bandeja se lleva el job antes que el de acá.
+      },
+      20_000,
+    );
   });
 
   describe('qué viaja en el job', () => {
     pruebaConRedis('la conversación y nada más', async () => {
       await encolar(CLAVE);
 
-      const [job] = await enEspera();
+      const [job] = await enLaCola();
       // Ni el texto del mensaje ni el id de Meta: el job dice *de quién* hay
       // algo nuevo, y el contenido lo lee el worker del historial. Un job es
       // una copia más de datos del cliente dando vueltas en Redis (RNF-6), y
@@ -148,7 +165,7 @@ describe('inbox.queue.ts', () => {
       // La contracara de T21: el número se normaliza una sola vez, en el borde.
       await encolar({ barberiaId: 't26-brb', telefono: '5493415551234' });
 
-      const [job] = await enEspera();
+      const [job] = await enLaCola();
       expect(job.data['telefono']).toBe('5493415551234');
     });
 
@@ -160,14 +177,14 @@ describe('inbox.queue.ts', () => {
       await encolar(CLAVE);
       await encolar(CLAVE);
 
-      expect(await enEspera()).toHaveLength(2);
+      expect(await enLaCola()).toHaveLength(2);
     });
 
     pruebaConRedis('dos conversaciones son dos jobs distintos', async () => {
       await encolar(CLAVE);
       await encolar({ barberiaId: 't26-brb', telefono: '543415559999' });
 
-      const jobs = await enEspera();
+      const jobs = await enLaCola();
       // Ordenados, porque el orden de la lista de espera es cosa de BullMQ
       // —mete los nuevos por el otro extremo— y no algo que prometamos.
       expect(jobs.map((job) => job.data['telefono']).sort()).toEqual([
@@ -181,7 +198,7 @@ describe('inbox.queue.ts', () => {
     pruebaConRedis('reintenta con espera creciente', async () => {
       await encolar(CLAVE);
 
-      const [job] = await enEspera();
+      const [job] = await enLaCola();
       // El motivo no es un Redis caído: es el lock. Si otro worker está
       // atendiendo esta misma conversación, este job tiene que volver a
       // intentar más tarde (plan, mensajes seguidos). Sin reintentos, el
@@ -191,10 +208,22 @@ describe('inbox.queue.ts', () => {
       expect(job.opts.backoff).toEqual({ type: 'exponential', delay: 500 });
     });
 
+    pruebaConRedis('espera diez segundos antes de atender, para juntar lo seguido', async () => {
+      await encolar(CLAVE);
+
+      const [job] = await enLaCola();
+      // La ventana de T52c. Sin esto el job arranca de inmediato y el lote es
+      // "lo que había cuando empecé": el cliente escribe dos cosas y recibe
+      // respuesta a la primera. El reinicio sale de que haya un job por
+      // mensaje, cada uno con su propia espera. El número va a mano a propósito:
+      // es el que hay que venir a cambiar acá si alguien mueve la constante.
+      expect(job.opts.delay).toBe(10000);
+    });
+
     pruebaConRedis('los jobs terminados no se acumulan para siempre', async () => {
       await encolar(CLAVE);
 
-      const [job] = await enEspera();
+      const [job] = await enLaCola();
       // Cada job guardado es el teléfono de un cliente en Redis (RNF-6), y una
       // cola que nunca se purga es una base de datos que nadie mira.
       expect(job.opts.removeOnComplete).toEqual({ age: 3600, count: 1000 });
@@ -226,7 +255,7 @@ describe('inbox.queue.ts', () => {
       await vi.waitFor(async () => expect(await conectados()).toBe(conLaCola - 1));
       expect(colaBandeja()).not.toBe(antes);
       await encolar(CLAVE);
-      expect(await enEspera()).toHaveLength(2);
+      expect(await enLaCola()).toHaveLength(2);
     });
 
     it('cerrar una cola que nunca se abrió no es un error', async () => {

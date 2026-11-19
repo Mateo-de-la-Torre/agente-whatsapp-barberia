@@ -240,12 +240,17 @@ function prueba(nombre: string, fn: () => Promise<void>) {
   });
 }
 
-function contexto(barberiaId = ids.barberia) {
-  return { barberiaId, conversacionId: ids.conversacion, ahora: AHORA };
+function contexto(barberiaId = ids.barberia, ahora = AHORA) {
+  return { barberiaId, conversacionId: ids.conversacion, ahora };
 }
 
 async function buscar(argumentos: ArgumentosBuscarDisponibilidad, barberiaId = ids.barberia) {
   return buscarDisponibilidad(prisma, contexto(barberiaId), argumentos);
+}
+
+/** Lo mismo, pero con el reloj corrido: la franja de hoy que ya pasó (T52g). */
+async function buscarA(ahora: Date, argumentos: ArgumentosBuscarDisponibilidad) {
+  return buscarDisponibilidad(prisma, contexto(ids.barberia, ahora), argumentos);
 }
 
 /** Las horas locales de lo que se ofreció, que es lo que el cliente va a leer. */
@@ -311,6 +316,130 @@ describe('el pedido sin ninguna preferencia (RF-2.16)', () => {
   });
 });
 
+describe('la franja que quedó vacía (T52g)', () => {
+  /** Sábado 24, 13:00 en Funes: la mañana de hoy ya pasó. */
+  const SABADO_A_LA_TARDE = new Date('2026-10-24T16:00:00.000Z');
+
+  prueba('la marca cuando la franja pedida ya pasó, y ofrece igual', async () => {
+    // El caso medido el 2026-11-17 a las 13:47: el cliente pidió *“mostrame a
+    // la mañana”* y recibió tres horarios de la tarde **sin una palabra** de
+    // que eran de otra parte del día. Los horarios estaban bien; lo que
+    // faltaba era decirlo.
+    const salida = await buscarA(SABADO_A_LA_TARDE, {
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      franja: 'mañana',
+    });
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.franjaVacia).toEqual({ franja: 'mañana', fecha: SABADO });
+    // Y lo que se ofrece **no cambia**: la marca es una lectura, no un filtro.
+    // La lista va entera y a mano, porque el criterio de falla de esta tarea es
+    // justamente que la oferta se mueva. Las 10:00 son del martes siguiente: la
+    // búsqueda se derrama cuando el día pedido no alcanza, y ese horario **sí**
+    // es de la mañana pero no del sábado que el cliente preguntó.
+    expect(salida.horarios.map((horario) => horario.hora)).toEqual(['14:00', '14:40', '10:00']);
+  });
+
+  prueba('la marca cuando esa franja no existe ese día', async () => {
+    // El servicio de un solo turno a las 09:20: para `tramoDeLaFranja` ese
+    // único horario cae del lado de la tarde, así que la **mañana** de ese día
+    // no existe. Pedirla no es un
+    // error —ya estaba probado que no rechaza el pedido— pero el cliente
+    // tampoco se enteraba de que lo que le llega es de otra parte del día.
+    const salida = await buscar({ servicio_id: ids.unSoloHorario, franja: 'mañana' });
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.franjaVacia).toEqual({ franja: 'mañana', fecha: null });
+    expect(salida.horarios[0]?.hora).toBe('09:20');
+  });
+
+  prueba('no la marca cuando la franja pedida sí tenía lugar', async () => {
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      franja: 'mañana',
+    });
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.franjaVacia).toBeNull();
+  });
+
+  prueba('un horario justo en el borde del tramo cuenta como de la franja', async () => {
+    // La mañana del sábado va de 09:20 a 11:20. Con los tres primeros tomados,
+    // lo único que queda de la mañana es **el último**, que es el borde exacto
+    // del tramo: ahí la franja **no** está vacía. Con los extremos excluidos,
+    // el cliente leería que no le queda nada a la mañana mientras se le
+    // ofrecen las 11:20.
+    await ocupar([
+      '2026-10-24T12:20:00.000Z',
+      '2026-10-24T13:00:00.000Z',
+      '2026-10-24T13:40:00.000Z',
+    ]);
+
+    try {
+      const salida = await buscar({
+        servicio_id: ids.corte,
+        fecha_preferida: SABADO,
+        franja: 'mañana',
+      });
+
+      expect(salida.resultado).toBe('ok');
+      if (salida.resultado !== 'ok') return;
+      expect(salida.horarios.map((horario) => horario.hora)).toContain('11:20');
+      expect(salida.franjaVacia).toBeNull();
+    } finally {
+      await liberarTodo();
+    }
+  });
+
+  prueba('no la marca cuando el cliente pidió una hora y no una franja', async () => {
+    // Sin franja no hay franja vacía que avisar, por más lejos que caiga lo
+    // que se ofrece de lo que pidió: eso ya lo cubre el borde del día de T52b.
+    const salida = await buscarA(SABADO_A_LA_TARDE, {
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      hora_preferida: '09:20',
+    });
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.franjaVacia).toBeNull();
+  });
+
+  prueba('tampoco cuando la hora concreta le gana a la franja', async () => {
+    // Si mandó las dos, la franja no se usó para buscar: avisar que “quedó
+    // vacía” sería hablar de algo que no se miró.
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      franja: 'mañana',
+      hora_preferida: '14:00',
+    });
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.franjaVacia).toBeNull();
+  });
+
+  prueba('una franja que no existe en el contrato no marca nada', async () => {
+    // “noche” se ignora (principio 3), así que el pedido queda como si no
+    // hubiera traído franja y no hay nada que avisar.
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      franja: 'noche',
+    });
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.franjaVacia).toBeNull();
+  });
+});
+
 describe('la franja, que es lo que esta tarea vino a cerrar', () => {
   prueba('"el sábado a la tarde" cae en la tarde del sábado, que cierra 14:40', async () => {
     // El *hecho cuando* de T36. El sábado no tiene pausa, así que el límite es
@@ -373,7 +502,9 @@ describe('la franja, que es lo que esta tarea vino a cerrar', () => {
   });
 
   prueba('una franja que ese día no tiene nada no rechaza el pedido', async () => {
-    // El servicio de un solo turno a las 09:20: pedirle la tarde no es un error,
+    // El servicio de un solo turno a las 09:20: para `tramoDeLaFranja` ese
+    // único horario cae del lado de la tarde, así que la **mañana** de ese día
+    // no existe. Pedirla no es un error,
     // es un pedido que no se puede acotar. Se le ofrece lo que hay.
     const salida = await buscar({ servicio_id: ids.unSoloHorario, franja: 'tarde' });
 

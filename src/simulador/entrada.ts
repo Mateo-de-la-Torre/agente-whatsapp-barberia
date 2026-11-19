@@ -319,7 +319,16 @@ export function elegirBarberia<T extends { id: string; nombre: string }>(
 }
 
 function base({ telefono, waMessageId }: { telefono: string; waMessageId: string }) {
-  return { phoneNumberId: PHONE_NUMBER_ID_SIMULADO, waMessageId, telefono };
+  // `enviadoEn` es ahora, y no `null`: el que escribe en la consola acaba de
+  // escribir. Con la hora puesta, el camino del mensaje atrasado (T52c) queda
+  // inerte acá, que es lo correcto —en una consola no hay reintentos de Meta—,
+  // y el simulador sigue armando el mismo tipo que el parser (D16).
+  return {
+    phoneNumberId: PHONE_NUMBER_ID_SIMULADO,
+    waMessageId,
+    telefono,
+    enviadoEn: new Date(),
+  };
 }
 
 function mensajeDeTexto(

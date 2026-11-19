@@ -8,7 +8,11 @@ import {
 import { turnoFuturoActivo } from '../../domain/booking';
 import type { Politica } from '../../domain/policy';
 import { aLocal, type Fecha, type Hora } from '../../domain/time';
-import { guardarPropuesta } from '../../conversation/state';
+import {
+  guardarHorariosOfrecidos,
+  guardarMudanza,
+  guardarPropuesta,
+} from '../../conversation/state';
 import {
   buscarDisponibilidad,
   MAX_HORARIOS_OFRECIDOS,
@@ -119,8 +123,10 @@ export interface TurnoVigente {
 /**
  * La hora que el cliente escribió y el horario de la grilla que tenía al lado,
  * cuando le estaba apuntando a uno (RF-2.9, T52d). Las dos cosas juntas porque
- * el mensaje nombra las dos: *"a las 09:30 no arranco, lo más cerca que tengo
- * es mañana a las 09:20"*. `null` cuando no hay nada que proponer, y el cliente
+ * el mensaje nombra las dos: *"lo más cerca de las 09:30 que tengo es mañana a
+ * las 09:20"* (la frase cambió en T52g: la vieja afirmaba que a esa hora no
+ * abría, y eso solo era cierto antes de la apertura). `null` cuando no hay nada
+ * que proponer, y el cliente
  * lee lo que hay como siempre.
  */
 export interface AlQueApuntaba {
@@ -421,6 +427,51 @@ export async function prepararTurno(
 
   if (vigente !== null) {
     await olvidarPropuesta(db, contexto.conversacionId);
+
+    // **Acá se anota la mudanza** (T52f). Es el instante exacto en que el
+    // sistema se entera de que el cliente quiso otro horario teniendo uno, y
+    // es por donde pasaron las dos conversaciones que terminaron mal. Si no
+    // quedara escrito, la intención viajaría solo adentro del modelo a lo
+    // largo de cuatro llamadas, y entre la cancelación y el turno siguiente
+    // hay un turno de conversación donde se pierde.
+    //
+    // Con el `inicio` ilegible **no se escribe nada**: una mudanza a medio
+    // escribir le ofrecería al cliente preparar un horario que nadie puede
+    // leer. Ese caso sigue por el camino de abajo, que ya lo contempla.
+    //
+    // Y **solo si ese horario se podría tomar de verdad**. `YA_TIENE_TURNO`
+    // corta antes de mirar la grilla, así que hasta acá llega cualquier cosa:
+    // en la relectura del 2026-11-19 llegó un *"a las 13?"*, que en esta
+    // agenda no existe —los turnos de la mañana terminan a las 12:00—, se
+    // guardó igual, y el mensaje de la cancelación terminó ofreciendo **las
+    // 13:00**. Prometer un horario que la grilla no tiene es inventar
+    // disponibilidad, que es lo que no se hace nunca.
+    //
+    // Cuando no se puede tomar, la de antes **queda como estaba** en vez de
+    // borrarse: es la última intención que el sistema sí supo validar, y
+    // borrarla dejaría la cancelación sin nada que ofrecer, que es el agujero
+    // que esta tarea vino a tapar.
+    const queria = new Date(argumentos.inicio);
+    if (!Number.isNaN(queria.getTime())) {
+      const revisionDeLaMudanza = revisarInicio({
+        inicio: queria,
+        servicio: datos.agenda,
+        ocupados: await bloquesDelCandidato(db, contexto.barberiaId, queria, datos),
+        parametros: datos.parametros,
+        ahora: contexto.ahora,
+      });
+
+      if (revisionDeLaMudanza.ofrecible) {
+        await guardarMudanza(db, contexto.conversacionId, {
+          servicioId: datos.servicio.id,
+          inicio: queria,
+          nombreTercero: argumentos.nombre_tercero ?? null,
+          turnoId: vigente.id,
+          expiraEn: new Date(contexto.ahora.getTime() + HORAS_PARA_CONFIRMAR * HORA_MS),
+        });
+      }
+    }
+
     const local = aLocal(vigente.inicio, datos.zona);
 
     return {
@@ -487,18 +538,30 @@ export async function prepararTurno(
       preferenciaDeAlternativas(local, porque),
     );
 
+    const apuntaba = leApuntaba({
+      pedido: inicio,
+      pedida: local.hora,
+      porque,
+      alternativas,
+      parametros: datos.parametros,
+    });
+
+    // La hora de al lado **queda escrita** (T52f, viene de T52e). El mensaje
+    // que la propone no lista las alternativas, así que lo último que el
+    // cliente vio es esa hora y nada más: `horariosOfrecidos` tiene que decir
+    // eso y no la tanda que `alternativasA` acaba de guardar. Sin esto, el
+    // sistema no sabe que prometió nada —se midió: el modelo prepara 4 de 7
+    // veces y las otras se desdice— y el atajo del botón no puede cotejarla.
+    if (apuntaba !== null) {
+      await guardarHorariosOfrecidos(db, contexto.conversacionId, [apuntaba.horario.inicio]);
+    }
+
     return {
       resultado: 'SLOT_NO_VALIDO',
       porque,
       servicio: datos.servicio,
       horarios: alternativas,
-      alQueApuntaba: leApuntaba({
-        pedido: inicio,
-        pedida: local.hora,
-        porque,
-        alternativas,
-        parametros: datos.parametros,
-      }),
+      alQueApuntaba: apuntaba,
     };
   }
 
@@ -511,6 +574,11 @@ export async function prepararTurno(
     expiraEn,
     nombreTercero,
   });
+
+  // La mudanza terminó: el horario nuevo ya tiene su resumen esperando el sí
+  // (T52f). Dejarla viva haría que la próxima cancelación —la que sea— le
+  // ofreciera preparar esto de nuevo.
+  await guardarMudanza(db, contexto.conversacionId, null);
 
   return {
     resultado: 'ok',

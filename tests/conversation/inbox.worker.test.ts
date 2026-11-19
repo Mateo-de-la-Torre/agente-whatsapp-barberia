@@ -4,11 +4,13 @@ import { anotarEnBandeja, leerPendientes } from '../../src/conversation/bandeja'
 import {
   cerrarWorkerBandeja,
   crearWorkerBandeja,
+  hayQueEsperar,
   manejarJob,
   procesarBandeja,
+  TOPE_JUNTAR_MS,
   type PuertosDeLaBandeja,
 } from '../../src/conversation/inbox.worker';
-import { cerrarColaBandeja, encolar } from '../../src/conversation/inbox.queue';
+import { cerrarColaBandeja, encolar, VENTANA_JUNTAR_MS } from '../../src/conversation/inbox.queue';
 import { leerHistorial } from '../../src/conversation/historial';
 import { liberarLock, tomarLock } from '../../src/conversation/lock';
 import { redis } from '../../src/db/redis';
@@ -32,7 +34,7 @@ const BARBERIA = `${PREFIJO}brb`;
 const TELEFONO = '543415556001';
 const clave = (telefono = TELEFONO): ClaveConversacion => ({ barberiaId: BARBERIA, telefono });
 
-const base = { phoneNumberId: '111', telefono: TELEFONO };
+const base = { phoneNumberId: '111', telefono: TELEFONO, enviadoEn: null };
 
 function texto(waMessageId: string, cuerpo = 'hola'): MensajeEntranteNormalizado {
   return { ...base, waMessageId, tipo: 'texto', texto: cuerpo } as MensajeEntranteNormalizado;
@@ -41,6 +43,28 @@ function texto(waMessageId: string, cuerpo = 'hola'): MensajeEntranteNormalizado
 /** Una respuesta de botón, que es la que trae el `id` que resuelve T45. */
 function boton(waMessageId: string, idRespuesta: string): MensajeEntranteNormalizado {
   return { ...base, waMessageId, tipo: 'boton', idRespuesta, titulo: 'lo que vio' };
+}
+
+/**
+ * Corre el reloj de lo pendiente para atrás, como si el job recién despertara.
+ *
+ * En producción el job siempre llega **después** de la ventana, porque sale a la
+ * cola con cuatro segundos de `delay`. Acá los mensajes se anotan y se atiende
+ * en el mismo milisegundo, así que sin esto todos los tests cazarían la ventana
+ * abierta. Envejecer el pendiente es más fiel que apagar la espera: lo que se
+ * prueba sigue siendo el código de producción.
+ */
+async function comoSiYaHubieraEsperado(c: ClaveConversacion = clave()): Promise<void> {
+  const k = `pend:${c.barberiaId}:${c.telefono}`;
+  const crudos = await redis.lrange(k, 0, -1);
+  if (crudos.length === 0) return;
+
+  const viejos = crudos.map((crudo) => {
+    const pendiente = JSON.parse(crudo) as Record<string, unknown>;
+    return JSON.stringify({ ...pendiente, recibidoEn: Date.now() - VENTANA_JUNTAR_MS });
+  });
+  await redis.del(k);
+  await redis.rpush(k, ...viejos);
 }
 
 /** Un ciclo que no hace nada, y anota con qué lo llamaron. */
@@ -332,12 +356,157 @@ describe('inbox.worker.ts', () => {
     });
   });
 
+  describe('hayQueEsperar: la ventana que junta los mensajes seguidos', () => {
+    const AHORA = 1_700_000_000_000;
+
+    /** Un pendiente recibido tantos milisegundos antes de `AHORA`. */
+    function recibidoHace(ms: number) {
+      return { waMessageId: `wamid.${ms}`, sesionNueva: false, recibidoEn: AHORA - ms };
+    }
+
+    it('sin pendientes no hay nada que esperar', () => {
+      expect(hayQueEsperar([], AHORA)).toBe(false);
+    });
+
+    it('con un mensaje de hace un segundo, espera', () => {
+      expect(hayQueEsperar([recibidoHace(1_000)], AHORA)).toBe(true);
+    });
+
+    // El borde exacto: a los cuatro segundos justos la ventana ya se cumplió.
+    // Es el momento en que despierta el job de ese mismo mensaje, así que un `>`
+    // en vez de un `>=` acá lo haría dormirse para siempre.
+    it('a los cuatro segundos justos ya no espera', () => {
+      expect(hayQueEsperar([recibidoHace(VENTANA_JUNTAR_MS)], AHORA)).toBe(false);
+    });
+
+    it('con uno viejo y uno de hace un segundo, espera: el cliente sigue escribiendo', () => {
+      expect(hayQueEsperar([recibidoHace(3_000), recibidoHace(1_000)], AHORA)).toBe(true);
+    });
+
+    it('el orden de la lista no cambia la decisión', () => {
+      expect(hayQueEsperar([recibidoHace(1_000), recibidoHace(3_000)], AHORA)).toBe(true);
+    });
+
+    // El tope, que es lo único que protege al que escribe sin parar: cada
+    // mensaje nuevo corre la ventana, y sin esto no recibiría respuesta nunca.
+    it('pasado el tope contesta igual, aunque siga escribiendo', () => {
+      const pendientes = [recibidoHace(TOPE_JUNTAR_MS + 1), recibidoHace(500)];
+      expect(hayQueEsperar(pendientes, AHORA)).toBe(false);
+    });
+
+    it('en el tope justo también contesta', () => {
+      const pendientes = [recibidoHace(TOPE_JUNTAR_MS), recibidoHace(500)];
+      expect(hayQueEsperar(pendientes, AHORA)).toBe(false);
+    });
+
+    // La prueba de que el tope está **arriba** de la ventana, y no es un detalle:
+    // con los dos números iguales este caso contesta en vez de esperar y el
+    // reinicio de la decisión (a) deja de existir, porque el primer job se
+    // despierta justo cuando el más viejo cumple el tope. Lo que queda ahí es
+    // una espera fija desde el primer mensaje, que es lo que se descartó.
+    it('un mensaje nuevo encima de uno que ya cumplió la ventana sigue esperando', () => {
+      const pendientes = [recibidoHace(VENTANA_JUNTAR_MS), recibidoHace(1_000)];
+      expect(hayQueEsperar(pendientes, AHORA)).toBe(true);
+    });
+
+    it('un milisegundo antes del tope todavía espera', () => {
+      const pendientes = [recibidoHace(TOPE_JUNTAR_MS - 1), recibidoHace(500)];
+      expect(hayQueEsperar(pendientes, AHORA)).toBe(true);
+    });
+
+    // Los pendientes que quedaron en Redis de antes del despliegue no tienen
+    // hora, y por algo que no se puede medir no se espera: un mensaje sin
+    // respuesta rompe RNF-2.
+    it('un pendiente sin hora no se espera', () => {
+      expect(hayQueEsperar([{ waMessageId: 'wamid.viejo', sesionNueva: true }], AHORA)).toBe(false);
+    });
+
+    it('con uno sin hora y uno reciente, deciden los que tienen hora', () => {
+      const pendientes = [{ waMessageId: 'wamid.viejo', sesionNueva: true }, recibidoHace(1_000)];
+      expect(hayQueEsperar(pendientes, AHORA)).toBe(true);
+    });
+  });
+
   describe('el job de BullMQ', () => {
+    prueba('un job que llega con la ventana abierta no corre el ciclo todavía', async () => {
+      // El mensaje recién entró, así que el cliente puede estar escribiendo otro.
+      // El job vuelve **sin tirar**: no hay nada que reintentar, porque el job
+      // del último mensaje es el que va a atender el lote entero.
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+
+      await expect(manejarJob(clave(), puertos(correrCiclo))).resolves.toBeUndefined();
+
+      expect(correrCiclo).not.toHaveBeenCalled();
+      // Y el mensaje sigue pendiente: no se perdió, lo atiende el que viene.
+      expect(await leerPendientes(clave())).toHaveLength(1);
+    });
+
+    prueba('con la ventana cumplida, el mismo job corre el ciclo', async () => {
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+      await comoSiYaHubieraEsperado();
+
+      await manejarJob(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo).toHaveBeenCalledTimes(1);
+      expect(await leerPendientes(clave())).toHaveLength(0);
+    });
+
+    prueba('al ciclo le llega la hora del último mensaje, no la del primero', async () => {
+      // La misma regla que el `idRespuesta`: lo que vale es lo último que el
+      // cliente hizo. Con la del primero, un lote que arranca con un mensaje
+      // viejo y termina con uno fresco se contestaría como atrasado —y al
+      // revés, que es peor: el cliente está acá ahora.
+      const viejo = new Date('2026-11-12T17:24:40.000Z');
+      const fresco = new Date('2026-11-17T17:24:40.000Z');
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), { ...texto('wamid.w1'), enviadoEn: viejo });
+      await anotarEnBandeja(clave(), { ...texto('wamid.w2'), enviadoEn: fresco });
+      await comoSiYaHubieraEsperado();
+
+      await manejarJob(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ enviadoEn: fresco }),
+      );
+    });
+
+    prueba('un mensaje sin la hora de Meta le llega al ciclo como `null`', async () => {
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1'));
+      await comoSiYaHubieraEsperado();
+
+      await manejarJob(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ enviadoEn: null }),
+      );
+    });
+
+    prueba('dos mensajes seguidos terminan en una sola respuesta', async () => {
+      // El caso que T52c vino a arreglar, con la ventana puesta: el 2026-11-12
+      // *"a okey"* y *"entonces para el de las 14:00 del sábado"* recibieron dos
+      // respuestas, la primera a medias.
+      const correrCiclo = cicloFalso();
+      await anotarEnBandeja(clave(), texto('wamid.w1', 'a okey'));
+      await anotarEnBandeja(clave(), texto('wamid.w2', 'entonces para el de las 14:00'));
+      await comoSiYaHubieraEsperado();
+
+      await manejarJob(clave(), puertos(correrCiclo));
+      await manejarJob(clave(), puertos(correrCiclo));
+
+      expect(correrCiclo).toHaveBeenCalledTimes(1);
+    });
+
     prueba('un job ocupado se rechaza, para que la cola lo reintente', async () => {
       // Es lo único que hace que el mensaje del segundo no se pierda: BullMQ
       // reintenta lo que falla, y para entonces el otro ciclo ya terminó.
       const correrCiclo = cicloFalso();
       await anotarEnBandeja(clave(), texto('wamid.w1'));
+      await comoSiYaHubieraEsperado();
       const token = await tomarLock(clave());
 
       await expect(manejarJob(clave(), puertos(correrCiclo))).rejects.toThrow(/ocupada/i);
@@ -361,7 +530,12 @@ describe('inbox.worker.ts', () => {
         await encolar(clave());
 
         await vi.waitFor(() => expect(correrCiclo).toHaveBeenCalledTimes(1), {
-          timeout: 5000,
+          // Arriba de la ventana de T52c, o el job todavía no se despertó. Sale de
+          // la constante y no de un número a mano: el día que la ventana cambie,
+          // estos tres tienen que seguirla. Medido, el job despierta a los
+          // 10,16 s: el aire de más es para que un worker ocupado no lo vuelva
+          // intermitente.
+          timeout: VENTANA_JUNTAR_MS + 10_000,
           interval: 50,
         });
         expect(correrCiclo).toHaveBeenCalledWith(
@@ -396,7 +570,12 @@ describe('inbox.worker.ts', () => {
 
         // El segundo ciclo arranca con el primero todavía trabado.
         await vi.waitFor(() => expect(correrCiclo).toHaveBeenCalledTimes(2), {
-          timeout: 5000,
+          // Arriba de la ventana de T52c, o el job todavía no se despertó. Sale de
+          // la constante y no de un número a mano: el día que la ventana cambie,
+          // estos tres tienen que seguirla. Medido, el job despierta a los
+          // 10,16 s: el aire de más es para que un worker ocupado no lo vuelva
+          // intermitente.
+          timeout: VENTANA_JUNTAR_MS + 10_000,
           interval: 50,
         });
         soltar();
@@ -422,7 +601,12 @@ describe('inbox.worker.ts', () => {
         await cerrarWorkerBandeja();
 
         await vi.waitFor(async () => expect(await clientes()).toBe(base), {
-          timeout: 5000,
+          // Arriba de la ventana de T52c, o el job todavía no se despertó. Sale de
+          // la constante y no de un número a mano: el día que la ventana cambie,
+          // estos tres tienen que seguirla. Medido, el job despierta a los
+          // 10,16 s: el aire de más es para que un worker ocupado no lo vuelva
+          // intermitente.
+          timeout: VENTANA_JUNTAR_MS + 10_000,
           interval: 50,
         });
       },

@@ -64,6 +64,7 @@ describe('Barberia', () => {
     ['pctPenalidadNoShow', 100],
     ['horasDerivacion', 12],
     ['maxRepreguntas', 10],
+    ['atrasoMaximoMin', 10],
   ])('%s es configurable por barbería, con %i de valor por defecto', (campo, porDefecto) => {
     expect(barberia).toMatch(new RegExp(`${campo}\\s+Int\\s+@default\\(${porDefecto}\\)`));
   });

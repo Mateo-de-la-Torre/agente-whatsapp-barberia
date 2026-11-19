@@ -1,4 +1,4 @@
-import type { PropuestaPendiente } from '../conversation/state';
+import type { MudanzaPendiente, PropuestaPendiente } from '../conversation/state';
 import { type Politica, textoPolitica } from '../domain/policy';
 import { aLocal, type InstanteLocal } from '../domain/time';
 
@@ -107,10 +107,23 @@ export function armarSystemPrompt(datos: {
   propuesta?: PropuestaPendiente | null;
   /** `Conversacion.turnoOfrecido`: ya se le ofreció y no avanzó (RF-6.10). */
   turnoOfrecido?: boolean;
+  /** La mudanza a medio hacer: se canceló el viejo y falta preparar el nuevo (T52f). */
+  mudanza?: MudanzaPendiente | null;
+  /**
+   * Quién está escribiendo, si se sabe (T52j).
+   *
+   * Entra como objeto y no como `string | null` suelto para poder distinguir
+   * tres estados que no son lo mismo: el cliente tiene nombre, el cliente no
+   * tiene nombre, y **nadie pasó el dato** —el lote de T51, que mide el mapeo
+   * sin conversación—. Los dos primeros van al prompt con palabras distintas;
+   * el tercero no agrega bloque.
+   */
+  cliente?: { nombre: string | null };
 }): string {
   const { barberia, servicios, ahora } = datos;
   const local = aLocal(ahora, barberia.zonaHoraria);
   const esperando = textoPropuesta(datos.propuesta ?? null, { barberia, servicios, ahora });
+  const mudando = textoMudanza(datos.mudanza ?? null, { barberia, servicios, ahora });
 
   return [
     `Sos el asistente de WhatsApp de ${barberia.nombre}, en ${barberia.direccion}. Los clientes ` +
@@ -129,6 +142,8 @@ export function armarSystemPrompt(datos: {
       'las herramientas aunque te parezca lejano, que el sistema le contesta con el límite ' +
       'exacto.',
 
+    textoDelCliente(datos.cliente),
+
     servicios.length === 0 ? SIN_SERVICIOS : listaDeServicios(servicios),
 
     `CANCELACIONES\n${textoPolitica(barberia)}\n` +
@@ -137,9 +152,18 @@ export function armarSystemPrompt(datos: {
 
     'CÓMO TRABAJÁS\n' +
       '- Español rioplatense, cordial y directo. Frases cortas, de vos, sin tono de call ' +
-      'center y sin pedirle que memorice comandos.\n' +
+      'center y sin pedirle que memorice comandos. **Ni una palabra en inglés**, tampoco ' +
+      'suelta: ni una muletilla, ni un conector, ni para arrancar una frase. No alcanza ' +
+      'con que el mensaje esté en castellano —una sola palabra ajena ya suena a traducción ' +
+      'y el cliente deja de estar hablando con la barbería del barrio.\n' +
       '- Preguntá solo lo que falte y de a una cosa por mensaje. Un mensaje con tres preguntas ' +
       'juntas hace que el cliente abandone.\n' +
+      '- Si al final de la conversación hay dos o más mensajes suyos seguidos, sin ninguna ' +
+      'respuesta tuya en el medio, tratalos como **un solo mensaje partido en pedazos**: en ' +
+      'WhatsApp la gente escribe como habla, se corrige y agrega. Leelos todos y contestá ' +
+      '**una sola vez**. Si el último precisa o cambia lo anterior, vale el último: es lo que ' +
+      'terminó pidiendo. Contestarle solo al primero lo deja repitiéndote algo que ya te dijo, ' +
+      'y contestarle uno por uno le llena la pantalla de mensajes tuyos.\n' +
       '- Contestá lo que te preguntó antes de ofrecerle nada. Si preguntó algo —cuánto ' +
       'sale, hasta qué hora trabajás, si hacés tal cosa—, eso va primero y con sus ' +
       'palabras; los horarios vienen después, y solo si hacen falta. **Mandarle horarios ' +
@@ -154,7 +178,10 @@ export function armarSystemPrompt(datos: {
       'palabra es más rápida que una lista de opciones, y si era otro te lo va a decir. Esto ' +
       'es para cuando no nombró **ningún** servicio: si nombró algo que le cabe a varios de ' +
       'la lista, no le preguntes nada y seguí con el más simple. Si no te dijo **ni el día ' +
-      'ni el servicio**, ahí sí preguntale.\n' +
+      'ni el servicio**, pedile el día **nombrando el primero de la lista dentro de esa ' +
+      'misma pregunta**: así es **una sola** pregunta y no dos, y si quería otro servicio te ' +
+      'lo va a decir. Preguntárselo aparte lo obliga a acordarse de una lista que no tiene ' +
+      'delante, y dos preguntas juntas son las que lo hacen abandonar.\n' +
       '- Escribís dentro de WhatsApp, que no entiende Markdown: un `**texto**` le llega al ' +
       'cliente con los cuatro asteriscos a la vista, y lo mismo pasa con `##` y con los links ' +
       'entre corchetes. Para resaltar un precio o una hora, la negrita de WhatsApp es un solo ' +
@@ -192,7 +219,10 @@ export function armarSystemPrompt(datos: {
       'turno, no le vuelvas a preguntar ni le repitas el mismo aviso. Mirá la conversación ' +
       'antes de contestar: si el aviso del cargo ya está ahí arriba, lo que falta es cancelar. ' +
       'Repetírselo lo deja dando vueltas con el turno todavía en pie, que es lo contrario ' +
-      'de lo que vino a hacer.\n' +
+      'de lo que vino a hacer. **Pero un mensaje que repite o reclama lo que ya pedía no ' +
+      'es un sí**: el que insiste con *“te dije que lo quiero cambiar”* te está apurando, no ' +
+      'confirmando. El sí es corto y contesta la pregunta. Ante la duda, volvé a preguntar: ' +
+      'cancelar borra algo que el cliente ya tiene y eso no se deshace.\n' +
       '- Si quiere cambiar el día o la hora de un turno que ya tiene, el orden importa: ' +
       'primero fijate que el horario nuevo exista, después cancelale el que tiene —avisándole ' +
       'el cargo si corresponde y esperando el sí— y recién ahí preparale el nuevo. Al revés se ' +
@@ -201,10 +231,51 @@ export function armarSystemPrompt(datos: {
 
     esperando,
 
+    mudando,
+
     datos.turnoOfrecido === true ? YA_SE_LE_OFRECIO : null,
   ]
     .filter((bloque): bloque is string => bloque !== null)
     .join('\n\n');
+}
+
+/**
+ * La mudanza a medio hacer: el turno viejo ya se canceló y falta preparar el
+ * nuevo (T52f).
+ *
+ * Es la otra mitad del arreglo. El texto de la cancelación pregunta *“¿te
+ * preparo el del viernes a las 12:00?”*, y esto es lo que hace que el modelo
+ * **sepa qué preparar cuando el cliente diga que sí**: sin el bloque, ese sí
+ * llega a un modelo que no sabe de qué se habla, porque entre las dos mitades
+ * hubo un turno de conversación entero.
+ *
+ * Se omite en los mismos tres casos que la propuesta y por el mismo motivo —no
+ * invitar al modelo a ofrecer algo que no se puede tomar—: sin mudanza, con
+ * una vencida, y si el servicio ya no está en la lista porque el barbero lo
+ * dio de baja en el medio.
+ */
+function textoMudanza(
+  mudanza: MudanzaPendiente | null,
+  datos: { barberia: BarberiaDelPrompt; servicios: ServicioDelPrompt[]; ahora: Date },
+): string | null {
+  if (mudanza === null) return null;
+  if (mudanza.expiraEn.getTime() <= datos.ahora.getTime()) return null;
+
+  const servicio = datos.servicios.find((candidato) => candidato.id === mudanza.servicioId);
+  if (servicio === undefined) return null;
+
+  const local = aLocal(mudanza.inicio, datos.barberia.zonaHoraria);
+  const paraQuien = mudanza.nombreTercero === null ? '' : ` Es para ${mudanza.nombreTercero}.`;
+
+  return (
+    'UN CAMBIO A MEDIO HACER\n' +
+    `El cliente está moviendo su turno: quiere ${servicio.nombre} el ` +
+    `${fechaEnPalabras(local)} a las ${local.hora}, y el turno que tenía **ya se canceló**.` +
+    `${paraQuien} Falta la última mitad: **el turno nuevo todavía no existe**.\n` +
+    'Si dice que sí —“dale”, “sí”, “preparalo”—, llamá a `preparar_turno` con ese servicio y ' +
+    'ese horario. Si en cambio pide otro día u otra hora, buscá de nuevo: lo viejo ya no ' +
+    'está y **no puede quedarse sin ninguno**.'
+  );
 }
 
 /**
@@ -258,6 +329,48 @@ const YA_SE_LE_OFRECIO =
   'UN TURNO QUE YA LE OFRECISTE\n' +
   'En esta conversación ya le ofreciste avanzar a un turno y no avanzó. **No vuelvas a ' +
   'ofrecérselo**: contestale lo que pregunte y nada más. Si lo pide él, seguí normal.';
+
+/**
+ * Quién le escribe, para que el modelo no tenga que adivinarlo (T52j).
+ *
+ * Existe porque el dato llegaba hasta la puerta del modelo y se quedaba
+ * afuera: el ciclo lo tiene y los ejecutores lo usan —`confirmar_turno` decide
+ * con él si pedir el nombre—, pero el prompt no lo recibía. Medido el
+ * 2026-11-18: el agente confirmó un turno sin pedir el nombre porque lo tenía,
+ * y medio minuto después dijo que no lo tenía registrado.
+ *
+ * **Sin nombrar herramientas**, como todo este archivo: cuándo guardar un
+ * nombre lo dice la descripción de la herramienta (T32), no esto.
+ *
+ * `undefined` devuelve `null` y no un bloque vacío: quien llama sin
+ * cliente —el lote de T51— no está diciendo que no tenga nombre, está
+ * diciendo que no hay conversación.
+ */
+function textoDelCliente(cliente: { nombre: string | null } | undefined): string | null {
+  // `null` y no cadena vacía: el armado de abajo filtra los nulos, así que una
+  // cadena vacía dejaría un bloque en blanco en el medio del prompt.
+  if (cliente === undefined) return null;
+
+  if (cliente.nombre === null || cliente.nombre.trim() === '') {
+    return (
+      'QUIÉN TE ESCRIBE\n' +
+      'Todavía no sabés cómo se llama: no lo tenés guardado. No lo saludes con un nombre ni ' +
+      'des por hecho que ya te lo dijo. **Y no se lo preguntes de entrada**: el nombre hace ' +
+      'falta recién cuando se toma el turno, y para entonces el sistema te lo va a pedir solo. ' +
+      'Arrancar pidiéndole el nombre a alguien que vino a sacar un turno convierte el saludo en ' +
+      'un formulario. Si te lo dice, guardalo.'
+    );
+  }
+
+  return (
+    'QUIÉN TE ESCRIBE\n' +
+    `Se llama ${cliente.nombre.trim()}, y ya lo tenés guardado. Saludá por su **primer ` +
+    'nombre** la primera vez que le contestes. **No le preguntes cómo se llama ni le digas ' +
+    'que no lo tenés registrado**: ya te lo dio, y pedirle de nuevo algo que ya dio es lo que ' +
+    'convierte la conversación en un formulario. Si te pide cambiarlo o te corrige, guardá el ' +
+    'nuevo.'
+  );
+}
 
 const SIN_SERVICIOS =
   'SERVICIOS\n' +
