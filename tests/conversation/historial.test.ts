@@ -535,5 +535,61 @@ describe('historial.ts', () => {
 
       expect(await redis.ttl(claveDe(clave))).toBeGreaterThan(TTL_HISTORIAL_SEGUNDOS - 60);
     });
+
+    /**
+     * T52n: los datos que respaldan el texto ante el modelo. Lo que se prueba
+     * acá es sobre todo el **despliegue**: cuando esto salga a producción hay
+     * conversaciones en curso con entradas escritas sin el campo, y vencen
+     * recién 48 h después.
+     */
+    pruebaConRedis('los datos dan la vuelta completa', async () => {
+      const clave = nuevaClave();
+      await agregarDelCliente(clave, { texto: 'tengo turno?', waMessageId: nuevoWamid() });
+      await agregarLlamada(clave, {
+        funcion: 'consultar_turno',
+        argumentos: {},
+        resultado: 'TURNO_ACTIVO',
+        texto: 'Tenés Corte de pelo el sábado a las 09:20.',
+        datos: { turno: { fecha: '2026-11-21', hora: '09:20', servicio: 'Corte de pelo' } },
+      });
+
+      const { mensajes } = await leerHistorial(clave);
+      const llamada = mensajes[1];
+      if (llamada === undefined || llamada.rol !== 'herramienta') {
+        throw new Error('se esperaba una entrada de herramienta');
+      }
+
+      expect(llamada.datos).toEqual({
+        turno: { fecha: '2026-11-21', hora: '09:20', servicio: 'Corte de pelo' },
+      });
+    });
+
+    pruebaConRedis('una entrada vieja, sin datos, se sigue leyendo igual', async () => {
+      // El caso del despliegue, escrito a mano con la forma de antes de T52n.
+      // Si el esquema la rechazara, `interpretar` la saltearía por ilegible y
+      // esa conversación perdería su contexto en el medio de una charla.
+      const clave = nuevaClave();
+      await redis.rpush(
+        claveDe(clave),
+        JSON.stringify({ rol: 'cliente', texto: 'tengo turno?', en: 1, waMessageId: 'wamid.v' }),
+        JSON.stringify({
+          rol: 'herramienta',
+          funcion: 'consultar_turno',
+          argumentos: {},
+          resultado: 'TURNO_ACTIVO',
+          texto: 'Tenés Corte de pelo el sábado a las 09:20.',
+          en: 2,
+        }),
+      );
+
+      const { mensajes } = await leerHistorial(clave);
+      const llamada = mensajes[1];
+      if (llamada === undefined || llamada.rol !== 'herramienta') {
+        throw new Error('la entrada vieja tendría que seguir siendo legible');
+      }
+
+      expect(llamada.funcion).toBe('consultar_turno');
+      expect(llamada.datos).toBeUndefined();
+    });
   });
 });

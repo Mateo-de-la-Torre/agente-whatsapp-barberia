@@ -76,6 +76,23 @@ const esquemaLlamada = z.object({
   resultado: z.string().min(1),
   /** Lo que se le respondió al cliente después de ejecutar. */
   texto: z.string(),
+  /**
+   * Con qué se respalda ese texto ante el modelo (T52n): los datos con los que
+   * el código lo compuso, que viajan en el `tool_result`.
+   *
+   * **Opcional, y no por prolijidad.** Esta lista vive 48 h en Redis, así que
+   * al desplegar hay conversaciones en curso cuyas entradas se escribieron sin
+   * este campo. Si el esquema las rechazara, `interpretar` las saltearía por
+   * ilegibles y esas conversaciones perderían su contexto en el peor momento:
+   * en el medio. Es el mismo motivo por el que T40 dejó la unión de dos formas
+   * en vez de reemplazar la vieja.
+   *
+   * `record` suelto y no la forma exacta de `DatosDeLaLlamada`, por lo mismo
+   * mirado del otro lado: el día que un ejecutor sume un campo, lo que ya está
+   * escrito en Redis sigue siendo legible. Lo que entra acá lo decide
+   * `datos-de-la-salida.ts`, que es donde está la lista blanca.
+   */
+  datos: z.record(z.string(), z.unknown()).optional(),
   en: z.number().int().positive(),
 });
 
@@ -194,6 +211,8 @@ export async function agregarLlamada(
     argumentos: Record<string, unknown>;
     resultado: string;
     texto: string;
+    /** Lo que respalda el texto ante el modelo (T52n). */
+    datos?: Record<string, unknown>;
   },
 ): Promise<void> {
   await empujar(clave, { rol: 'herramienta', ...llamada, en: Date.now() });

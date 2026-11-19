@@ -410,6 +410,24 @@ describe('la derivación (RF-6.3, RF-6.4)', () => {
   });
 });
 
+describe('lo que respalda el texto ante el modelo (T52n)', () => {
+  // El eslabón que une las dos mitades: la proyección tiene su propio archivo
+  // de tests, pero nada probaba que `componer` la llamara. Es la lección de
+  // T52j —un test del armado no cubre el cableado— puesta del lado del
+  // compositor, que es el único punto donde pasan las ocho funciones.
+  it('componer los llena, y dicen lo mismo que el texto', () => {
+    const mensaje = componer({ resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO }, CONTEXTO);
+
+    expect(mensaje.datos?.turno?.fecha).toBe(TURNO_ACTIVO.fecha);
+    expect(mensaje.datos?.turno?.hora).toBe(TURNO_ACTIVO.hora);
+    expect(mensaje.texto).toContain(TURNO_ACTIVO.hora);
+  });
+
+  it('y no viajan cuando el texto no afirma ningún dato', () => {
+    expect(componer({ resultado: 'SIN_TURNO' }, CONTEXTO).datos).toBeUndefined();
+  });
+});
+
 describe('la cancelación que es media mudanza (T52f)', () => {
   /** El viernes 30 a las 12:00, que es lo que el cliente quiso mover. */
   const QUERIA = new Date('2026-10-30T15:00:00.000Z');

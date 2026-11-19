@@ -6,6 +6,7 @@ import type {
   MensajeParaMandar,
   TarjetaDeContacto,
 } from './mensaje';
+import { datosDeLaSalida } from './datos-de-la-salida';
 import { textoPolitica } from '../domain/policy';
 import { aLocal, aUtc, fechasEntre, type Fecha, type Hora } from '../domain/time';
 import type {
@@ -251,6 +252,13 @@ export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto)
     resultado: salida.resultado,
     texto: aTexto(salida, contexto),
   };
+
+  // Con qué se respalda ese texto ante el modelo (T52n). Se arma acá porque
+  // este es el único punto del ciclo que ve la salida tipada y el texto a la
+  // vez: las ocho ramas del despachador pasan por esta función, así que ningún
+  // ejecutor se queda afuera por olvido. No se le manda al cliente.
+  const datos = datosDeLaSalida(salida);
+  if (datos !== undefined) mensaje.datos = datos;
 
   // Un servicio solo no abre la lista: la pregunta ya lo eligió (RF-6.8).
   if (salida.resultado === 'ok' && 'servicios' in salida && salida.servicios.length > 1) {

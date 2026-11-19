@@ -20,6 +20,8 @@
  * hacerlo antes habría sido la carpeta que nadie pidió.
  */
 
+import type { DatosDeLaLlamada } from './datos-de-la-salida';
+
 /** Una fila de la lista interactiva de servicios. */
 export interface FilaDeLista {
   /** `srv:<id>` — el prefijo que T45 resuelve sin pasar por Claude. */
@@ -94,6 +96,14 @@ export interface ResultadoDeEjecucion {
   resultado: string;
   /** Lo que se le dice al cliente. */
   texto: string;
+  /**
+   * Con qué se respalda ese texto ante el modelo, en el mensaje siguiente
+   * (T52n). No se le manda al cliente: viaja al historial y de ahí al
+   * `tool_result`, para que una fecha compuesta por el código no le aparezca al
+   * modelo como algo que se inventó él. `undefined` cuando el texto no afirma
+   * ningún dato de la base. Ver `datos-de-la-salida.ts`.
+   */
+  datos?: DatosDeLaLlamada;
 }
 
 /**

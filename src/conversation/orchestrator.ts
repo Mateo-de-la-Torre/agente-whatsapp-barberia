@@ -352,6 +352,10 @@ export async function ejecutarCiclo(
         argumentos: decision.argumentos,
         resultado,
         texto,
+        // Con qué se respalda ese texto ante el modelo (T52n): sin esto, en el
+        // mensaje siguiente una fecha que compuso el código le aparece como
+        // algo que se inventó él, y se retracta.
+        datos: mensaje.datos,
       });
     } else {
       await agregarDelAgente(clave, texto);

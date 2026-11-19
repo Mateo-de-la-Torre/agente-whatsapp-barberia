@@ -364,6 +364,74 @@ describe('orchestrator.ts', () => {
       expect(llamada.texto).toContain('Confirmame');
     });
 
+    prueba('y con ellos los datos que respaldan el texto (T52n)', async () => {
+      // El eslabón que T52j dejó como lección: un test del armado no cubre el
+      // cableado. Allá los tests probaban que el prompt ponía el nombre, pero
+      // nada probaba que el cliente del modelo se lo pasara, que era el bug.
+      // Acá se mira lo que **queda guardado**, que es lo que el ciclo siguiente
+      // va a leer para armar el `tool_result`.
+      await llegaUnMensaje('tengo turno?');
+      const agente = agenteQueDecide({
+        tipo: 'funcion',
+        origen: 'claude',
+        funcion: 'consultar_turno',
+        argumentos: {},
+      });
+      const ejecutar: Ejecutor = vi.fn(async () => ({
+        resultado: 'TURNO_ACTIVO',
+        texto: 'Tenés Corte de pelo el sábado a las 09:20.',
+        datos: {
+          turno: {
+            fecha: '2026-11-21',
+            hora: '09:20',
+            servicio: 'Corte de pelo',
+            precio: 17000,
+            duracionMin: 40,
+          },
+        },
+      }));
+
+      await correr({ agente, ejecutar }).resultado;
+
+      const { mensajes } = await leerHistorial(clave());
+      const llamada = mensajes[1];
+      if (llamada === undefined || llamada.rol !== 'herramienta') {
+        throw new Error('se esperaba una entrada de herramienta');
+      }
+      expect(llamada.datos).toEqual({
+        turno: {
+          fecha: '2026-11-21',
+          hora: '09:20',
+          servicio: 'Corte de pelo',
+          precio: 17000,
+          duracionMin: 40,
+        },
+      });
+    });
+
+    prueba('un resultado sin datos no inventa un objeto vacío', async () => {
+      await llegaUnMensaje('tengo turno?');
+      const agente = agenteQueDecide({
+        tipo: 'funcion',
+        origen: 'claude',
+        funcion: 'consultar_turno',
+        argumentos: {},
+      });
+      const ejecutar: Ejecutor = vi.fn(async () => ({
+        resultado: 'SIN_TURNO',
+        texto: 'No te encuentro ningún turno reservado.',
+      }));
+
+      await correr({ agente, ejecutar }).resultado;
+
+      const { mensajes } = await leerHistorial(clave());
+      const llamada = mensajes[1];
+      if (llamada === undefined || llamada.rol !== 'herramienta') {
+        throw new Error('se esperaba una entrada de herramienta');
+      }
+      expect(llamada.datos).toBeUndefined();
+    });
+
     prueba('una respuesta directa sigue yendo como mensaje del agente', async () => {
       await llegaUnMensaje('gracias!');
       const agente = agenteQueDecide({ tipo: 'respuesta', origen: 'claude', texto: 'de nada' });

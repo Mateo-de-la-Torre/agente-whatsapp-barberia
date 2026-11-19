@@ -11,6 +11,7 @@ import {
   type MensajesDeClaude,
 } from '../../src/agent/claude.client';
 import { HERRAMIENTAS, HERRAMIENTAS_POR_NOMBRE } from '../../src/agent/tools';
+import type { EntradaDelHistorial } from '../../src/conversation/historial';
 import type { ContextoDelAgente } from '../../src/conversation/orchestrator';
 
 /**
@@ -615,6 +616,50 @@ describe('las llamadas a herramientas del historial (T40)', () => {
 
   it('un historial de pura herramienta no se puede mandar', () => {
     expect(() => aMensajesDeClaude([LLAMADA])).toThrow(ErrorDeClaude);
+  });
+
+  /**
+   * T52n. El 2026-11-19 el modelo se retractó de un mensaje correcto: el texto
+   * decía *"el sábado a las 09:20"* y el `tool_result` decía solo
+   * `TURNO_ACTIVO`, así que desde adentro del modelo esa fecha aparecía en su
+   * propia boca sin ninguna fuente. Estos dos fijan el respaldo.
+   */
+  describe('los datos que respaldan el texto (T52n)', () => {
+    const CON_DATOS = {
+      rol: 'herramienta',
+      funcion: 'consultar_turno',
+      argumentos: {},
+      resultado: 'TURNO_ACTIVO',
+      texto: 'Tenés Corte de pelo el sábado a las 09:20. 40 min, $17.000.',
+      datos: { turno: { fecha: '2026-11-21', hora: '09:20', servicio: 'Corte de pelo' } },
+      en: 2,
+    } as const;
+
+    function resultadoDe(llamada: EntradaDelHistorial): string {
+      const mensajes = aMensajesDeClaude([
+        { rol: 'cliente', texto: 'tengo turno?', en: 1, waMessageId: 'wamid.1' },
+        llamada,
+        { rol: 'cliente', texto: 'si', en: 3, waMessageId: 'wamid.2' },
+      ]);
+
+      const bloque = (mensajes[2]?.content as Anthropic.ContentBlockParam[])[0];
+      return (bloque as Anthropic.ToolResultBlockParam).content as string;
+    }
+
+    it('el tool_result lleva el código y los datos juntos', () => {
+      const vuelta: unknown = JSON.parse(resultadoDe(CON_DATOS));
+
+      expect(vuelta).toEqual({
+        resultado: 'TURNO_ACTIVO',
+        turno: { fecha: '2026-11-21', hora: '09:20', servicio: 'Corte de pelo' },
+      });
+    });
+
+    // La compatibilidad con lo que ya está escrito en Redis, que vive 48 h: una
+    // entrada sin `datos` tiene que seguir viajando como viajaba.
+    it('sin datos sigue siendo el código pelado', () => {
+      expect(resultadoDe(LLAMADA)).toBe('PROPUESTA');
+    });
   });
 });
 

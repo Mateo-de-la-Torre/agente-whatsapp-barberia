@@ -304,6 +304,12 @@ function ultimoDelCliente(mensajes: EntradaDelHistorial[]): number {
  * El texto va como `assistant` aunque lo haya redactado el ejecutor y no el
  * modelo. Es fiel a lo que el cliente leyó, que es lo que al modelo le sirve
  * saber; el día que `compose.ts` (T41) cambie la redacción, esto no se toca.
+ *
+ * **Fiel a lo que leyó, pero hasta T52n no a de dónde salió.** Mandar solo el
+ * código dejaba al modelo con una fecha concreta en su propia boca y un
+ * `TURNO_ACTIVO` detrás que no la respaldaba, y el 2026-11-19 hizo lo razonable
+ * desde ahí: se retractó de un mensaje correcto. Por eso el `tool_result` ahora
+ * lleva también los datos. Ver `messages/datos-de-la-salida.ts`.
  */
 function aMensajesDeUnaLlamada(llamada: LlamadaDelHistorial, id: string): Anthropic.MessageParam[] {
   const mensajes: Anthropic.MessageParam[] = [
@@ -313,7 +319,7 @@ function aMensajesDeUnaLlamada(llamada: LlamadaDelHistorial, id: string): Anthro
     },
     {
       role: 'user',
-      content: [{ type: 'tool_result', tool_use_id: id, content: llamada.resultado }],
+      content: [{ type: 'tool_result', tool_use_id: id, content: loQueVolvio(llamada) }],
     },
   ];
 
@@ -322,6 +328,23 @@ function aMensajesDeUnaLlamada(llamada: LlamadaDelHistorial, id: string): Anthro
   }
 
   return mensajes;
+}
+
+/**
+ * Lo que la herramienta devolvió, como lo lee el modelo (T52n).
+ *
+ * Sin datos sigue siendo el código pelado —exactamente lo de antes—, y eso no
+ * es solo compatibilidad con lo que ya está escrito en Redis: hay resultados
+ * cuyo texto no afirma ni un dato de la base, y para esos un objeto con una
+ * sola clave sería ruido que el modelo igual tiene que leer.
+ *
+ * Con datos va el código **adentro** del objeto y no al lado, para que el
+ * modelo lea una sola cosa y no tenga que atar dos.
+ */
+function loQueVolvio(llamada: LlamadaDelHistorial): string {
+  if (llamada.datos === undefined) return llamada.resultado;
+
+  return JSON.stringify({ resultado: llamada.resultado, ...llamada.datos });
 }
 
 /**
