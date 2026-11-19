@@ -9,6 +9,7 @@ import type { AvisoAParte, MensajeAlCliente, MensajeParaMandar } from '../messag
 import { textoMensajeAtrasado } from '../messages/compose';
 import { RESULTADO_DERIVADA } from '../agent/executors/derivar';
 import { RESULTADO_ARGUMENTOS_INVALIDOS } from '../agent/executors';
+import { catalogoDelSaludo, type BaseDeBienvenida, type CicloDelSaludo } from './bienvenida';
 import { clasificarRemitente, type BarberiaDelMensaje } from './remitente';
 import { contarYDecidir, type BaseDeRepreguntas } from './repreguntas';
 import {
@@ -51,7 +52,8 @@ import {
 /** Lo único que el ciclo necesita de Prisma. */
 export type BaseDelCiclo = Pick<PrismaClient, 'cliente' | 'conversacion' | 'eventoAgente'> &
   BaseDeTranscripciones &
-  BaseDeRepreguntas;
+  BaseDeRepreguntas &
+  BaseDeBienvenida;
 
 /**
  * Quién tomó la decisión. No hace falta para funcionar: existe para que el
@@ -319,6 +321,16 @@ export async function ejecutarCiclo(
     await enviar(telefono, mensaje);
     respondido = true;
 
+    // La lista de servicios abajo del saludo (T52l). Va **después** de
+    // contestarle porque es el segundo mensaje, y devuelve su texto solo si
+    // salió, para que el historial no diga que se mostró algo que no se mostró.
+    const catalogo = await mandarElCatalogo(db, enviar, telefono, {
+      barberiaId: barberia.id,
+      sesionNueva,
+      respuestaDirecta: decision.tipo === 'respuesta',
+      mensajes,
+    });
+
     // Los tres efectos que **no** son para el cliente, y por eso van acá: el
     // intercambio a Postgres cuando la conversación se derivó (T47), el
     // mensaje que ese ejecutor haya dejado para otro número —hoy, el aviso al
@@ -344,6 +356,11 @@ export async function ejecutarCiclo(
     } else {
       await agregarDelAgente(clave, texto);
     }
+
+    // Y después el catálogo, en el orden en que el cliente los leyó: sin esto,
+    // el modelo no sabría en el mensaje siguiente que los servicios ya están a
+    // la vista, y volvería a pedirle que diga cuál quiere.
+    if (catalogo !== null) await agregarDelAgente(clave, catalogo);
 
     const evento = await registrar(db, {
       barberiaId: barberia.id,
@@ -419,6 +436,35 @@ async function avisarAlOtro(enviar: Enviar, aviso: AvisoAParte | undefined): Pro
     await enviar(aviso.telefono, aviso.mensaje);
   } catch (error) {
     console.warn('[orchestrator] no se le pudo avisar al barbero de la derivación', error);
+  }
+}
+
+/**
+ * La lista de servicios abajo del saludo (T52l): devuelve el texto que salió, o
+ * `null` si este ciclo no llevaba lista o si no se pudo mandar.
+ *
+ * Best-effort, y por el mismo motivo que `volcar`: lo que no puede faltar es la
+ * respuesta. Si la consulta o el envío fallan, el cliente se queda con el
+ * saludo —que es exactamente lo que tenía antes de T52l— y el ciclo sigue
+ * siendo un éxito. Dejarlo propagar le mandaría un "se me complicó algo" a
+ * alguien que ya leyó su respuesta, y haría que el job reintente un mensaje que
+ * ya salió.
+ */
+async function mandarElCatalogo(
+  db: BaseDeBienvenida,
+  enviar: Enviar,
+  telefono: string,
+  ciclo: CicloDelSaludo,
+): Promise<string | null> {
+  try {
+    const catalogo = await catalogoDelSaludo(db, ciclo);
+    if (catalogo === null) return null;
+
+    await enviar(telefono, catalogo);
+    return catalogo.texto;
+  } catch (error) {
+    console.warn('[orchestrator] no se pudo mandar la lista de servicios del saludo', error);
+    return null;
   }
 }
 

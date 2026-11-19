@@ -3,6 +3,7 @@ import type {
   BotonDeRespuesta,
   ListaInteractiva,
   MensajeAlCliente,
+  MensajeParaMandar,
   TarjetaDeContacto,
 } from './mensaje';
 import { textoPolitica } from '../domain/policy';
@@ -317,6 +318,30 @@ function avisoAlBarbero(salida: SalidaDerivar, contexto: ContextoDelTexto): Avis
   ].join('\n\n');
 
   return { telefono: salida.telefonoDelBarbero, mensaje: { texto } };
+}
+
+/**
+ * El catálogo entero como un mensaje suelto: el texto con los precios y la
+ * lista interactiva, que dicen lo mismo (T52l).
+ *
+ * Es el **segundo** mensaje del saludo, el que recibe el cliente que no dijo
+ * qué quiere. No lo decide el modelo ni sale de ningún ejecutor, así que no
+ * entra por `componer`: acá no hay una `SalidaDeUnEjecutor` que traducir, hay
+ * ocho filas de Postgres que ya vienen leídas.
+ *
+ * El texto es **el mismo** que el de `listar_servicios` sin argumentos, y a
+ * propósito: es el que el builder cerró el 2026-11-03 con los ocho precios en
+ * el cuerpo —en una lista de WhatsApp el precio vive detrás del botón, y el
+ * cliente que no toca nada no ve ninguno (RNF-5)—. Escribir otro texto para
+ * decir lo mismo sería un segundo lugar donde arreglar el tono en T54.
+ *
+ * `ofrecerDia` en `false` porque este mensaje **no ofrece ningún turno**: le
+ * muestra lo que hay y le pregunta cuál, así que no gasta la única oferta que
+ * RF-6.10 permite —y menos todavía cuando el mensaje de arriba, el del modelo,
+ * puede haber preguntado ya el día—.
+ */
+export function mensajeDelCatalogo(servicios: ServicioDelCatalogo[]): MensajeParaMandar {
+  return { texto: enCatalogo(servicios, false), lista: listaDeServicios(servicios) };
 }
 
 /**

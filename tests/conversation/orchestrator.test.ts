@@ -12,8 +12,10 @@ import {
   type ContextoDelAgente,
   type DecisionDelAgente,
   type Ejecutor,
+  type Enviar,
   type PuertosDelCiclo,
 } from '../../src/conversation/orchestrator';
+import type { MensajeParaMandar } from '../../src/messages/mensaje';
 import { agenteFalso, ejecutorFalso, FUNCION_FALSA } from '../../src/agent/agente.falso';
 import { textoMensajeAtrasado } from '../../src/messages/compose';
 import {
@@ -44,7 +46,7 @@ let hayRedis = false;
 
 const PREFIJO = 'test-ciclo-';
 const marca = `${PREFIJO}${Date.now()}`;
-const ids = { barberia: '' };
+const ids = { barberia: '', conServicios: '' };
 
 const ADMIN = '543415558001';
 const CLIENTE = '543415558002';
@@ -99,6 +101,7 @@ async function borrarBarberias(barberias: string[]) {
   if (barberias.length === 0) return;
   const where = { barberiaId: { in: barberias } };
   await prisma.eventoAgente.deleteMany({ where });
+  await prisma.servicio.deleteMany({ where });
   await prisma.transcripcionConversacion.deleteMany({ where });
   await prisma.conversacion.deleteMany({ where });
   await prisma.cliente.deleteMany({ where });
@@ -137,11 +140,46 @@ beforeAll(async () => {
       },
     })
   ).id;
+
+  // La segunda barbería existe para T52l: la lista de servicios abajo del
+  // saludo necesita servicios cargados, y la de arriba no tiene ninguno a
+  // propósito —el resto del archivo prueba la plomería con ejecutores falsos—.
+  ids.conServicios = (
+    await prisma.barberia.create({
+      data: {
+        nombre: 'ciclo con servicios',
+        telefono: `${marca}-con-servicios`,
+        whatsappPhoneNumberId: `${marca}-con-servicios`,
+        telefonoAdmin: ADMIN,
+        direccion: 'Funes',
+        servicios: {
+          create: [
+            {
+              nombre: 'Corte de pelo',
+              nombreCorto: 'Corte de pelo',
+              categoria: 'Cortes de pelo',
+              precio: 17000,
+              duracionMin: 40,
+              orden: 0,
+            },
+            {
+              nombre: 'Afeitado de barba',
+              nombreCorto: 'Afeitado de barba',
+              categoria: 'Emprolijamiento de barba',
+              precio: 9000,
+              duracionMin: 30,
+              orden: 1,
+            },
+          ],
+        },
+      },
+    })
+  ).id;
 }, 30000);
 
 beforeEach(async () => {
   if (hayBase) {
-    const where = { barberiaId: ids.barberia };
+    const where = { barberiaId: { in: [ids.barberia, ids.conServicios] } };
     await prisma.eventoAgente.deleteMany({ where });
     await prisma.transcripcionConversacion.deleteMany({ where });
     await prisma.conversacion.deleteMany({ where });
@@ -158,7 +196,7 @@ afterEach(() => {
 });
 
 afterAll(async () => {
-  if (hayBase) await borrarBarberias([ids.barberia]);
+  if (hayBase) await borrarBarberias([ids.barberia, ids.conServicios]);
   await prisma.$disconnect();
   if (hayRedis) redis.disconnect();
 });
@@ -1118,6 +1156,137 @@ describe('orchestrator.ts', () => {
       expect((await resultado).tipo).toBe('error');
       expect(enviar).toHaveBeenCalledTimes(1);
       expect((await eventos())[0]?.resultado).toBe('ERROR_INTERNO');
+    });
+  });
+
+  describe('la lista de servicios abajo del saludo (T52l)', () => {
+    /**
+     * Otro número y otra barbería: acá los servicios están cargados, y el resto
+     * del archivo prueba la plomería contra una barbería sin ninguno.
+     */
+    const OTRO = '543415558009';
+    const SALUDO = 'Hola! ¿Para qué día querés el turno?';
+
+    const claveDeAca = () => ({ barberiaId: ids.conServicios, telefono: OTRO });
+
+    /** Un envío que guarda lo que salió, en orden. */
+    function envioEspia(): { enviar: Enviar; salieron: MensajeParaMandar[] } {
+      const salieron: MensajeParaMandar[] = [];
+      return {
+        salieron,
+        enviar: async (_telefono, mensaje) => {
+          salieron.push(mensaje);
+        },
+      };
+    }
+
+    async function correrAca(
+      sobre: Partial<PuertosDelCiclo> = {},
+      entrada: { texto?: string; sesionNueva?: boolean } = {},
+    ) {
+      await agregarDelCliente(claveDeAca(), {
+        texto: entrada.texto ?? 'hola',
+        waMessageId: `wamid.${marca}-${Date.now()}`,
+      });
+
+      return ejecutarCiclo(
+        {
+          db: prisma,
+          agente: agenteQueDecide({ tipo: 'respuesta', origen: 'claude', texto: SALUDO }),
+          ejecutar: ejecutorFalso(),
+          enviar: vi.fn(async () => {}),
+          ...sobre,
+        },
+        { id: ids.conServicios, telefonoAdmin: ADMIN, zonaHoraria: ZONA },
+        {
+          telefono: OTRO,
+          sesionNueva: entrada.sesionNueva ?? true,
+          idRespuesta: null,
+          ahora: AHORA,
+          atraso: null,
+        },
+      );
+    }
+
+    prueba('al saludo le sigue la lista, y son dos mensajes de verdad', async () => {
+      const { enviar, salieron } = envioEspia();
+
+      const resultado = await correrAca({ enviar });
+
+      expect(resultado.tipo).toBe('respondido');
+      expect(salieron).toHaveLength(2);
+      // El orden importa: la lista va **abajo**, no arriba.
+      expect(salieron[0]?.texto).toBe(SALUDO);
+      // Y el segundo lleva las dos cosas: los precios en el cuerpo (RNF-5) y la
+      // lista interactiva con las filas que resuelve el atajo de T45.
+      expect(salieron[1]?.texto).toContain('$17.000');
+      expect(salieron[1]?.lista?.secciones.flatMap((seccion) => seccion.filas)).toHaveLength(2);
+    });
+
+    prueba('los dos quedan en el historial, en el orden en que los leyó', async () => {
+      // Sin esto el modelo no sabría, en el mensaje siguiente, que los
+      // servicios ya están a la vista, y volvería a pedirle que diga cuál.
+      const { enviar, salieron } = envioEspia();
+
+      await correrAca({ enviar });
+
+      const { mensajes } = await leerHistorial(claveDeAca());
+      expect(mensajes.map((entrada) => entrada.texto)).toEqual([
+        'hola',
+        SALUDO,
+        salieron[1]?.texto,
+      ]);
+    });
+
+    prueba('el que ya dijo qué quiere recibe un solo mensaje', async () => {
+      const { enviar, salieron } = envioEspia();
+
+      await correrAca({ enviar }, { texto: 'hola, quiero un corte' });
+
+      expect(salieron).toHaveLength(1);
+      expect(salieron[0]?.texto).toBe(SALUDO);
+    });
+
+    prueba('un ciclo que ejecutó una función no lleva lista', async () => {
+      const { enviar, salieron } = envioEspia();
+
+      await correrAca({ enviar, agente: agenteFalso() });
+
+      expect(salieron).toHaveLength(1);
+    });
+
+    prueba('y un ciclo que no arranca la sesión tampoco', async () => {
+      const { enviar, salieron } = envioEspia();
+
+      await correrAca({ enviar }, { sesionNueva: false });
+
+      expect(salieron).toHaveLength(1);
+    });
+
+    prueba('si la lista no sale, el ciclo igual contestó', async () => {
+      // Best-effort, como la tarjeta de la derivación: el cliente se queda con
+      // el saludo —lo que tenía antes de T52l— y no recibe un "se me complicó
+      // algo" encima de una respuesta que ya leyó.
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      let llamadas = 0;
+      const enviar: Enviar = async () => {
+        llamadas += 1;
+        if (llamadas === 2) throw new Error('se cayó WhatsApp');
+      };
+
+      const resultado = await correrAca({ enviar });
+
+      expect(resultado.tipo).toBe('respondido');
+      expect(llamadas).toBe(2);
+      // Una sola fila, con el resultado bueno: el ciclo no fue un error.
+      const filas = await prisma.eventoAgente.findMany({
+        where: { barberiaId: ids.conServicios },
+      });
+      expect(filas).toHaveLength(1);
+      expect(filas[0]?.resultado).toBe('ok');
+      // Y el historial no dice que se mostró algo que no se mostró.
+      const { mensajes } = await leerHistorial(claveDeAca());
+      expect(mensajes.map((entrada) => entrada.texto)).toEqual(['hola', SALUDO]);
     });
   });
 });

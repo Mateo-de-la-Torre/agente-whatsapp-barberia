@@ -66,16 +66,20 @@ export interface ContextoListarServicios {
   turnoOfrecido: boolean;
 }
 
-export async function listarServicios(
-  db: BaseDeServicios,
-  contexto: ContextoListarServicios,
-  argumentos: { servicio_id?: string },
-): Promise<SalidaListarServicios> {
-  // Una sola consulta y el filtro en memoria: son ocho filas, y leerlas todas
-  // es lo que permite distinguir "esta barbería no tiene nada cargado" de "ese
-  // servicio no existe", que para el cliente son dos mensajes distintos.
+/**
+ * El catálogo activo de una barbería, en el orden que el barbero configuró.
+ *
+ * Exportado desde T52l: el saludo que le manda la lista al cliente que no dijo
+ * qué quiere necesita los mismos datos y no pasa por este ejecutor. Es una sola
+ * consulta escrita una sola vez: con dos `select` paralelos, el día que se
+ * agregue una columna uno de los dos se queda viejo y nadie se entera.
+ */
+export async function leerCatalogo(
+  db: Pick<BaseDeServicios, 'servicio'>,
+  barberiaId: string,
+): Promise<ServicioDelCatalogo[]> {
   const filas = await db.servicio.findMany({
-    where: { barberiaId: contexto.barberiaId, activo: true },
+    where: { barberiaId, activo: true },
     select: {
       id: true,
       nombre: true,
@@ -87,14 +91,25 @@ export async function listarServicios(
     orderBy: { orden: 'asc' },
   });
 
-  if (filas.length === 0) return { resultado: 'NEGOCIO_SIN_CONFIGURAR' };
-
-  const servicios = filas.map((fila) => ({
+  return filas.map((fila) => ({
     ...fila,
     // `Decimal` llegaría al compositor como objeto y se imprimiría como tal en
     // el mensaje. El precio máximo del rubro entra de sobra en un `number`.
     precio: fila.precio.toNumber(),
   }));
+}
+
+export async function listarServicios(
+  db: BaseDeServicios,
+  contexto: ContextoListarServicios,
+  argumentos: { servicio_id?: string },
+): Promise<SalidaListarServicios> {
+  // Una sola consulta y el filtro en memoria: son ocho filas, y leerlas todas
+  // es lo que permite distinguir "esta barbería no tiene nada cargado" de "ese
+  // servicio no existe", que para el cliente son dos mensajes distintos.
+  const servicios = await leerCatalogo(db, contexto.barberiaId);
+
+  if (servicios.length === 0) return { resultado: 'NEGOCIO_SIN_CONFIGURAR' };
 
   // La lista entera no ofrece ningún turno: mostrarle los precios a quien
   // preguntó "¿cuánto sale todo?" es contestarle (RF-6.9). La oferta que

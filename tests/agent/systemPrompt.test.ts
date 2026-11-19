@@ -1069,25 +1069,27 @@ describe('el servicio que no se dijo (T51c, decisión 3)', () => {
     expect(reglaDeLaPropuesta()).toMatch(/ni el día ni el servicio/i);
   });
 
-  it('y ahí también le propone el servicio, no pregunta al aire (T52k)', () => {
-    // Medido por WhatsApp el 2026-11-18: sin esto el agente contesta *"si ya
-    // tenés en mente el servicio, decime cuál"*, que obliga al cliente a
-    // acordarse de una lista que no tiene delante. La regla de proponer ya
-    // existía para el caso de al lado —dijo el día pero no el servicio— y le
-    // faltaba alcanzar al cliente que arranca de cero, que es el más común.
+  it('y ahí el servicio no lo nombra el modelo: lo manda el sistema (T52l)', () => {
+    // El cambio del 2026-11-19. T52k había resuelto esto pidiéndole al modelo
+    // que nombrara el primero de la lista dentro de la misma pregunta, y el
+    // modelo le copió al cliente el vocabulario de la instrucción: *"Por
+    // ejemplo, el corte de pelo, el primero de la lista, ¿te sirve?"*. Tres
+    // redacciones, tres filtraciones. Ahora la lista la manda el código, en un
+    // mensaje aparte —ver `catalogoDelSaludo`—, y al modelo se le pide **menos**
+    // y no más: que pregunte el día y nada más.
     const regla = reglaDeLaPropuesta();
     const cierre = regla.slice(regla.search(/ni el día ni el servicio/i));
 
-    expect(cierre).toMatch(/el primero de la lista/i);
-    // **Una sola** pregunta, y esto no es una sutileza de redacción: la primera
-    // versión pedía el día y el servicio como dos preguntas, y midió 0 de 7
-    // porque dos renglones más arriba el prompt manda “de a una cosa por
-    // mensaje”. Partirlo en dos es volver al renglón que no prendió.
-    expect(cierre).toMatch(/una sola.{0,20}pregunta/i);
-    expect(cierre).toMatch(/misma pregunta/i);
+    expect(cierre).toMatch(/y nada más/i);
+    // Lo que no puede volver: pedirle al modelo que nombre un servicio cuando
+    // el cliente no nombró ninguno. Ese es el renglón que se filtró dos veces.
+    expect(cierre).not.toMatch(/primero de la lista/i);
     // Y dice el motivo, como el resto del renglón: una instrucción sin el
     // porqué es la que el modelo deja de lado cuando algo más la contradice.
-    expect(cierre).toMatch(/lista que no tiene delante/i);
+    expect(cierre).toMatch(/mensaje aparte/i);
+    // Que tampoco la anuncie: el cliente la tiene delante cuando termina de
+    // leer, así que "ahora te paso la lista" es una promesa de algo ya hecho.
+    expect(cierre).toMatch(/no le anuncies|tampoco le anuncies/i);
   });
 
   it('tampoco sale a buscar horarios, porque el servicio lo tendría que suponer', () => {

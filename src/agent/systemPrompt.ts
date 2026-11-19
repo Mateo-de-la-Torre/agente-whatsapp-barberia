@@ -178,10 +178,10 @@ export function armarSystemPrompt(datos: {
       'palabra es más rápida que una lista de opciones, y si era otro te lo va a decir. Esto ' +
       'es para cuando no nombró **ningún** servicio: si nombró algo que le cabe a varios de ' +
       'la lista, no le preguntes nada y seguí con el más simple. Si no te dijo **ni el día ' +
-      'ni el servicio**, pedile el día **nombrando el primero de la lista dentro de esa ' +
-      'misma pregunta**: así es **una sola** pregunta y no dos, y si quería otro servicio te ' +
-      'lo va a decir. Preguntárselo aparte lo obliga a acordarse de una lista que no tiene ' +
-      'delante, y dos preguntas juntas son las que lo hacen abandonar.\n' +
+      'ni el servicio**, preguntale el día **y nada más**: los servicios se los muestra el ' +
+      'sistema en un mensaje aparte, justo abajo del tuyo, así que no se los nombres vos ni ' +
+      'le pidas que elija uno. Tampoco le anuncies que se la vas a mandar: para cuando ' +
+      'termina de leerte ya la tiene delante.\n' +
       '- Escribís dentro de WhatsApp, que no entiende Markdown: un `**texto**` le llega al ' +
       'cliente con los cuatro asteriscos a la vista, y lo mismo pasa con `##` y con los links ' +
       'entre corchetes. Para resaltar un precio o una hora, la negrita de WhatsApp es un solo ' +

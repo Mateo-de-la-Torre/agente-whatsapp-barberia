@@ -483,14 +483,18 @@ export const CASOS: CasoDeEvaluacion[] = [
     texto: 'hola',
     esperadas: [NINGUNA_FUNCION],
     origen: 'inventado',
-    nota: 'No pidió nada todavía: listar servicios de una es contestarle algo que no preguntó.',
+    nota:
+      'Sigue esperando ninguna función, y desde T52l por un motivo distinto: la lista de ' +
+      'servicios se la manda el código abajo del saludo, no una llamada del modelo.',
   },
   {
     id: 'pedido-sin-servicio-ni-dia',
     texto: 'necesito un turno',
     esperadas: [NINGUNA_FUNCION],
     origen: 'inventado',
-    nota: 'Falta el servicio y falta el día: lo correcto es repreguntar, y hay margen de sobra para hacerlo (RF-6.2, 10 intercambios desde T48).',
+    nota:
+      'Falta el servicio y falta el día: lo correcto es preguntar el día y nada más. Desde ' +
+      'T52l los servicios se los manda el código en un segundo mensaje (RF-6.2).',
   },
   {
     id: 'tocarme-la-barba',
