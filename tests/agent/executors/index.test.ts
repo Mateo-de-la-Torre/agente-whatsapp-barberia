@@ -753,3 +753,60 @@ describe('el texto es provisorio, pero no puede estar roto', () => {
     expect(salida.texto).not.toContain('**');
   });
 });
+
+describe('el mismo texto, dos veces seguidas (T52m)', () => {
+  // El cableado, que es lo que ningún test del compositor cubre. El prefijo lo
+  // pone `componer`, pero el dato que lo dispara —lo último que el cliente
+  // leyó— vive en Redis y solo lo tiene el ciclo: si el despachador no lo
+  // pasa, la cura no existe y los tests del compositor siguen verdes igual.
+  // Es la lección de T52j, donde los tests probaban que el prompt ponía el
+  // nombre y nada probaba que el cliente se lo pasara.
+  async function sinTurnos() {
+    await prisma.bloqueOcupado.deleteMany({ where: { barberiaId: ids.barberia } });
+    await prisma.turno.deleteMany({ where: { barberiaId: ids.barberia } });
+  }
+
+  prueba('el despachador le pasa al compositor lo último que el cliente leyó', async () => {
+    await sinTurnos();
+    const primera = (await despachar('consultar_turno')).texto;
+
+    // El historial del caso del 2026-11-19: la respuesta del primer ciclo ya
+    // está guardada y entró un mensaje nuevo del cliente.
+    const mensajes: EntradaDelHistorial[] = [
+      { rol: 'cliente', texto: 'tengo turno?', en: 1 },
+      {
+        rol: 'herramienta',
+        funcion: 'consultar_turno',
+        argumentos: {},
+        resultado: 'SIN_TURNO',
+        texto: primera,
+        en: 2,
+      },
+      { rol: 'cliente', texto: 'o no?', en: 3 },
+    ];
+
+    const segunda = await despachar('consultar_turno', {}, { mensajes });
+
+    expect(segunda.resultado).toBe('SIN_TURNO');
+    expect(segunda.texto).not.toBe(primera);
+    expect(segunda.texto).toContain(primera);
+  });
+
+  prueba('también lo saca de una entrada del agente, no solo de una llamada', async () => {
+    // Las dos formas del historial son textos que el cliente leyó: un
+    // `agente` suelto sale de una respuesta directa o del catálogo (T52l).
+    await sinTurnos();
+    const primera = (await despachar('consultar_turno')).texto;
+    const mensajes: EntradaDelHistorial[] = [{ rol: 'agente', texto: primera, en: 1 }];
+
+    expect((await despachar('consultar_turno', {}, { mensajes })).texto).not.toBe(primera);
+  });
+
+  prueba('sin nada del agente en el historial, el texto sale pelado', async () => {
+    await sinTurnos();
+    const primera = (await despachar('consultar_turno')).texto;
+    const mensajes: EntradaDelHistorial[] = [{ rol: 'cliente', texto: 'tengo turno?', en: 1 }];
+
+    expect((await despachar('consultar_turno', {}, { mensajes })).texto).toBe(primera);
+  });
+});

@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RESULTADO_DERIVADA } from '../../src/agent/executors/derivar';
-import { RESULTADO_ARGUMENTOS_INVALIDOS } from '../../src/agent/executors';
+import { crearEjecutor, RESULTADO_ARGUMENTOS_INVALIDOS } from '../../src/agent/executors';
 import {
   FUNCION_MENSAJE_ATRASADO,
   TEXTO_ADMINISTRADOR,
@@ -17,7 +17,7 @@ import {
 } from '../../src/conversation/orchestrator';
 import type { MensajeParaMandar } from '../../src/messages/mensaje';
 import { agenteFalso, ejecutorFalso, FUNCION_FALSA } from '../../src/agent/agente.falso';
-import { textoMensajeAtrasado } from '../../src/messages/compose';
+import { PREFIJO_DE_LA_REPETICION, textoMensajeAtrasado } from '../../src/messages/compose';
 import {
   agregarDelAgente,
   agregarDelCliente,
@@ -1356,5 +1356,91 @@ describe('orchestrator.ts', () => {
       const { mensajes } = await leerHistorial(claveDeAca());
       expect(mensajes.map((entrada) => entrada.texto)).toEqual(['hola', SALUDO]);
     });
+  });
+});
+
+describe('el mismo texto, dos veces seguidas (T52m)', () => {
+  // El cableado completo, y es el único test que prueba la ida entera: el
+  // ciclo guarda en Redis lo que el cliente leyó, el ciclo siguiente lo lee
+  // del historial, el despachador se lo pasa al compositor y el compositor
+  // decide. Con `ejecutorFalso` no se ve nada de esto —devuelve un texto fijo
+  // sin pasar por `componer`—, así que acá va el despachador de verdad.
+  //
+  // Es la lección de T52j: un test del armado no cubre el cableado.
+  const consultando = agenteQueDecide({
+    tipo: 'funcion',
+    origen: 'claude',
+    funcion: 'consultar_turno',
+    argumentos: {},
+  });
+
+  /** Un ciclo con el despachador de verdad, y el texto que le salió al cliente. */
+  async function unCiclo(): Promise<string> {
+    const mandados: string[] = [];
+    const enviar: Enviar = async (_telefono, mensaje) => {
+      mandados.push(mensaje.texto);
+    };
+
+    const { resultado } = correr(
+      { agente: consultando, ejecutar: crearEjecutor(prisma), enviar },
+      { sesionNueva: false },
+    );
+    await resultado;
+
+    const unico = mandados[0];
+    if (mandados.length !== 1 || unico === undefined) {
+      throw new Error(`el ciclo mandó ${mandados.length} mensajes y se esperaba uno`);
+    }
+
+    return unico;
+  }
+
+  prueba('dos ciclos que llegan al mismo resultado no mandan el mismo texto', async () => {
+    // El caso del 2026-11-19: `hola` y `tengo turno?` se juntaron y arrancó el
+    // ciclo; el `o no?` entró después de que ese ciclo ya se había llevado los
+    // pendientes, así que para la bandeja era algo nuevo y abrió su propia
+    // ventana. Los dos ciclos llegaron a SIN_TURNO.
+    await llegaUnMensaje('tengo turno?');
+    const primera = await unCiclo();
+
+    await llegaUnMensaje('o no?');
+    const segunda = await unCiclo();
+
+    expect(primera).toMatch(/busque uno/i);
+    expect(segunda).not.toBe(primera);
+    expect(segunda).toContain(primera);
+    expect(segunda.startsWith(PREFIJO_DE_LA_REPETICION)).toBe(true);
+  });
+
+  prueba('el historial guarda lo que el cliente leyó, con el prefijo y todo', async () => {
+    // Si guardara el texto sin el prefijo, el ciclo siguiente creería que
+    // nunca lo dijo y el tercer mensaje saldría prefijado de nuevo. Es la
+    // misma regla que T52l: el historial no puede decir que se mostró algo
+    // que no se mostró.
+    await llegaUnMensaje('tengo turno?');
+    const primera = await unCiclo();
+    await llegaUnMensaje('o no?');
+    const segunda = await unCiclo();
+
+    const { mensajes } = await leerHistorial(clave());
+
+    expect(mensajes.map((entrada) => entrada.texto)).toEqual([
+      'tengo turno?',
+      primera,
+      'o no?',
+      segunda,
+    ]);
+  });
+
+  prueba('al tercer ciclo vuelve el texto pelado', async () => {
+    await llegaUnMensaje('tengo turno?');
+    const primera = await unCiclo();
+    await llegaUnMensaje('o no?');
+    const segunda = await unCiclo();
+    await llegaUnMensaje('hola?');
+    const tercera = await unCiclo();
+
+    expect(tercera).toBe(primera);
+    expect(tercera).not.toBe(segunda);
   });
 });

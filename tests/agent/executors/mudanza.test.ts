@@ -165,6 +165,7 @@ async function textoDe(salida: Parameters<typeof componer>[0]): Promise<string> 
     ahora: AHORA,
     zonaHoraria: FUNES,
     ultimoMensajeDelCliente: 'lo quiero cambiar',
+    ultimoQueLeyoElCliente: null,
     yaHuboOferta: false,
     mudanza: estado.mudanza,
   }).texto;

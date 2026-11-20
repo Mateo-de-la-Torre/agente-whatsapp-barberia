@@ -85,6 +85,19 @@ export interface ContextoDelTexto {
    * entradas ilegibles, así que se puede leer vacío.
    */
   ultimoMensajeDelCliente: string | null;
+  /**
+   * Lo último que el cliente leyó de nuestro lado, o `null` si todavía no leyó
+   * nada (T52m).
+   *
+   * Viene del ciclo por el mismo camino y el mismo motivo que
+   * `ultimoMensajeDelCliente`: vive en el historial de Redis, que esta capa no
+   * toca y los ejecutores tampoco. Entran las dos formas que el cliente leyó
+   * —la respuesta suelta y el texto de una llamada—, porque las dos las leyó.
+   *
+   * Sirve para una sola cosa: que el mismo texto no le salga dos veces
+   * seguidas. Ver `sinRepetir`.
+   */
+  ultimoQueLeyoElCliente: string | null;
 }
 
 /** Cualquiera de las ocho salidas. El despachador no necesita saber cuál es. */
@@ -140,6 +153,21 @@ export const PREGUNTA_CUANDO = '¿Qué día y a qué hora te viene bien?';
  * y llama a `buscar_disponibilidad` con el servicio y la fecha juntos.
  */
 export const TEXTO_PEDIR_CUANDO = `Dale. ${PREGUNTA_CUANDO}`;
+
+/**
+ * El renglón que encabeza un texto que se acaba de decir (T52m).
+ *
+ * **Va en su propio renglón y el mensaje de abajo queda literal**, que es lo
+ * que hace que esta cura pueda ser general. Un prefijo dentro de la oración
+ * obligaría a bajarle la mayúscula al texto que sigue y se rompe con la mitad
+ * de ellos: *"Te decía que ¿cómo te anotamos?"*. Así, abajo del prefijo queda
+ * el mensaje que validó el barbero, palabra por palabra.
+ *
+ * Y no le echa la culpa al cliente, a propósito: el que escribió de nuevo lo
+ * hizo porque la respuesta todavía no le había llegado, así que *"ya te dije"*
+ * o *"te lo repito"* suenan a reto y el barbero no habla así (RNF-4).
+ */
+export const PREFIJO_DE_LA_REPETICION = 'Te decía:';
 
 /**
  * El atraso en palabras, como lo diría una persona: "12 minutos", "3 horas",
@@ -250,7 +278,7 @@ const CIERRE_DEL_CATALOGO = '¿Cuál te interesa?';
 export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): MensajeAlCliente {
   const mensaje: MensajeAlCliente = {
     resultado: salida.resultado,
-    texto: aTexto(salida, contexto),
+    texto: sinRepetir(aTexto(salida, contexto), contexto),
   };
 
   // Con qué se respalda ese texto ante el modelo (T52n). Se arma acá porque
@@ -281,6 +309,39 @@ export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto)
   }
 
   return mensaje;
+}
+
+/**
+ * Lo mismo, dos veces seguidas, no sale igual (T52m).
+ *
+ * El caso del 2026-11-19: `hola` y `tengo turno?` se juntaron y arrancó un
+ * ciclo; el `o no?` entró **después** de que ese ciclo ya se había llevado los
+ * pendientes, así que para la bandeja era algo nuevo sin atender, abrió su
+ * propia ventana y contestó de nuevo. Los dos llegaron a `SIN_TURNO` y el
+ * cliente leyó dos veces exactamente el mismo texto.
+ *
+ * **No se arregla en la bandeja.** Un mensaje que llega después de la
+ * respuesta merece respuesta (RNF-2), y agrandar la ventana no lo cierra:
+ * siempre existe el instante entre que un job se lleva los pendientes y que el
+ * ciclo termina. Lo que está mal no es que haya dos ciclos: es que la segunda
+ * respuesta salga idéntica.
+ *
+ * **Se compara el texto y no el código de resultado.** Dos ciclos que llegan
+ * al mismo resultado pueden componer textos distintos —otros horarios, otra
+ * fecha— y esos salen tal cual: lo que el cliente sufre es el texto repetido.
+ * Por lo mismo la cura está acá y no caso por caso: los textos con datos
+ * adentro —dos `consultar_turno` del mismo turno— también salen idénticos
+ * letra por letra.
+ *
+ * **Y se compara contra lo último y nada más**, que es lo que hace que no haga
+ * falta nada más: el segundo ciclo manda el prefijado, que es distinto del
+ * pelado, así que un tercero vuelve a mandar el pelado. Alterna, nunca manda
+ * dos iguales seguidos, y un *"Te decía: Te decía: …"* no puede pasar.
+ */
+function sinRepetir(texto: string, contexto: ContextoDelTexto): string {
+  if (contexto.ultimoQueLeyoElCliente !== texto) return texto;
+
+  return juntar([PREFIJO_DE_LA_REPETICION, texto]);
 }
 
 /**

@@ -64,6 +64,10 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
       ahora: contexto.ahora,
       zonaHoraria: contexto.barberia.zonaHoraria,
       ultimoMensajeDelCliente: ultimoDelCliente(contexto.mensajes),
+      // Lo último que el cliente leyó, para que el mismo texto no le salga dos
+      // veces seguidas (T52m). Por el mismo camino que el de arriba: vive en
+      // el historial y el compositor no lo puede ir a buscar.
+      ultimoQueLeyoElCliente: ultimoDelAgente(contexto.mensajes),
       // El estado **antes** de este ciclo: `buscar_disponibilidad` lo pisa
       // cuando ofrece, y lo que hace falta saber es si ya había ofrecido antes
       // (T52b). Por eso se lee acá y no adentro del compositor.
@@ -234,6 +238,23 @@ function ultimoDelCliente(mensajes: EntradaDelHistorial[]): string | null {
   const suyos = mensajes.filter((entrada) => entrada.rol === 'cliente');
 
   return suyos.at(-1)?.texto ?? null;
+}
+
+/**
+ * Lo último que el cliente leyó de nuestro lado (T52m).
+ *
+ * El revés del de arriba, y sale de acá por el mismo motivo: vive en el
+ * historial de Redis y ni el compositor ni los ejecutores lo ven.
+ *
+ * Filtra por `!== 'cliente'` y no por `=== 'agente'`, y eso no es detalle: las
+ * dos formas del historial son textos que el cliente leyó, y en el caso que
+ * motivó esto las dos respuestas fueron **llamadas a una herramienta**. Mirar
+ * solo las del agente dejaría afuera justo el caso del hallazgo.
+ */
+function ultimoDelAgente(mensajes: EntradaDelHistorial[]): string | null {
+  const nuestros = mensajes.filter((entrada) => entrada.rol !== 'cliente');
+
+  return nuestros.at(-1)?.texto ?? null;
 }
 
 /**

@@ -155,6 +155,7 @@ describe('datos del piloto', () => {
         ahora: new Date(),
         zonaHoraria: barberia.zonaHoraria,
         ultimoMensajeDelCliente: null,
+        ultimoQueLeyoElCliente: null,
         yaHuboOferta: false,
       },
     );

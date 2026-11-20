@@ -3,6 +3,7 @@ import {
   atrasoEnPalabras,
   componer,
   diaEnPalabras,
+  PREFIJO_DE_LA_REPETICION,
   PREGUNTA_CUANDO,
   textoMensajeAtrasado,
   type ContextoDelTexto,
@@ -33,6 +34,9 @@ const CONTEXTO: ContextoDelTexto = {
   ahora: AHORA,
   zonaHoraria: ZONA,
   ultimoMensajeDelCliente: ULTIMO,
+  // Nada dicho antes, que es el caso de casi todos estos tests: con esto el
+  // prefijo de la repetición no aparece donde no corresponde (T52m).
+  ultimoQueLeyoElCliente: null,
   // La primera oferta de la sesión: es el caso que ve el cliente que recién
   // llega, y el que la mayoría de estos tests describe (T52b).
   yaHuboOferta: false,
@@ -146,6 +150,7 @@ describe('diaEnPalabras: el día se nombra como lo diría una persona', () => {
       ahora: new Date('2026-10-27T02:00:00.000Z'),
       zonaHoraria: ZONA,
       ultimoMensajeDelCliente: null,
+      ultimoQueLeyoElCliente: null,
       yaHuboOferta: false,
     };
 
@@ -1610,5 +1615,129 @@ describe('el mensaje que llegó viejo (T52c)', () => {
     it('no lleva Markdown, que WhatsApp no entiende', () => {
       expect(textoMensajeAtrasado(600)).not.toMatch(/\*\*|##|\[.*\]\(/);
     });
+  });
+});
+
+describe('el mismo texto, dos veces seguidas (T52m)', () => {
+  // El 2026-11-19 a las 07:15 el cliente escribió `hola`, `tengo turno?` y
+  // `o no?`, y leyó **dos veces exactamente** *"No te encuentro ningún turno
+  // reservado. ¿Querés que te busque uno?"*. Fueron dos ciclos de la bandeja
+  // separados por 10,8 s: el `o no?` entró después de que el primero ya se
+  // había llevado los pendientes, así que merecía respuesta (RNF-2) y la
+  // respuesta salió idéntica. Lo que está mal no es que haya dos ciclos: es
+  // que la segunda salga igual.
+  const sinTurno: SalidaDeUnEjecutor = { resultado: 'SIN_TURNO' };
+
+  /** Lo que lee el cliente la primera vez que se le dice. */
+  const PRIMERA = texto(sinTurno);
+
+  function conLoUltimo(ultimo: string | null, salida: SalidaDeUnEjecutor = sinTurno) {
+    return componer(salida, { ...CONTEXTO, ultimoQueLeyoElCliente: ultimo });
+  }
+
+  it('lo que se acaba de decir no sale igual la segunda vez', () => {
+    expect(conLoUltimo(PRIMERA).texto).not.toBe(PRIMERA);
+  });
+
+  it('el prefijo va en su propio renglón y el mensaje de abajo queda literal', () => {
+    // Que el de abajo quede intacto es lo que hace que esta cura pueda ser
+    // general: es el texto que validó el barbero, y un prefijo dentro de la
+    // oración —*"Te decía que ¿cómo te anotamos?"*— se rompe con la mitad.
+    const [primer, ...resto] = conLoUltimo(PRIMERA).texto.split('\n');
+
+    expect(primer).toBe(PREFIJO_DE_LA_REPETICION);
+    expect(resto.join('\n')).toBe(PRIMERA);
+  });
+
+  it('un texto distinto de lo último sale limpio', () => {
+    expect(conLoUltimo('Tenés Corte de pelo mañana a las 14:00.').texto).toBe(PRIMERA);
+  });
+
+  it('sin nada dicho antes, sale limpio', () => {
+    // La primera vuelta de la conversación: el historial no tiene nada del
+    // agente y `ultimoDelAgente` devuelve `null`.
+    expect(conLoUltimo(null).texto).toBe(PRIMERA);
+  });
+
+  it('al tercer ciclo vuelve el texto pelado, y los prefijos no se encadenan', () => {
+    // Comparar contra lo último y nada más alcanza para esto: el segundo ciclo
+    // mandó el prefijado, que es distinto del pelado, así que el tercero manda
+    // el pelado. Alterna, nunca manda dos iguales seguidos, y un
+    // *"Te decía: Te decía: …"* no puede pasar.
+    const segunda = conLoUltimo(PRIMERA).texto;
+    const tercera = conLoUltimo(segunda).texto;
+
+    expect(tercera).toBe(PRIMERA);
+    expect(tercera).not.toBe(segunda);
+  });
+
+  it('mira lo que el cliente leyó y no lo que escribió', () => {
+    // Son dos campos distintos del contexto y el que manda acá es el de la
+    // salida: el que copia y pega el mensaje del agente no tiene por qué
+    // recibir el prefijo.
+    const t = componer(sinTurno, {
+      ...CONTEXTO,
+      ultimoMensajeDelCliente: PRIMERA,
+      ultimoQueLeyoElCliente: null,
+    }).texto;
+
+    expect(t).toBe(PRIMERA);
+  });
+
+  it('también tapa los textos con datos adentro, que salen idénticos letra por letra', () => {
+    // Dos `consultar_turno` del mismo turno componen el mismo texto: el agujero
+    // no es solo de los textos fijos, y por eso la cura no puede ser caso por
+    // caso.
+    const activo: SalidaDeUnEjecutor = { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO };
+    const primera = texto(activo);
+
+    expect(conLoUltimo(primera, activo).texto).not.toBe(primera);
+  });
+
+  it('el prefijo no se mete en el aviso al barbero', () => {
+    // La derivación tiene dos destinatarios y el prefijo es del cliente. El
+    // aviso de RF-6.4 no se repite nunca —una conversación derivada deja de
+    // recibir respuestas por 12 h (RF-6.5)—, así que si aparece ahí es porque
+    // el prefijo se aplicó donde no va.
+    const derivada: SalidaDeUnEjecutor = {
+      resultado: 'DERIVADA',
+      hasta: new Date('2026-10-27T01:00:00.000Z'),
+      motivo: 'insultó y pidió hablar con una persona',
+      telefonoDelBarbero: '+5493411111111',
+      nombreDelBarbero: 'Nico',
+      cliente: { nombre: 'Carlos Pérez', telefono: '5493415551234' },
+    };
+    const mensaje = conLoUltimo(texto(derivada), derivada);
+
+    expect(mensaje.texto.startsWith(PREFIJO_DE_LA_REPETICION)).toBe(true);
+    expect(mensaje.aviso?.mensaje.texto).not.toContain(PREFIJO_DE_LA_REPETICION);
+  });
+
+  it('la lista y los botones salen igual cuando el texto se repite', () => {
+    // El prefijo cambia el texto y nada más: lo interactivo sigue siendo el
+    // atajo del mismo mensaje (RNF-5).
+    const propuesta: SalidaDeUnEjecutor = { resultado: 'ok', propuesta: PROPUESTA };
+    const mensaje = conLoUltimo(texto(propuesta), propuesta);
+
+    expect(mensaje.texto).not.toBe(texto(propuesta));
+    expect(mensaje.botones).toBeDefined();
+  });
+
+  it('el prefijo dice algo: un renglón en blanco no avisa nada', () => {
+    // Sin esto, un prefijo vacío pasaría todo lo de arriba —el texto cambia y
+    // el de abajo queda literal— y el cliente leería el mismo mensaje con un
+    // renglón vacío encima.
+    expect(PREFIJO_DE_LA_REPETICION.trim().length).toBeGreaterThan(0);
+  });
+
+  it('el prefijo no lleva Markdown, que WhatsApp no entiende (RNF-4)', () => {
+    expect(PREFIJO_DE_LA_REPETICION).not.toMatch(/\*\*|##|\[.*\]\(/);
+  });
+
+  it('y no le echa la culpa al cliente', () => {
+    // El que escribió de nuevo lo hizo porque todavía no le había llegado la
+    // respuesta. *"Ya te dije"* o *"te lo repito"* suenan a reto y el barbero
+    // no habla así (RNF-4).
+    expect(PREFIJO_DE_LA_REPETICION).not.toMatch(/ya te dij|repito|otra vez/i);
   });
 });
