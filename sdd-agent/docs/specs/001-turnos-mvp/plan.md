@@ -59,7 +59,7 @@ Se respeta el mapa de `AGENTS.md`. `[nuevo]` se crea, `[completar]` ya existe co
 | `src/db/redis.ts` `[nuevo]` | Conexión ioredis compartida, más una fábrica de conexiones para BullMQ (sus workers necesitan `maxRetriesPerRequest: null`, distinto de lo que conviene para el lock). Solo conexión: ninguna lógica. | — |
 | `src/db/prisma.ts` | Ya está. Sin cambios. | — |
 | `src/types/index.ts` `[completar]` | Tipos compartidos entre capas: `MensajeEntranteNormalizado`, el resultado de cada ejecutor, el estado de sesión. | — |
-| `src/calendar/`, `src/reminders/` | **No se tocan en esta spec.** Son 003 y 002. | — |
+| `src/calendar/`, `src/reminders/` | **No se tocan en esta spec.** Son 003 y 006. | — |
 
 ### La sesión: qué es y para qué
 
@@ -92,7 +92,7 @@ El modo lote es lo que hace medible RF-6.7: corre los 30 y pico de mensajes de p
 
 **2. El número de prueba de Meta.** La app de WhatsApp en Meta for Developers incluye un número de prueba gratuito que admite hasta cinco destinatarios verificados. Alcanza para toda la 001 —texto, listas, botones, tarjeta de contacto— y **no requiere ningún cambio de código**: usa el mismo `phone_number_id` y el mismo token que uno real. Por eso `whatsappPhoneNumberId` vive en la tabla `Barberia` y no en la configuración del servidor: pasar al número definitivo es cambiar una fila.
 
-No sirve para el piloto de verdad, porque solo le puede escribir a esos cinco números, y las plantillas propias necesitan la cuenta de negocio verificada — eso pega en la 002, no acá.
+No sirve para el piloto de verdad, porque solo le puede escribir a esos cinco números, y las plantillas propias necesitan la cuenta de negocio verificada — eso pega en la 006, no acá.
 
 **3. Un túnel HTTPS.** Meta necesita una URL pública para el webhook. En desarrollo, `ngrok` o Cloudflare Tunnel apuntando al puerto local.
 
@@ -100,7 +100,7 @@ El orden importa: con el simulador se construye el dominio entero, el orquestado
 
 ---
 
-`src/index.ts` `[completar]`: además del servidor web, arranca el worker de la bandeja. El worker de recordatorios sigue siendo un proceso aparte (spec 002).
+`src/index.ts` `[completar]`: además del servidor web, arranca el worker de la bandeja. El worker de recordatorios sigue siendo un proceso aparte (spec 006).
 
 ---
 
@@ -240,8 +240,8 @@ model Turno {
   montoPenalidad    Decimal?
 
   googleEventId         String?   // spec 003
-  recordatorioJobId     String?   // spec 002
-  recordatorioEnviadoEn DateTime? // spec 002
+  recordatorioJobId     String?   // spec 006
+  recordatorioEnviadoEn DateTime? // spec 006
 
   createdAt DateTime @default(now())
 
@@ -259,7 +259,7 @@ Fila de ejemplo: `(brb-01, cli-91b2, srv-a1, 2026-10-03T17:00:00Z, 2026-10-03T17
 
 **`estado` es un enum y no un `String`.** Con texto libre, nada impide guardar `"Confirmado"` con mayúscula: ese turno existiría pero sería invisible para la consulta de RF-3.5, y el cliente podría sacar un segundo turno teniendo uno activo. Es el mismo criterio que D1 — que el invariante lo garantice el motor, no la disciplina de quien escribe la consulta. El costo es que sumar un valor exige una migración, lo cual es deseable: la 001b va a agregar `no_asistido` de forma deliberada y no por accidente.
 
-**`Turno` no lleva un campo `origen`.** Se evaluó marcar si el turno lo creó el agente o vino del calendario, y no aplica: un evento de Fresha es un bloque genérico sin cliente ni servicio, y `Turno` exige los dos. Los eventos externos se modelan como filas de `BloqueOcupado` con `turnoId` en null, nunca como turnos. Ninguna de las specs del camino —001b, 002, 003 ni 004— crea un turno con otro origen, así que el campo valdría siempre lo mismo.
+**`Turno` no lleva un campo `origen`.** Se evaluó marcar si el turno lo creó el agente o vino del calendario, y no aplica: un evento de Fresha es un bloque genérico sin cliente ni servicio, y `Turno` exige los dos. Los eventos externos se modelan como filas de `BloqueOcupado` con `turnoId` en null, nunca como turnos. Ninguna de las specs del camino —001b, 003, 004 ni 006— crea un turno con otro origen, así que el campo valdría siempre lo mismo.
 
 **`Conversacion`** — tabla nueva. El estado que hoy no existe en ningún lado.
 
@@ -391,7 +391,7 @@ Dos límites conocidos, aceptados mientras dure el piloto: sacar un servicio de 
 Se diseña una sola vez para no encadenar migraciones. Ya quedan incluidos arriba:
 
 - **001b (deuda y canal del barbero):** `Barberia.telefonoAdmin` y `pctPenalidadNoShow` ya están; `Turno.estado` ya contempla `no_asistido` y `Turno.montoPenalidad` existe. Falta solo una tabla `Deuda (clienteId, turnoId, monto, origen, saldadaEn)`, que no se crea ahora porque en la 001 ninguna deuda puede saldarse y quedaría muerta.
-- **002 (recordatorios):** `Turno.recordatorioJobId String?` y `recordatorioEnviadoEn DateTime?`. Se agregan **ahora**, aunque no se usen: son dos columnas nullable y evitan una migración sobre una tabla con datos reales.
+- **006 (recordatorios):** `Turno.recordatorioJobId String?` y `recordatorioEnviadoEn DateTime?`. Se agregan **ahora**, aunque no se usen: son dos columnas nullable y evitan una migración sobre una tabla con datos reales.
 - **003 (Calendar):** cuando un cliente da su nombre después de que el turno ya se escribió en el calendario, hay que actualizar el título del evento. Es un caso que la 003 tiene que contemplar y que nace de que el nombre se pide después de confirmar (RF-1.2). `Turno.googleEventId` ya existe. `BloqueOcupado.turnoId` es nullable y `origen` distingue `turno` de `calendar` justamente para que los eventos de Fresha y los bloqueos del barbero ocupen bloques sin ser turnos. `Barberia.googleRefreshToken String?` y `googleCalendarId String?` **los agrega la 003**, no esta spec: hoy nadie los escribiría ni los leería, y su forma depende de cómo resulte el flujo OAuth. Es la excepción al criterio de adelantar columnas nullable, porque acá el campo no está definido todavía.
 - **005 (Chatwoot):** no necesita nada del schema. Es un espejo: un módulo que empuja cada mensaje entrante y saliente a su canal de API, sin tocar el dominio. La topología está fijada en D17 y en `restricciones-whatsapp.md`.
 - **004 (documento de servicios):** `Servicio.orden` y `activo` alcanzan; el sync desactiva en vez de borrar, para no romper turnos históricos. Es la spec que reemplaza al seed como vía de cambio y la que resuelve tanto el cambio de precios del piloto como la configuración de cada barbería nueva, porque es por tenant desde el diseño. Tiene que contemplar negarse a que el seed pise datos ya editados por el barbero.
@@ -736,9 +736,9 @@ Guayacán 2271, Funes
 
 La respuesta de cualquiera de estos trae el `wamid` del mensaje enviado.
 
-**Dos correcciones de T44 —decisiones del builder, 2026-11-04.** (1) El `wamid` **no** se guarda junto al `EventoAgente`: esa tabla no tiene columna y nada de la spec 001 lo lee —sirve para rastrear un mensaje con el soporte de Meta y para los acuses de entrega, que son de la 002—, así que va al log y la columna queda anotada. (2) De los cuatro payloads de arriba salen **tres**: la tarjeta de contacto necesita el nombre del barbero y ninguna columna lo tiene, así que se arma en T47, que es la que la usa. Los motivos completos están en T44 y T47 de `tasks.md`.
+**Dos correcciones de T44 —decisiones del builder, 2026-11-04.** (1) El `wamid` **no** se guarda junto al `EventoAgente`: esa tabla no tiene columna y nada de la spec 001 lo lee —sirve para rastrear un mensaje con el soporte de Meta y para los acuses de entrega, que son de la 006—, así que va al log y la columna queda anotada. (2) De los cuatro payloads de arriba salen **tres**: la tarjeta de contacto necesita el nombre del barbero y ninguna columna lo tiene, así que se arma en T47, que es la que la usa. Los motivos completos están en T44 y T47 de `tasks.md`.
 
-**Y la tarjeta salió en T47, con dos cambios sobre lo de arriba —decisiones del builder, 2026-11-05.** (1) **El nombre vive en la base**: `Barberia.nombreBarbero`, por entorno en el seed como los tres teléfonos, y opcional —si falta, la tarjeta dice el nombre del local, porque una barbería mal cargada tiene que poder derivar igual—. (2) **El orden es el inverso**: primero el texto y después la tarjeta. Un payload `contacts` no tiene cuerpo, así que son dos envíos; si la tarjeta fuera primero y el texto fallara, el cliente recibiría un contacto sin explicación, y el texto lleva el número escrito igual (RNF-5). La tarjeta va best-effort por lo mismo. El **aviso al barbero** (RF-6.4) es el primer mensaje a alguien que no escribió primero: fuera de la ventana de 24 h Meta exige plantilla y devuelve `131047`, así que también es best-effort y en el piloto puede no llegar —la plantilla es de la 002—. Los motivos completos están en T47 de `tasks.md`.
+**Y la tarjeta salió en T47, con dos cambios sobre lo de arriba —decisiones del builder, 2026-11-05.** (1) **El nombre vive en la base**: `Barberia.nombreBarbero`, por entorno en el seed como los tres teléfonos, y opcional —si falta, la tarjeta dice el nombre del local, porque una barbería mal cargada tiene que poder derivar igual—. (2) **El orden es el inverso**: primero el texto y después la tarjeta. Un payload `contacts` no tiene cuerpo, así que son dos envíos; si la tarjeta fuera primero y el texto fallara, el cliente recibiría un contacto sin explicación, y el texto lleva el número escrito igual (RNF-5). La tarjeta va best-effort por lo mismo. El **aviso al barbero** (RF-6.4) es el primer mensaje a alguien que no escribió primero: fuera de la ventana de 24 h Meta exige plantilla y devuelve `131047`, así que también es best-effort y en el piloto puede no llegar —la plantilla es de la 006—. Los motivos completos están en T47 de `tasks.md`.
 
 **Validación del horario elegido.** El horario que el cliente escribe —"las 10", "la primera", "11 y veinte"— lo resuelve Claude contra la lista que se le acaba de ofrecer, y el ejecutor lo coteja contra `Conversacion.horariosOfrecidos` antes de preparar nada. Un instante que no esté ahí se trata como propuesta vencida y se revalida disponibilidad: es el caso límite del cliente que contesta tarde, y también el candado contra un horario inventado por el modelo. Los ids que sí siguen viniendo de un botón (`srv:<uuid>`, `confirmar`, `cambiar`) se validan igual, contra el catálogo y contra la propuesta vigente.
 

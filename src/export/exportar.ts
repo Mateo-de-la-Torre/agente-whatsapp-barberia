@@ -65,7 +65,7 @@ export async function exportarBarberia(
       where: { barberiaId },
       // Explícito y no la fila entera: los uuid no significan nada para quien se
       // lleva los datos, y `googleEventId` y los dos de recordatorios son de las
-      // specs 003 y 002 —hoy están siempre vacías—.
+      // specs 003 y 006 —hoy están siempre vacías—.
       select: {
         inicio: true,
         fin: true,

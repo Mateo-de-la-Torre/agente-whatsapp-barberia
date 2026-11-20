@@ -382,7 +382,7 @@ describe('lo que se le manda al modelo', () => {
 
 describe('el historial que la API no acepta', () => {
   it('el primer mensaje tiene que ser del cliente: los del agente de arriba se descartan', () => {
-    // Pasa en cuanto existan los recordatorios (spec 002): el agente escribe
+    // Pasa en cuanto existan los recordatorios (spec 006): el agente escribe
     // primero y el cliente contesta. Sin esto, la llamada entera falla con un
     // 400 y el cliente se queda sin respuesta.
     expect(

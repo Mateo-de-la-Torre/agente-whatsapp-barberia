@@ -179,8 +179,8 @@ describe('Turno', () => {
   // es gratis, y hacerlo después sobre turnos reales de un cliente que paga, no.
   it.each([
     ['googleEventId', 'spec 003'],
-    ['recordatorioJobId', 'spec 002'],
-    ['recordatorioEnviadoEn', 'spec 002'],
+    ['recordatorioJobId', 'spec 006'],
+    ['recordatorioEnviadoEn', 'spec 006'],
   ])('deja listo %s para la %s', (campo) => {
     expect(turno).toMatch(new RegExp(String.raw`${campo}\s+\w+\?`));
   });

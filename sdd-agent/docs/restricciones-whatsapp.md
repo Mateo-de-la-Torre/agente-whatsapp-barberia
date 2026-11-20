@@ -21,10 +21,10 @@ Cuando un cliente le escribe al negocio se abre una ventana de 24 horas durante 
 Consecuencias por spec:
 - **001:** toda la conversación de reserva ocurre dentro de la ventana. Sin problema.
 - **001 (derivación):** la tarjeta de contacto se manda en el momento, dentro de la ventana. Sin problema. Después de eso el barbero habla con el cliente desde su propio número, fuera del sistema y sin límite de ventana.
-- **002 (recordatorios):** un recordatorio casi siempre cae **fuera** de la ventana, porque el cliente reservó días antes. Por lo tanto **tiene que ser una plantilla aprobada**, no un texto que el agente redacte en el momento. Las plantillas hay que diseñarlas y mandarlas a aprobar antes de poder probar la 002. Problema conocido, se resuelve al llegar a esa spec.
+- **006 (recordatorios):** un recordatorio casi siempre cae **fuera** de la ventana, porque el cliente reservó días antes. Por lo tanto **tiene que ser una plantilla aprobada**, no un texto que el agente redacte en el momento. Las plantillas hay que diseñarlas y mandarlas a aprobar antes de poder probar la 006. Problema conocido, se resuelve al llegar a esa spec.
 
 ## 3. Costos por conversación
-Meta cobra por los mensajes de plantilla (utilidad, marketing, autenticación) y no cobra las conversaciones que inicia el cliente. Los recordatorios de la 002 son plantillas de utilidad: tienen costo por mensaje.
+Meta cobra por los mensajes de plantilla (utilidad, marketing, autenticación) y no cobra las conversaciones que inicia el cliente. Los recordatorios de la 006 son plantillas de utilidad: tienen costo por mensaje.
 
 Esto entra directo en el precio de la suscripción: cada turno confirmado genera al menos un recordatorio pagado. Hay que calcular el costo por barbería al mes antes de definir cuánto cobrarle.
 
@@ -64,7 +64,7 @@ El límite de 10 filas es la razón por la que los horarios **no** pueden ofrece
 | 5xx | Meta contestó que no lo procesó | **Sí** |
 | `131026` | el número no recibe (no usa WhatsApp, no aceptó los términos, app vieja) | No |
 | `131048` | bloqueo por calidad del número emisor | No |
-| `131047` | la ventana de 24 h se cerró: hace falta una plantilla (spec 002) | No |
+| `131047` | la ventana de 24 h se cerró: hace falta una plantilla (spec 006) | No |
 | `190` | token vencido | No |
 | timeout | **ambiguo: el mensaje puede haber salido igual** | No |
 

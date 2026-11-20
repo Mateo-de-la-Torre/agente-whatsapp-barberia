@@ -110,7 +110,7 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 ## 7. Fuera de alcance
 - Deuda, no-show, bloqueo de reservas y canal del barbero como administrador (spec 001b).
 - Servicios y precios editables por el barbero desde un documento (spec 004). En esta spec los carga el builder.
-- Recordatorios automáticos antes del turno (spec 002).
+- Recordatorios automáticos antes del turno (spec 006).
 - Espejo en Google Calendar y detección de turnos cargados a mano por el barbero (spec 003). **Nota:** durante el piloto Fresha queda prendido en paralelo y sincronizado con el mismo calendario, así que la 003 deja de ser una mejora y pasa a ser requisito para salir a producción: sin leer el calendario, un turno reservado por Fresha se pisaría con uno del agente.
 - Cobro online de turnos o penalidades.
 - Más de un barbero por barbería, o más de un turno futuro por cliente.

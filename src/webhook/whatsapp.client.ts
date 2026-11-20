@@ -69,7 +69,7 @@ export const ESPERA_ENTRE_INTENTOS_MS = 500;
  *
  * Los que **no** están y no es un olvido: `131026` (el número no recibe),
  * `131048` (bloqueo por calidad del número) y `131047` (la ventana de 24 h se
- * cerró y hace falta una plantilla, que es de la spec 002). Reintentar
+ * cerró y hace falta una plantilla, que es de la spec 006). Reintentar
  * cualquiera de esos tres da exactamente el mismo error.
  *
  * Procedencia: `restricciones-whatsapp.md`, sección de códigos de error.

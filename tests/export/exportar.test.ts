@@ -297,7 +297,7 @@ describe('exportar.ts', () => {
 
   prueba('no lleva los uuid ni las columnas de las otras specs', async () => {
     // Los ids no significan nada para quien se lleva los datos, y
-    // `googleEventId` y los de recordatorios son de las specs 003 y 002.
+    // `googleEventId` y los de recordatorios son de las specs 003 y 006.
     await turno({ googleEventId: 'evt-123', recordatorioJobId: 'job-123' });
 
     const { clientes, turnos } = await exportar();

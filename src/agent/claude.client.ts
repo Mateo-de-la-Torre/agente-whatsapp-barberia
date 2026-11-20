@@ -225,7 +225,7 @@ export function crearAgenteDeClaude(puertos: PuertosDelAgente): Agente {
  * entera falla con un 400 y el cliente se queda sin respuesta por algo que no
  * tiene nada que ver con él.
  *
- * Lo del principio importa en cuanto existan los recordatorios (spec 002),
+ * Lo del principio importa en cuanto existan los recordatorios (spec 006),
  * donde el agente escribe primero y el cliente contesta. Lo del final pasa
  * todos los días y está medido en WhatsApp (T52h): el historial guarda el
  * mensaje del cliente cuando lo recibe el webhook y la respuesta cuando el

@@ -144,8 +144,8 @@ model Turno {
   // Columnas de las specs siguientes. Se agregan ahora, con la tabla vacía,
   // porque hacerlo después sobre turnos reales de un cliente que paga no es gratis.
   googleEventId         String? // spec 003
-  recordatorioJobId     String? // spec 002
-  recordatorioEnviadoEn DateTime? // spec 002
+  recordatorioJobId     String? // spec 006
+  recordatorioEnviadoEn DateTime? // spec 006
 
   createdAt DateTime @default(now())
 

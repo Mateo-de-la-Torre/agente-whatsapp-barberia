@@ -414,7 +414,7 @@ export async function ejecutarCiclo(
  * este archivo ya tenía escrita: lo que no puede faltar es la respuesta. El
  * aviso le escribe al barbero, que casi nunca tiene la ventana de 24 h abierta
  * (`restricciones-whatsapp.md`): fuera de la ventana Meta exige una plantilla
- * aprobada —código `131047`, y las plantillas son de la 002—, así que **fallar
+ * aprobada —código `131047`, y las plantillas son de la 006—, así que **fallar
  * es lo esperable en el piloto**. Si eso volteara el ciclo, el job reintentaría
  * y le volvería a mandar la tarjeta a un cliente que ya quedó mudo por 12 h, y
  * encima el ciclo quedaría registrado como ERROR_INTERNO cuando la derivación
