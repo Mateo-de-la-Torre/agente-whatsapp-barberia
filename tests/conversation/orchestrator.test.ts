@@ -17,12 +17,17 @@ import {
 } from '../../src/conversation/orchestrator';
 import type { MensajeParaMandar } from '../../src/messages/mensaje';
 import { agenteFalso, ejecutorFalso, FUNCION_FALSA } from '../../src/agent/agente.falso';
-import { PREFIJO_DE_LA_REPETICION, textoMensajeAtrasado } from '../../src/messages/compose';
+import {
+  PREFIJO_DE_LA_REPETICION,
+  textoMensajeAtrasado,
+  textoPedirCuando,
+} from '../../src/messages/compose';
 import {
   agregarDelAgente,
   agregarDelCliente,
   leerHistorial,
 } from '../../src/conversation/historial';
+import { crearAgenteConAtajos } from '../../src/conversation/shortcuts';
 import { derivar } from '../../src/conversation/state';
 import { redis } from '../../src/db/redis';
 
@@ -1442,5 +1447,90 @@ describe('el mismo texto, dos veces seguidas (T52m)', () => {
 
     expect(tercera).toBe(primera);
     expect(tercera).not.toBe(segunda);
+  });
+});
+describe('el servicio que tocó, nombrado (T52o)', () => {
+  // **El cableado completo, y es el único test que lo cubre.** El webhook deja
+  // el **título** de la fila en el historial de Redis (`textoParaHistorial`), el
+  // ciclo lo lee y lo pone en el contexto, el atajo lo saca de ahí y el
+  // compositor lo nombra. El test del atajo le pasa el historial a mano, así
+  // que no ve nada de este viaje: es la lección de T52j otra vez.
+
+  const CORTE = 'Corte de pelo';
+  const TINTURA = 'Tintura global';
+
+  /** El modelo no se tiene que llamar: si se llama, el atajo dejó de resolver. */
+  const nunca: Agente = vi.fn(async () => {
+    throw new Error('el atajo tenía que resolver sin pasar por el modelo');
+  });
+
+  /**
+   * Un toque de fila, de punta a punta: el título entra como lo que dijo el
+   * cliente —que es lo que hace el webhook— y el `id` entra por el ciclo.
+   */
+  async function tocaLaFila(titulo: string, servicioId: string): Promise<string> {
+    const mandados: string[] = [];
+    const enviar: Enviar = async (_telefono, mensaje) => {
+      mandados.push(mensaje.texto);
+    };
+
+    await llegaUnMensaje(titulo);
+    const { resultado } = correr(
+      { agente: crearAgenteConAtajos(nunca), enviar },
+      { sesionNueva: false, idRespuesta: `srv:${servicioId}` },
+    );
+    await resultado;
+
+    const unico = mandados[0];
+    if (mandados.length !== 1 || unico === undefined) {
+      throw new Error(`el ciclo mandó ${mandados.length} mensajes y se esperaba uno`);
+    }
+
+    return unico;
+  }
+
+  prueba('dos filas seguidas reciben dos respuestas distintas', async () => {
+    // El caso medido del 2026-11-19: `11:02:26` tocó Corte de pelo y `11:04:53`
+    // tocó Tintura global, y las dos veces leyó exactamente lo mismo.
+    const primera = await tocaLaFila(CORTE, 'servicio-corte');
+    const segunda = await tocaLaFila(TINTURA, 'servicio-tintura');
+
+    expect(primera).toContain(CORTE);
+    expect(segunda).toContain(TINTURA);
+    expect(segunda).not.toBe(primera);
+    expect(segunda).not.toContain(CORTE);
+  });
+
+  prueba('el título llega desde Redis y no del `id`', async () => {
+    // Lo que prueba que el viaje es el que decimos: el `id` del atajo no tiene
+    // nada que ver con el nombre, y el texto igual nombra lo que el cliente
+    // vio en la pantalla.
+    const texto = await tocaLaFila(CORTE, 'un-id-que-no-se-parece-a-nada');
+
+    expect(texto).toBe(textoPedirCuando(CORTE));
+    expect(texto).not.toContain('un-id-que-no-se-parece-a-nada');
+  });
+
+  prueba('el historial queda diciendo de qué servicio se está hablando', async () => {
+    // La otra mitad del agujero, y sale gratis: nuestra respuesta se guarda con
+    // `agregarDelAgente`, así que nombrar el servicio deja en la última palabra
+    // del intercambio cuál quedó vivo. Antes, con dos títulos en el historial y
+    // dos respuestas idénticas, no lo sabía ni el cliente ni el modelo.
+    await tocaLaFila(CORTE, 'servicio-corte');
+    const segunda = await tocaLaFila(TINTURA, 'servicio-tintura');
+
+    const { mensajes } = await leerHistorial(clave());
+    const ultimo = mensajes.at(-1);
+
+    expect(ultimo?.texto).toBe(segunda);
+    expect(ultimo?.texto).toContain(TINTURA);
+  });
+
+  prueba('el atajo sigue sin llamar al modelo', async () => {
+    // `nunca` tira si lo llaman, así que el test entero es la aserción; esto
+    // lo deja dicho de todas formas, porque es lo único que esta rama compra.
+    await tocaLaFila(CORTE, 'servicio-corte');
+
+    expect(nunca).not.toHaveBeenCalled();
   });
 });

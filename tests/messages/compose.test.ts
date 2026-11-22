@@ -5,7 +5,9 @@ import {
   diaEnPalabras,
   PREFIJO_DE_LA_REPETICION,
   PREGUNTA_CUANDO,
+  TEXTO_PEDIR_CUANDO,
   textoMensajeAtrasado,
+  textoPedirCuando,
   type ContextoDelTexto,
   type SalidaDeUnEjecutor,
 } from '../../src/messages/compose';
@@ -1739,5 +1741,69 @@ describe('el mismo texto, dos veces seguidas (T52m)', () => {
     // respuesta. *"Ya te dije"* o *"te lo repito"* suenan a reto y el barbero
     // no habla así (RNF-4).
     expect(PREFIJO_DE_LA_REPETICION).not.toMatch(/ya te dij|repito|otra vez/i);
+  });
+});
+
+describe('el servicio que el cliente tocó (T52o)', () => {
+  /**
+   * El atajo de la lista contestaba un texto fijo que no nombraba lo elegido
+   * (`shortcuts.ts`), así que el que tocaba dos filas leía dos veces lo mismo y
+   * no sabía cuál había quedado vivo. Esto es la mitad del arreglo que vive en
+   * el compositor: decidir qué se le dice al cliente es trabajo de esta capa, y
+   * el atajo solo trae el título.
+   */
+
+  const CORTE = 'Corte de pelo';
+  const TINTURA = 'Tintura global';
+
+  it('nombra el servicio que tocó', () => {
+    expect(textoPedirCuando(CORTE)).toContain(CORTE);
+  });
+
+  it('dos filas distintas dan dos textos distintos', () => {
+    // El *Hecho cuando* literal: es el caso medido del 2026-11-19, donde el
+    // cliente tocó "Corte de pelo" y "Tintura global" y leyó lo mismo dos
+    // veces.
+    expect(textoPedirCuando(CORTE)).not.toBe(textoPedirCuando(TINTURA));
+  });
+
+  it('la pregunta del barbero queda literal', () => {
+    // Lo que se agrega es el nombre: la frase es la de `datos-barberia.md` y no
+    // se reescribe. Misma regla que el prefijo de T52m.
+    expect(textoPedirCuando(CORTE)).toContain(PREGUNTA_CUANDO);
+  });
+
+  it('sin servicio sale el texto de siempre', () => {
+    // No es un caso teórico: Meta puede no mandar el `title` de la fila, y el
+    // parser pone `''` cuando no viene.
+    expect(textoPedirCuando(null)).toBe(TEXTO_PEDIR_CUANDO);
+  });
+
+  it('un título vacío o en blanco tampoco inventa un nombre', () => {
+    // Lo que esto impide es un *"Dale, . ¿Qué día..."*, que es peor que el
+    // texto de hoy.
+    expect(textoPedirCuando('')).toBe(TEXTO_PEDIR_CUANDO);
+    expect(textoPedirCuando('   ')).toBe(TEXTO_PEDIR_CUANDO);
+  });
+
+  it('el nombre va tal cual lo leyó el cliente', () => {
+    // El título de la fila es `Servicio.nombreCorto`, una columna que eligió el
+    // barbero (D11): no se le cambia la mayúscula ni se lo acorta. Repetirle el
+    // título es repetirle lo que vio en la pantalla.
+    expect(textoPedirCuando(TINTURA)).toContain('Tintura global');
+    expect(textoPedirCuando(TINTURA)).not.toContain('tintura global');
+  });
+
+  it('el nombre más largo que permite una fila entra entero', () => {
+    // El tope de `nombreCorto` son 24 caracteres —el de una fila de lista de
+    // WhatsApp— y lo valida el seed. El texto no lo puede recortar de nuevo.
+    const largo = 'Corte de pelo y barba XL';
+
+    expect(largo).toHaveLength(24);
+    expect(textoPedirCuando(largo)).toContain(largo);
+  });
+
+  it('no mete Markdown (RNF-4)', () => {
+    expect(textoPedirCuando(CORTE)).not.toMatch(/[*_~`]/);
   });
 });

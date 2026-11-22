@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { NombreDeHerramienta } from '../agent/tools';
-import { TEXTO_PEDIR_CUANDO } from '../messages/compose';
+import { textoPedirCuando } from '../messages/compose';
+import type { EntradaDelHistorial } from './historial';
 import type { Agente, DecisionDelAgente } from './orchestrator';
 import type { EstadoConversacion } from './state';
 
@@ -46,11 +47,14 @@ export const TOPE_DE_LATENCIA_MS = 200;
  * Resuelve el `id` de un botón o de una fila. `null` significa "esto no es un
  * atajo", y el que decide entonces es el modelo.
  *
- * `estado` es el que el ciclo ya tenía en la mano: no se lee nada nuevo.
+ * `estado` y `mensajes` son los que el ciclo ya tenía en la mano: no se lee
+ * nada nuevo. Que `mensajes` entre por parámetro y no se vaya a buscar es lo
+ * que mantiene en pie la regla 1 de arriba.
  */
 export function resolverAtajo(
   idRespuesta: string | null,
   estado: EstadoConversacion,
+  mensajes: EntradaDelHistorial[],
 ): DecisionDelAgente | null {
   if (idRespuesta === null) return null;
 
@@ -67,12 +71,21 @@ export function resolverAtajo(
     // una los horarios del día más próximo le contesta algo que no preguntó, y
     // lo deja eligiendo entre tres horarios de un día que no eligió.
     //
-    // El servicio no se pierde aunque el `id` no viaje: el historial guarda el
+    // El `servicioId` no viaja, y no hace falta: el historial guarda el
     // **título** de la fila (T24), así que cuando el cliente conteste el día,
     // el modelo tiene las dos mitades y llama a `buscar_disponibilidad` con el
     // servicio y la fecha juntos. T46 mira si el camino del precio necesita
     // que esta rama vuelva a llamar a una función.
-    return { tipo: 'respuesta', origen: 'atajo', texto: TEXTO_PEDIR_CUANDO };
+    //
+    // **Y ese mismo título es el que se nombra en la respuesta (T52o).** Sin
+    // nombrarlo, el que tocaba dos filas leía dos veces el mismo texto y no
+    // sabía cuál había quedado vivo. Sale del historial y no de la base para
+    // no romper la regla 1: acá no se consulta nada.
+    return {
+      tipo: 'respuesta',
+      origen: 'atajo',
+      texto: textoPedirCuando(ultimoDelCliente(mensajes)),
+    };
   }
 
   if (idRespuesta === 'confirmar') {
@@ -110,10 +123,34 @@ export function resolverAtajo(
  */
 export function crearAgenteConAtajos(agente: Agente): Agente {
   return async (contexto) => {
-    const atajo = resolverAtajo(contexto.idRespuesta, contexto.estado);
+    const atajo = resolverAtajo(contexto.idRespuesta, contexto.estado, contexto.mensajes);
 
     return atajo ?? (await agente(contexto));
   };
+}
+
+/**
+ * El título de la fila que el cliente acaba de tocar (T52o).
+ *
+ * Es lo último que dijo el cliente, y eso **no es una aproximación**: la
+ * bandeja se queda con el `idRespuesta` del último pendiente —*"si tocó dos
+ * botones, gana el segundo"*— y el historial guarda el texto de cada pendiente
+ * en orden, así que cuando este atajo dispara, la última entrada del cliente es
+ * el título de **esa** fila. Si hubiera tocado y después escrito, el último
+ * pendiente sería texto, no habría atajo y no se llegaría hasta acá.
+ *
+ * Filtra por `=== 'cliente'` y no mira la última entrada a secas: las nuestras
+ * también están en la lista, y nombrar una haría un *"Dale, Dale. ¿Qué
+ * día..."*. Es el gemelo del de `executors/index.ts`, que vive allá por lo
+ * mismo que este vive acá: el historial no lo ve ni el compositor ni la base.
+ *
+ * Puede no haber ninguna —el historial saltea las entradas ilegibles— y el
+ * texto tiene su forma para ese caso.
+ */
+function ultimoDelCliente(mensajes: EntradaDelHistorial[]): string | null {
+  const suyos = mensajes.filter((entrada) => entrada.rol === 'cliente');
+
+  return suyos.at(-1)?.texto ?? null;
 }
 
 /**

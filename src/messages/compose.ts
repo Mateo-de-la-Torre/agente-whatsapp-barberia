@@ -148,11 +148,37 @@ export const PREGUNTA_CUANDO = '¿Qué día y a qué hora te viene bien?';
  * hizo. La frase es la del barbero, literal de `datos-barberia.md`:
  * *"q dia te viene bien?"*.
  *
- * El servicio no se pierde: el historial guarda el **título** de la fila que
- * tocó (T24), así que cuando conteste el día, el modelo tiene las dos mitades
- * y llama a `buscar_disponibilidad` con el servicio y la fecha juntos.
+ * **Este es el texto de cuando no sabemos qué fila tocó**, que desde T52o es la
+ * excepción y no la regla: lo normal es `textoPedirCuando`, que lo nombra.
  */
 export const TEXTO_PEDIR_CUANDO = `Dale. ${PREGUNTA_CUANDO}`;
+
+/**
+ * Lo mismo, nombrando el servicio que el cliente tocó (T52o).
+ *
+ * **Por qué hace falta nombrarlo.** El 2026-11-19 el cliente tocó *Corte de
+ * pelo* y dos minutos después *Tintura global*, y las dos veces leyó el texto
+ * de arriba, palabra por palabra: nada en la pantalla decía cuál había
+ * quedado vivo. Y el agujero era de los dos lados, porque este texto se guarda
+ * en el historial (`agregarDelAgente`): nombrándolo, la última palabra del
+ * intercambio dice de qué servicio se está hablando, y eso lo lee el modelo en
+ * el ciclo siguiente igual que el cliente en la pantalla.
+ *
+ * **`servicio` es el título de la fila y no un nombre que armemos acá.** Es
+ * `Servicio.nombreCorto`, la columna de 24 caracteres que el barbero eligió
+ * para que entre en una fila de WhatsApp (D11), y llega por el historial, que
+ * ya lo guardaba (T24). Repetirle el título es repetirle **lo que vio**.
+ *
+ * `null` —o un título en blanco, que es lo que deja Meta cuando el `title` no
+ * viene— devuelve el texto de siempre: un *"Dale, . ¿Qué día..."* sería peor
+ * que no nombrar nada.
+ */
+export function textoPedirCuando(servicio: string | null): string {
+  const nombre = servicio?.trim() ?? '';
+  if (nombre === '') return TEXTO_PEDIR_CUANDO;
+
+  return `Dale, ${nombre}. ${PREGUNTA_CUANDO}`;
+}
 
 /**
  * El renglón que encabeza un texto que se acaba de decir (T52m).

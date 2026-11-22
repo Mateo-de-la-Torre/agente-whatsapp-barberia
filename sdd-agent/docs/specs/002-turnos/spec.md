@@ -1,10 +1,12 @@
 # Spec 002 — Turnos: que la conversación avance
 
-Estado: borrador, sin tareas abiertas · Constitución: `sdd-agent/docs/constitution.md` · Spec base: `001-turnos-mvp`
+Estado: borrador con siete requisitos y las decisiones de arranque cerradas el **2026-11-21** · Sin `plan.md` ni tareas abiertas: primero se cierra la 001 · Constitución: `sdd-agent/docs/constitution.md` · Spec base: `001-turnos-mvp`
 
 **La numeración, resuelta el 2026-11-19.** El `002` estaba usado para los **recordatorios**, que todavía no tienen carpeta. Decisión del builder: **los recordatorios pasan a ser la 006** —001, 001b, 002, 003 (Calendar), 004 (documento de servicios) y 005 (Chatwoot) están tomadas— y el `002` queda para esta spec. Las 33 referencias a *"spec 002"* y *"la 002"* ya apuntan a la 006: `AGENTS.md`, `restricciones-whatsapp.md`, `prisma/schema.prisma`, el `plan.md`, el `spec.md` y el `tasks.md` de la 001, cuatro archivos de `src/` y cuatro de `tests/` —uno de ellos, `tests/prisma/schema.test.ts`, **asertea el texto del comentario del schema**, así que la renumeración sin él rompía la suite—. Cuando se cree la carpeta de recordatorios va como `006-recordatorios`.
 
 **De dónde sale esta spec.** De un recorrido del builder por WhatsApp de verdad, el **2026-11-19 entre las 22:03 y las 22:08** (Córdoba; `01:03`–`01:08Z` del 20 en los eventos), conversación `ef14a448`. La 001 ya hace que el turno se saque, se consulte y se cancele: lo que este recorrido midió no es si el sistema hace lo que tiene que hacer, sino **cuánto le cuesta al cliente conseguirlo**. El recorrido completo, con horas y argumentos, está en el anexo.
+
+**Y de un segundo recorrido, el 2026-11-21 entre las 19:21 y las 19:49**, después de desplegar T52l, T52m, T52n y T52o. Cuatro hallazgos nuevos, y **dos de ellos son la misma causa**: `preparar_turno` contesta *"ya tenés un turno"* antes de mirar si la hora pedida existe. Está en el anexo 2.
 
 ## 1. Contexto y objetivo
 
@@ -25,6 +27,9 @@ La 001 se fijó un objetivo de tiempo para la **primera** reserva (menos de 2 mi
 - HU-2 Como cliente, quiero que cuando ya dije que sí a cambiar el turno no me vuelvan a preguntar si cancelo el viejo, porque es la misma decisión.
 - HU-3 Como cliente, quiero que si pido una hora puntual y esa hora está libre me la ofrezcan directamente, en vez de recibir una lista donde tengo que volver a elegirla.
 - HU-4 Como cliente, quiero que el agente no me conteste dos veces lo mismo cuando escribo dos mensajes seguidos.
+- HU-5 Como cliente, quiero que si pido una hora en la que la barbería no atiende me lo digan, en vez de que me pregunten por mi turno actual.
+- HU-6 Como cliente que recibe el saludo, quiero ver los servicios sin tener que pedirlos.
+- HU-7 Como cliente, quiero poder tener más de un turno reservado —el corte del jueves y la tintura del lunes— sin que sacar el segundo me cancele el primero.
 
 ## 4. Requisitos funcionales
 
@@ -34,6 +39,7 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 
 - RF-1.1 Cuando el cliente con un turno vigente exprese que no va a poder ir —*"se me complicó"*, *"no voy a llegar"*, *"no puedo"*—, el sistema deberá entenderlo como la intención de **cancelar o mover** ese turno, y no como una consulta.
 - RF-1.2 La respuesta a ese mensaje deberá ofrecer las dos salidas —cancelar o cambiar de horario— en un solo mensaje, con la penalidad que corresponda informada de antemano (001, RF-5.2).
+- RF-1.2.1 Esa respuesta deberá usar los **botones nativos** de WhatsApp para las dos salidas (D8). Con dos límites que vienen de la 001 y no se tocan: el texto tiene que ofrecer lo mismo que los botones, así el cliente puede contestar escribiendo (001, RNF-5), y si ese aviso es el **primer** mensaje de la conversación la respuesta sale sin botones, porque los botones nunca abren una conversación.
 - RF-1.3 Si el sistema no puede distinguir entre cancelar y mover, entonces deberá preguntar **cuál de las dos**, y nunca contestar con el detalle del turno como si le hubieran preguntado qué turno tiene.
 
 *Lo medido.* `22:03:00` y `22:03:11` → `consultar_turno → TURNO_ACTIVO` las dos veces. El cliente había dicho que no iba y que se le había complicado; el agente le recitó el turno que tenía. Dos veces.
@@ -44,6 +50,12 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - RF-2.2 **Excepción, y no es negociable:** si cancelar ese turno tiene penalidad (001, RF-5.2), entonces la confirmación se mantiene y el monto se informa antes, porque ahí el cliente no está confirmando una cancelación sino un cargo. Sin penalidad, la confirmación no protege nada.
 - RF-2.3 El resumen del turno nuevo antes de tomarlo (001, RF-3.2) **se mantiene**: es la única pantalla donde el cliente ve día, hora, precio y política juntos, y es la que evita el turno equivocado.
 - RF-2.4 El sistema deberá cerrar el círculo del cambio ofreciendo el turno nuevo en el mismo mensaje en que avisa que canceló el viejo. Esto ya funciona y no hay que romperlo.
+- RF-2.5 Si la hora que el cliente pidió cuando ya tenía turno **no se podía tomar**, entonces el sistema igual deberá cerrar el círculo con la hora que el cliente **sí** eligió después, y no quedarse sin nada que ofrecer.
+- RF-2.6 Si el cliente aceptó el cambio, se le canceló el turno viejo y después **no** confirmó el nuevo, entonces el sistema deberá volver a ofrecerle el horario viejo **si sigue libre**, y decirle que se fue si ya no lo está (D9). Nunca deberá darlo por recuperado sin mirar la agenda: entre la cancelación y el arrepentimiento el horario volvió al mundo y lo puede haber tomado otro.
+
+*Lo medido el 2026-11-21, y es el hallazgo que el builder resumió como "otra vez le tuve que mandar un mensaje".* `19:45:34 cancelar_turno → CANCELADO` dejó el mensaje pelado —*"Listo, cancelé el turno: el martes a las 18:00."*— **sin ofrecer nada**, aunque el cliente había dicho *"18:40 entonces"* 36 segundos antes. Tuvo que escribir *"y tengo turno?"* **tres minutos después** (`19:48:46`) para que apareciera el turno preparado (`19:49:00`).
+
+*La causa, y no es el system prompt.* La mudanza de T52f **nunca se anotó**, y su propio guárdia hizo bien en no anotarla: se anota *"solo si ese horario se podría tomar de verdad"* (`preparar-turno.ts:442`), y la hora que el cliente había pedido cuando saltó `YA_TIENE_TURNO` eran **las 20:00 de un viernes**, que en esta agenda no existe —lo último es 18:40—. Prometerla sería inventar disponibilidad. El agujero no es ese guárdia: es que **después** el cliente eligió las 18:40 de la lista ofrecida y eso no actualizó nada. La mudanza se escribe en un solo punto —la rama de `YA_TIENE_TURNO`— y el camino *"pidió una hora imposible, después eligió una buena"* no pasa por ahí. Ver RF-5, que es la misma raíz.
 
 *Lo medido, de "a las 4" al turno confirmado.* Cuatro preguntas y cuatro respuestas del cliente:
 
@@ -67,9 +79,58 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 
 - RF-4.1 Si dos ciclos consecutivos de la misma conversación llegan al mismo resultado, entonces el sistema no deberá mandarle al cliente dos veces el mismo texto.
 
-*Estado.* Es la regla de **T52m**, ya implementada en la 001: `sinRepetir` en `compose.ts` prefija el texto repetido con *"Te decía:"*. **Queda por confirmar si estaba desplegada en el momento de este recorrido**: los dos `consultar_turno` de las `22:03` están a 11,3 s uno del otro —la ventana de la bandeja de T52h— y son el caso exacto que T52m cura, pero el historial de Redis guarda diez entradas y esas dos ya habían rotado cuando se miró. La pregunta se contesta con una sola observación: si el segundo mensaje empezaba con *"Te decía:"*, T52m funcionó y lo que falta es RF-1; si no, el servidor estaba corriendo el código viejo.
+*Estado.* Es la regla de **T52m**, ya implementada en la 001: `sinRepetir` en `compose.ts` prefija el texto repetido con *"Te decía:"*. **Confirmado en vivo** (el builder lo leyó en su teléfono, 2026-11-20): el segundo mensaje de las `22:03` empezaba con *"Te decía:"* y seguía con el turno activo. Los dos `consultar_turno` están a 11,3 s uno del otro —la ventana de la bandeja de T52h—, así que es el caso exacto que T52m cura, con el código desplegado y en producción: **RF-4.1 está cumplido**. Dos cosas que deja el dato. Lo que se repitió fue `TURNO_ACTIVO`, un texto **con datos adentro**, que es justamente el caso que una cura texto por texto no cubría. Y de este tramo lo que queda pendiente es **RF-1 nada más**: el agente contestó distinto, pero las dos veces contestó el turno que el cliente ya había dicho que no iba a usar.
 
 - RF-4.2 Si el prefijo de T52m aparece sobre un texto que el cliente **no** necesita volver a leer —el caso de RF-1, donde la respuesta correcta no era esa—, entonces el problema no es la repetición sino la respuesta: no se tapa con el prefijo.
+
+*Y el 2026-11-21 este requisito dejó de ser teórico.* `19:24:45` y `19:24:56`: dos `preparar_turno → SLOT_NO_VALIDO` **con los mismos argumentos** (`inicio: 2026-11-24T17:00`), a 11 s uno del otro, y el segundo salió con *"Te decía:"*. En el medio el cliente había escrito que **mejor a las 6**. El builder lo dijo exacto: *"el mensaje de Te decía es irrelevante porque pone el mismo mensaje que arriba sin ver el último mensaje que mandó el cliente"*. T52m hizo lo único que promete —que no salga el mismo texto dos veces— y eso **no alcanza**: lo que estaba mal era que el segundo ciclo volviera a contestar sobre las 17:00.
+
+- RF-4.3 El historial que lee el modelo deberá reflejar **en qué orden pasaron las cosas**: una respuesta nuestra no puede figurar después de un mensaje del cliente que esa respuesta no contestó.
+
+*La causa, verificada en el código.* El mensaje del cliente se escribe en el historial **cuando llega** (`anotarEnBandeja`, en el webhook) y nuestra respuesta **cuando el ciclo termina** (`orchestrator.ts:355`). Así que un mensaje que entra mientras un ciclo corre queda anotado **antes** de la respuesta al mensaje anterior, y el historial termina diciendo: *cliente: "a las 5"*, *cliente: "mejor a las 6"*, *herramienta: (sobre las 17:00)*. Para el modelo, lo último que pasó en la conversación es que **el sistema ya contestó**, y el pedido nuevo del cliente figura **antes** de esa respuesta: parece atendido. Eso explica que el segundo ciclo volviera sobre las 17:00 y que los datos de T52n no lo evitaran.
+
+*Hasta dónde llega la evidencia, dicho ahora.* El **orden de escritura** está verificado en el código y no es una hipótesis. Que sea lo que hizo decidir al modelo es **consistente con los tiempos pero no está probado**: el historial de Redis guarda diez entradas y los textos de las `19:24` ya habían rotado cuando se miró. Antes de arreglarlo hay que reproducirlo con el historial a la vista.
+
+### RF-5 La hora que no existe se dice que no existe
+
+- RF-5.1 Cuando el cliente pida una hora en la que la barbería **no atiende** o que no cae en la grilla, el sistema deberá decírselo —y ofrecerle lo que sí hay— **antes** de cualquier pregunta sobre el turno que ya tiene.
+- RF-5.2 Si el cliente dice una hora ambigua —*"a las 8"*— y **ninguna** de las dos lecturas se puede tomar, entonces el sistema no deberá preguntar cuál de las dos: deberá decir que a esa hora no atiende.
+- RF-5.3 Mientras el sistema ya tenga en la mano los horarios del día pedido, no deberá preguntarle al cliente nada que esos horarios ya contesten.
+
+*Lo medido el 2026-11-21, y son las "dos preguntas de más" del builder.* Pidió un turno **a las 8** para el viernes 27. El agente ya tenía los horarios del día —`19:30:42 buscar_disponibilidad → ok`— y aun así preguntó *"¿A las 8 de la mañana o de la noche?"* (`19:31:12`), cuando **ninguna de las dos existe**: la mañana cierra 12:00 y lo último del viernes es 18:40. Después llamó a `preparar_turno` con las **20:00** y recibió `YA_TIENE_TURNO` (`19:31:40`), así que el cliente leyó *"Ya tenés turno para Corte de pelo el martes a las 18:00. ¿Lo querés cambiar por este?"* —una pregunta sobre cambiar su turno **por un horario que no existe**—.
+
+*La causa, y es la misma de RF-2.5.* `preparar-turno.ts:422` pregunta **primero** si el cliente tiene un turno vigente y devuelve `YA_TIENE_TURNO` ahí mismo: la validación de la grilla vive más abajo y nunca se ejecuta. El propio archivo lo tiene anotado —*"`YA_TIENE_TURNO` corta antes de mirar la grilla, así que hasta acá llega cualquier cosa"*—. Y lo que lo vuelve un arreglo barato: **el código ya sabe la respuesta y la tira**. Adentro de esa rama se llama a `revisarInicio` (`:455`) para decidir si anotar la mudanza, se obtiene `ofrecible: false` —las 20:00 no se pueden tomar— y ese resultado se usa solo para **no** anotar nada. Nadie se lo dice al cliente.
+
+*Decidido el 2026-11-21 (D6): **sube la validación de la grilla**.* `preparar_turno` valida primero que la hora pedida exista y recién después mira si el cliente ya tiene turno, así que `SLOT_NO_VALIDO` le gana a `YA_TIENE_TURNO` y no al revés. Se descartó partir `YA_TIENE_TURNO` en dos respuestas: son dos textos nuevos para decir algo que el código ya sabe calcular y tira. Lo primero de la tarea no es escribir: es **mirar qué tests fijan el orden de hoy** en una función de nueve ramas, y dejar anotado cuál de ellos cambia de resultado a propósito.
+
+### RF-6 La lista de servicios sale con el saludo, siempre
+
+- RF-6.1 Cuando arranque una sesión nueva y el cliente **no** haya nombrado un servicio, el sistema deberá mandarle el catálogo junto con el saludo, **cualquiera sea la función que el agente haya decidido** en ese primer ciclo.
+
+*Lo medido el 2026-11-21.* No salió. El primer ciclo de la sesión fue `19:21:02 registrar_nombre → ok` y el catálogo no apareció hasta `19:29:45`, ocho minutos después, cuando el cliente lo pidió.
+
+*La causa, en una línea.* `catalogoDelSaludo` (`bienvenida.ts:69`) exige `sesionNueva` **y** `respuestaDirecta`. T52l resolvió *"la sesión arranca y el agente contesta con texto"*, que era el caso que se había visto; *"la sesión arranca y el agente registra el nombre"* —que es una `funcion` y no una `respuesta`— se queda afuera. El filtro que importa de verdad ya está y es el otro: `nombraUnServicio` (`:74`), que evita mandar el catálogo a quien ya dijo qué quiere.
+
+*Decidido el 2026-11-21 (D7).* `respuestaDirecta` sale de la condición y lo reemplaza *"no pidió nada sobre un turno existente"*: el catálogo va cuando la sesión arranca, el cliente **no** nombró un servicio —`nombraUnServicio`, que ya existe y se queda— y el primer ciclo no fue una consulta, una cancelación ni un cambio de su turno. Así entra `registrar_nombre`, que es el caso medido, y sigue afuera el `consultar_turno` de quien solo quiere ver lo que ya tiene. La condición vive en el código y no en el prompt: es exactamente el tipo de regla que T52l demostró que el modelo no sostiene (RNF-3).
+
+*Por qué el primer ciclo fue `registrar_nombre`, que es lo que preguntó el builder.* El modelo llamó a la herramienta con `{"nombre": "Mateo"}` y le escribió a la fila el nombre que **ya estaba guardado desde el 2026-11-12**. Quedan dos lecturas posibles —que el cliente se haya presentado en el saludo, o que el modelo haya vuelto a registrar un nombre que el prompt ya le daba: `systemPrompt.ts:367` dice *"Se llama Mateo, y ya lo tenés guardado"*— y el texto del mensaje **no se puede recuperar**, porque la ventana del historial en Redis son 10 entradas y ese recorrido tuvo 24 ciclos. Para esta spec **da igual cuál de las dos fue**, y por eso RF-6.1 dice *"cualquiera sea la función"*: el catálogo no puede depender de lo que el modelo elija hacer en el primer ciclo. Lo que sí queda anotado aparte es que la escritura fue **redundante**: el ejecutor no compara contra lo que ya hay (`registrar-nombre.ts:82`) y la descripción de la herramienta dice *"usala cuando te dice su nombre"* sin excluir el nombre que ya está guardado. No rompe nada —escribe el mismo valor— pero se gasta un ciclo, que es justo el ciclo del saludo.
+
+### RF-7 Un cliente puede tener más de un turno
+
+- RF-7.1 El sistema deberá permitirle a un cliente tener **más de un turno futuro confirmado**, en horarios distintos.
+- RF-7.2 Cuando el cliente pida un turno teniendo otro vigente, el sistema **no** deberá frenarlo con `YA_TIENE_TURNO`: deberá tomarlo como un turno más y decirle cuáles tiene.
+- RF-7.3 Mientras el cliente tenga más de un turno, todo lo que el sistema le diga —consultar, cancelar, recordar— deberá nombrar **de cuál** está hablando, con día y hora.
+- RF-7.4 Cancelar **no** deberá depender de un id elegido por el modelo: el turno del que se habla sale de la conversación y no de lo que devuelva Claude. Es el principio de la constitución —Claude nunca escribe en la base— y la razón de ser del par `preparar_turno` + `confirmar_turno` (001, plan, D3).
+
+*De dónde sale.* Era **T52p** en la 001, decidida por el builder el 2026-11-19 probando por WhatsApp: quiso sacar una tintura teniendo un corte y el agente se mareó. Tirando del hilo apareció que el límite es deliberado y está escrito —`001-turnos-mvp/spec.md:60` (RF-3.5): *"el sistema deberá informárselo y ofrecer cambiarlo (cancelar + agendar) **en vez de crear un segundo turno**"*, y el renglón de fuera de alcance de la 001 lista *"más de un turno futuro por cliente"*—. **Migrada acá el 2026-11-21**, por decisión del builder: la 001 se cierra con su límite escrito y es esta spec la que lo levanta. Esos dos renglones de la 001 se tocan cuando esta tarea se haga, no antes.
+
+*Por qué el orden importa.* Si un cliente puede tener dos turnos, el baile de cancelar-y-reservar de **RF-2 desaparece para este caso**: no hay nada que cancelar. Por eso RF-7 va antes que RF-2, y está en D11.
+
+*Dónde pega, que es más de lo que parece.* `turnoFuturoActivo` (`domain/booking.ts:322`) devuelve **uno** y es la pieza que usan las dos funciones de turno; `preparar-turno.ts:422` la usa para frenar con `YA_TIENE_TURNO`, que deja de ser un freno —y que RF-5 ya va a haber reordenado—; `consultar-turno.ts:110` tendría que contarlos todos y no el más próximo; y los textos de `compose.ts` hablan de *"el turno"* en singular: `TURNO_ACTIVO`, `YA_CONFIRMADO`, `CANCELADO`, `AVISO_DE_CANCELACION`. El renglón del prompt que dice que mientras el turno viejo siga en pie no se puede preparar otro deja de ser verdad. Y la mudanza de T52f se ata al `turnoId` que bloqueaba: si ya no bloquea nada, ese camino se vuelve a pensar.
+
+*Lo más difícil, y conviene verlo antes de empezar: **cancelar**.* `cancelar_turno` **no tiene argumentos a propósito**: el turno sale de la conversación, así que nadie puede cancelar el de otro. Con un solo turno eso alcanza; con varios hay que decidir **cuál** se cancela sin romper esa garantía, y es el único camino que borra algo que el cliente ya tiene. La respuesta fácil —un `turno_id` en los argumentos— le devuelve al modelo una decisión destructiva, que es justo lo que el par `preparar_turno` + `confirmar_turno` de la 001 evita.
+
+*Una advertencia sobre el caso que la motivó, para que nadie la dé por cerrada de más.* El builder quería la tintura **a la misma hora** que el corte, y eso **no lo resuelve este requisito**: el barbero es uno solo y dos turnos simultáneos son imposibles. Lo que pedía era una visita con dos servicios —115 minutos—, que es pregunta para el barbero y quedó como **Q6** en `preguntas-barbero.md`. RF-7 resuelve *"quiero el corte del jueves y además la tintura del lunes"*, que es legítimo y hoy tampoco se puede.
 
 ## 5. Requisitos no funcionales
 
@@ -82,13 +143,13 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - El cliente dice *"se me complicó"* **sin tener turno**: no hay nada que cancelar ni mover. Vale la respuesta de hoy (`SIN_TURNO`).
 - El cliente dice que no puede ir y tiene turno **con penalidad**: RF-1.2 informa el monto y RF-2.2 mantiene la confirmación.
 - El cliente dice que no puede ir y el turno **ya empezó**: no se puede cancelar (001, caso límite), y tampoco mover.
-- El cliente acepta cambiar y después, antes de confirmar el nuevo, se arrepiente: el turno viejo ya está cancelado. Hay que decidir si se ofrece volver a tomarlo o si se le dice que el horario puede haberse ido.
+- El cliente acepta cambiar y después, antes de confirmar el nuevo, se arrepiente: el turno viejo ya está cancelado. **Decidido (D9):** si ese horario sigue libre se le vuelve a ofrecer; si lo tomó otro, se le dice. Está en RF-2.6.
 - El cliente pide una hora puntual que cae **fuera de la ventana** o en un día sin atención: sigue valiendo `DIA_SIN_ATENCION` / `fuera_de_la_ventana`, que en el recorrido medido reaccionaron bien (`22:04:41`, el lunes 23).
 
 ## 7. Fuera de alcance
 
 - Todo lo que ya está fuera de alcance en la 001 (`001-turnos-mvp/spec.md:110`), salvo lo que esta spec cite explícitamente.
-- **Permitir más de un turno por cliente.** Es **T52p** en `001-turnos-mvp/tasks.md`, y cambia la spec 001. Está acá mencionada porque si un cliente pudiera tener dos turnos, el baile de cancelar-y-después-reservar de RF-2 **desaparecería** para este caso: no habría nada que cancelar. Las dos tareas se pisan y conviene decidir el orden antes de abrir tareas de esta spec.
+- **Permitir más de un turno por cliente ya no está fuera de alcance:** entró a esta spec como **RF-7** el 2026-11-21, migrado desde T52p de la 001. El orden contra RF-2 está decidido en D11.
 - El turno vencido que se queda en `confirmado` (**T52q**).
 - El atajo de la lista que no nombra el servicio (**T52o**).
 - Recordatorios, Google Calendar, deuda y no-show: sus propias specs.
@@ -97,10 +158,15 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 ## 8. Criterios de finalización
 
 - Un cambio de turno sin penalidad se completa con **dos** mensajes del cliente: el pedido y la confirmación final.
-- Un cliente que avisa que no va a poder ir recibe, en el primer mensaje, la opción de cancelar o mover, con la penalidad informada si corresponde. Medido sobre al menos cinco redacciones distintas del aviso.
+- Un cliente que avisa que no va a poder ir recibe, en el primer mensaje, la opción de cancelar o mover, con la penalidad informada si corresponde. Medido sobre **30** redacciones distintas del aviso: el mismo tamaño de conjunto con el que la 001 midió el mapeo (D10).
 - Una hora puntual libre se ofrece como esa hora y no como una lista.
 - Un cambio **con** penalidad sigue teniendo su confirmación y su monto informado antes.
 - El recorrido del anexo, repetido entero, no vuelve a pedir cuatro confirmaciones.
+- Una hora en la que la barbería no atiende se contesta con eso, y no con una pregunta sobre el turno vigente.
+- El saludo de una sesión nueva llega con los servicios, cualquiera sea la función que el agente decida en ese primer ciclo.
+- Un cambio de turno se completa sin que el cliente tenga que preguntar por el turno preparado.
+- Un cliente con un turno confirmado saca un segundo turno para otro horario, el sistema le dice cuáles tiene, y cancelar sigue sin depender de un id que elija el modelo.
+- El cliente que se arrepiente después de que se le canceló el viejo recibe ese horario de vuelta si sigue libre, y una respuesta clara si no.
 - El builder valida los textos nuevos con el barbero antes de cerrar la spec (igual que la 001).
 
 ## 9. Decisiones tomadas y dudas abiertas
@@ -111,13 +177,20 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - D2 La confirmación de la cancelación se saca **solo** cuando no hay penalidad y el cliente ya aceptó el cambio (RF-2.1 y RF-2.2). No se saca en general.
 - D3 El resumen antes de tomar el turno no se toca (RF-2.3).
 - D4 Los recordatorios se renumeraron de 002 a **006** para liberar este número (decisión del builder, 2026-11-19). Ver la nota del encabezado.
+- D5 **No es el system prompt, y conviene cerrarlo porque es la hipótesis natural.** El builder lo planteó así: *"para mí hay algo del prompt que no lo está dejando mandar 2 mensajes seguidos"*. Revisado el 2026-11-21, son tres cosas. **(1)** El ciclo llama al modelo **una sola vez** por tanda de mensajes —`orchestrator.ts:291`, y no hay ningún bucle en el archivo—: una decisión, una función ejecutada, un mensaje. El agente no puede cancelar y preparar en el mismo turno porque **no se le vuelve a preguntar**, no porque algo se lo prohíba. **(2)** El prompt no dice nada de eso: su única mención a *"un solo mensaje"* (`systemPrompt.ts:162`) es sobre los mensajes **entrantes** del cliente, para que trate una ráfaga como uno partido. **(3)** Y el sistema **sí** manda dos mensajes en un ciclo donde se programó para eso: el catálogo del saludo de T52l. Así que la sensación de *"de a un paso por mensaje"* es la forma del ciclo, y la pieza que existe para cruzar ese hueco es la mudanza de T52f —que en este recorrido no prendió, por RF-2.5—.
+- D6 **RF-5: sube la validación de la grilla** (builder, 2026-11-21). `preparar_turno` mira primero si la hora existe y después si el cliente ya tiene turno. Se descartó partir `YA_TIENE_TURNO` en dos respuestas. Destraba RF-5 y RF-2.5 de una, porque comparten la causa.
+- D7 **RF-6: la condición del catálogo deja de usar `respuestaDirecta`** (builder, 2026-11-21). Pasa a ser *"sesión nueva, no nombró un servicio y no pidió nada sobre un turno existente"*. `nombraUnServicio` se queda como está.
+- D8 **RF-1.2 usa botones** (builder, 2026-11-21), con los dos límites de la 001 intactos: el texto ofrece lo mismo y los botones nunca son el primer mensaje de la conversación.
+- D9 **Al que se arrepiente se le vuelve a ofrecer el horario viejo si sigue libre** (builder, 2026-11-21). Si lo tomó otro, se le dice. Nunca se da por recuperado sin mirar la agenda. Es RF-2.6.
+- D10 **RF-1 se mide con 30 redacciones** del *"no voy a poder ir"* (builder, 2026-11-21), el mismo tamaño que usó la 001.
+- D11 **El orden de ataque: RF-5, después RF-7, después RF-2** (builder, 2026-11-21). RF-5 no depende de nada y arregla dos requisitos; RF-7 va antes que RF-2 para no escribir RF-2 dos veces. Y las tareas de esta spec se abren **después de cerrar la 001**, que es lo que falta: T52q, T52r, T53 y T54.
 
 **Abiertas**
 
-- ¿T52p (más de un turno) va antes o después de RF-2? Si va antes, RF-2 cambia de forma.
-- ¿Qué pasa con el cliente que acepta el cambio, se le cancela el viejo y después no confirma el nuevo? Hoy queda sin turno. Hay que decidir el texto y si se intenta recuperar el horario viejo.
-- ¿Cuántas redacciones distintas del *"no voy a poder ir"* hay que cubrir para dar RF-1 por bueno? La 001 usó un conjunto de 30 mensajes como criterio; acá habría que extenderlo.
-- ¿La respuesta de RF-1.2 usa botones? Serían dos opciones claras —cancelar o cambiar—, pero RNF-5 de la 001 exige que el texto diga lo mismo y que nunca sea el primer mensaje.
+- ¿Hay un **tope** de turnos futuros por cliente, y cuál? Hoy nada frena a alguien que reserve diez. Es de RF-7 y se puede contestar con la tarea en la mano.
+- ¿Cómo elige el sistema **cuál** turno cancelar cuando hay varios, sin darle un id al modelo? Es la parte difícil de RF-7 y la única que toca un camino destructivo.
+- ¿Qué se le dice al cliente cuando sus dos turnos se **solapan**? La agenda ya lo impide por `BloqueOcupado`; lo que falta es el mensaje.
+- El `registrar_nombre` **redundante**: el ejecutor reescribe un nombre idéntico al que ya estaba y se gasta el ciclo del saludo. No rompe nada y no tiene tarea. Está descrito en RF-6.
 
 ## Anexo — el recorrido medido
 
@@ -139,3 +212,48 @@ Conversación `ef14a448`, 2026-11-19, 22:03–22:08 (Córdoba). Barbería del pi
 | 22:08:37 | `confirmar_turno` | `ok` | `{}` (origen: atajo) |
 
 Los textos del tramo final salieron del historial de Redis, que guarda diez entradas: por eso el tramo de las `22:03` figura con función y resultado pero sin el texto que leyó el cliente. Los eventos salen de `EventoAgente`, que es duradero (001, RNF-6).
+
+Del tramo de las `22:03` se recuperó después un dato por fuera de Redis, leído en el teléfono: el segundo mensaje empezaba con *"Te decía:"* y seguía con *"Tenés Corte de pelo el sábado a las 09:20. 40 min, $17.000. Guayacán 2271, S2132 Funes, Santa Fe."*. Es la confirmación de RF-4.1 en vivo (ver RF-4).
+## Anexo 2 — el recorrido del 2026-11-21
+
+Misma conversación `ef14a448`, 19:21–19:49 (Córdoba), con T52l, T52m, T52n y T52o ya escritos. Turno de partida: ninguno; el recorrido saca uno, lo cambia de día y lo vuelve a tomar.
+
+| Hora local | Función | Resultado | Argumentos | |
+| :-- | :-- | :-- | :-- | :-- |
+| 19:21:02 | `registrar_nombre` | `ok` | `{"nombre":"Mateo"}` | **RF-6**: acá faltaba el catálogo |
+| 19:21:53 | `respuesta_directa` | `ok` | — | |
+| 19:22:57 | `respuesta_directa` | `ok` | — | |
+| 19:23:23 | `respuesta_directa` | `ok` | — | |
+| 19:23:47 | `respuesta_directa` | `ok` | — | |
+| 19:24:12 | `buscar_disponibilidad` | `ok` | `fecha_preferida: "2026-11-24"` | |
+| 19:24:45 | `preparar_turno` | `SLOT_NO_VALIDO` | `inicio: "2026-11-24T17:00"` | |
+| 19:24:56 | `preparar_turno` | `SLOT_NO_VALIDO` | `inicio: "2026-11-24T17:00"` | **RF-4.2/4.3**: salió con *"Te decía:"* |
+| 19:25:25 | `preparar_turno` | `ok` | `inicio: "2026-11-24T18:00"` | |
+| 19:26:09 | `confirmar_turno` | `ok` | `{}` (atajo) | |
+| 19:26:30 | `respuesta_directa` | `ok` | — | |
+| 19:28:50 | `consultar_turno` | `TURNO_ACTIVO` | `{}` | |
+| 19:29:12 | `respuesta_directa` | `ok` | — | |
+| 19:29:45 | `listar_servicios` | `ok` | `{}` | ocho minutos después, y porque lo pidió |
+| 19:30:16 | `respuesta_directa` | `ok` | — (atajo) | **dos** toques en un ciclo; T52o en vivo |
+| 19:30:42 | `buscar_disponibilidad` | `ok` | `servicio_id` de *Corte + barba*, `fecha_preferida: "2026-11-27"` | el modelo usó el servicio nombrado |
+| 19:31:12 | `respuesta_directa` | `ok` | — | **RF-5**: *"¿A las 8 de la mañana o de la noche?"* |
+| 19:31:40 | `preparar_turno` | `YA_TIENE_TURNO` | `inicio: "2026-11-27T20:00"` | **RF-5**: 20:00 no existe un viernes |
+| 19:32:06 | `buscar_disponibilidad` | `ok` | `hora_preferida: "20:00"` | |
+| 19:45:11 | `cancelar_turno` | `AVISO_DE_CANCELACION` | `{"confirmado":false}` | |
+| 19:45:34 | `cancelar_turno` | `CANCELADO` | `{"confirmado":true}` | **RF-2.5**: no ofreció nada |
+| 19:49:00 | `preparar_turno` | `ok` | `inicio: "2026-11-27T18:40"` | tres minutos después, porque el cliente preguntó |
+| 19:49:32 | `confirmar_turno` | `ok` | `{}` (atajo) | |
+
+Los textos del tramo final, recuperados del historial de Redis antes de que rotaran:
+
+| Hora | Quién | Texto |
+| :-- | :-- | :-- |
+| 19:32:06 | agente | *"No tengo nada más tarde el viernes: lo último es a las 18:40. Lo más tarde que me queda: el viernes 17:20, 18:00 y 18:40. ¿Te sirve alguno, o te busco otro día?"* |
+| 19:44:58 | cliente | *"18:40 entonces"* |
+| 19:45:11 | agente | *"Corte de pelo, el martes a las 18:00. Estás a tiempo de cancelarlo sin cargo. ¿Te lo cancelo?"* |
+| 19:45:22 | cliente | *"si"* |
+| 19:45:34 | agente | *"Listo, cancelé el turno: el martes a las 18:00."* |
+| 19:48:46 | cliente | *"y tengo turno?"* |
+| 19:49:00 | agente | el resumen del viernes 18:40, con precio y política |
+
+**Ese *"18:40 entonces"* de las `19:44:58` es la prueba de RF-2.5**: el cliente ya había elegido, y trece minutos después el mensaje de la cancelación no tenía nada que ofrecerle. Los textos de las `19:24` ya habían rotado —el historial guarda diez entradas—, así que de ese tramo quedan la función, el resultado y los argumentos, que es lo que fija RF-4.3 igual.
