@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { cerrarTurnosVencidos, type BaseDeCierre } from '../domain/booking';
 import {
   agregarDelAgente,
   agregarLlamada,
@@ -53,7 +54,8 @@ import {
 export type BaseDelCiclo = Pick<PrismaClient, 'cliente' | 'conversacion' | 'eventoAgente'> &
   BaseDeTranscripciones &
   BaseDeRepreguntas &
-  BaseDeBienvenida;
+  BaseDeBienvenida &
+  BaseDeCierre;
 
 /**
  * Quién tomó la decisión. No hace falta para funcionar: existe para que el
@@ -233,6 +235,17 @@ export async function ejecutarCiclo(
       await enviar(telefono, { texto: TEXTO_ADMINISTRADOR });
       return { tipo: 'administrador' };
     }
+
+    // El turno que ya terminó deja de estar `confirmado` (T52q). Va antes de
+    // abrir la conversación y no después por dos razones: el cliente ya está
+    // resuelto, y así también pasa en el ciclo de una conversación derivada,
+    // que no le contesta nada al cliente pero no tiene por qué dejar el dato
+    // viejo. Acotado a **este** cliente: la barbería entera la barre el export.
+    await cerrarTurnosVencidos(db, {
+      barberiaId: barberia.id,
+      clienteId: remitente.clienteId,
+      ahora,
+    });
 
     const estado = await abrirConversacion(
       db,

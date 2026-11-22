@@ -6,6 +6,7 @@ import 'dotenv/config';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { leerEnvBase } from '../config/env.db';
+import { cerrarTurnosVencidos } from '../domain/booking';
 import { aLocal } from '../domain/time';
 import { prisma } from '../db/prisma';
 import { elegirBarberia } from '../simulador/entrada';
@@ -60,6 +61,22 @@ async function exportar(): Promise<void> {
   );
   if (!elegida.ok) return fallar(elegida.error);
   const barberia = elegida.barberia;
+
+  // El turno que ya terminó no se lleva como `confirmado` (T52q). Acá va el
+  // barrido de la barbería **entera** —el ciclo cierra solo los del cliente que
+  // escribe— porque este es el único lugar por donde los datos salen, y porque
+  // `exportarBarberia` es de solo lectura y conviene que siga siéndolo.
+  const { marcados } = await cerrarTurnosVencidos(prisma, {
+    barberiaId: barberia.id,
+    ahora: new Date(),
+  });
+  if (marcados > 0) {
+    const cuantos =
+      marcados === 1
+        ? '1 turno que ya había terminado pasó'
+        : `${marcados} turnos que ya habían terminado pasaron`;
+    console.log(`${cuantos} a "completado" antes de exportar.`);
+  }
 
   const archivos = await exportarBarberia(prisma, {
     barberiaId: barberia.id,

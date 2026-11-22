@@ -9,6 +9,7 @@ import {
 import {
   type DatosTurno,
   cancelarTurno,
+  cerrarTurnosVencidos,
   crearTurno,
   turnoFuturoActivo,
 } from '../../src/domain/booking';
@@ -41,6 +42,7 @@ const ids = {
   barberia: '',
   otraBarberia: '',
   cliente: '',
+  otroCliente: '',
   corte: '',
   tintura: '',
   clienteVecino: '',
@@ -141,6 +143,15 @@ describe('crearTurno', () => {
     ids.cliente = (
       await prisma.cliente.create({
         data: { barberiaId: ids.barberia, telefono: `${marca}-cliente`, nombre: 'Mateo' },
+      })
+    ).id;
+
+    // Un segundo cliente de la **misma** barbería, que entró con T52q: es la
+    // única forma de ver que el cierre acotado a un cliente no le toca los
+    // turnos a los demás.
+    ids.otroCliente = (
+      await prisma.cliente.create({
+        data: { barberiaId: ids.barberia, telefono: `${marca}-otro-cliente`, nombre: 'Lucas' },
       })
     ).id;
 
@@ -841,6 +852,123 @@ describe('crearTurno', () => {
       await expect(turnoFuturoActivo(prisma, desde(new Date('no es una fecha')))).rejects.toThrow(
         /no es una fecha válida/i,
       );
+    });
+  });
+
+  describe('cerrarTurnosVencidos (T52q)', () => {
+    /**
+     * El umbral es `fin`, no `inicio`: el turno del corte termina 40 minutos
+     * después de `INICIO`, así que `despuesDel(1)` es una hora después del fin.
+     */
+    const despuesDel = (horas: number) => new Date(INICIO.getTime() + horas * 60 * 60 * 1000);
+    const alcance = (ahora: Date, clienteId?: string) => ({
+      barberiaId: ids.barberia,
+      ...(clienteId === undefined ? {} : { clienteId }),
+      ahora,
+    });
+
+    /** Los estados de los turnos de una barbería, del más viejo al más nuevo. */
+    async function estados(barberiaId = ids.barberia) {
+      const turnos = await prisma.turno.findMany({
+        where: { barberiaId },
+        orderBy: { inicio: 'asc' },
+      });
+
+      return turnos.map((turno) => turno.estado);
+    }
+
+    pruebaConBase('el turno que ya terminó pasa a completado', async () => {
+      await crearTurno(prisma, corte());
+
+      expect(await cerrarTurnosVencidos(prisma, alcance(despuesDel(1)))).toEqual({ marcados: 1 });
+      expect(await estados()).toEqual(['completado']);
+    });
+
+    pruebaConBase('el turno que empezó y todavía no terminó no se toca', async () => {
+      // No es un detalle de borde: mientras ese turno siga en `confirmado`, la
+      // rama `TURNO_YA_PASO` de `cancelarTurno` sigue siendo alcanzable. Con el
+      // umbral en `inicio` en vez de `fin`, el turno se cerraría en medio del
+      // corte y cancelar contestaría `SIN_TURNO`.
+      await crearTurno(prisma, corte());
+      const enMedioDelCorte = new Date(INICIO.getTime() + 10 * 60 * 1000);
+
+      expect(await cerrarTurnosVencidos(prisma, alcance(enMedioDelCorte))).toEqual({ marcados: 0 });
+      expect(await estados()).toEqual(['confirmado']);
+    });
+
+    pruebaConBase('el turno que todavía no empezó no se toca', async () => {
+      await crearTurno(prisma, corte());
+
+      expect(await cerrarTurnosVencidos(prisma, alcance(despuesDel(-1)))).toEqual({ marcados: 0 });
+      expect(await estados()).toEqual(['confirmado']);
+    });
+
+    pruebaConBase('el cancelado se queda cancelado', async () => {
+      // Cerrar no es un repaso de todo lo viejo: el que se canceló ya tiene su
+      // historia escrita, con su penalidad y su `canceladoEn`.
+      await crearTurno(prisma, corte());
+      await cancelarTurno(prisma, {
+        barberiaId: ids.barberia,
+        clienteId: ids.cliente,
+        ahora: despuesDel(-10),
+      });
+
+      expect(await cerrarTurnosVencidos(prisma, alcance(despuesDel(1)))).toEqual({ marcados: 0 });
+      expect(await estados()).toEqual(['cancelado']);
+    });
+
+    pruebaConBase('el turno vencido de la barbería vecina no se toca', async () => {
+      await crearTurno(prisma, vecino());
+
+      expect(await cerrarTurnosVencidos(prisma, alcance(despuesDel(1)))).toEqual({ marcados: 0 });
+      expect(await estados(ids.otraBarberia)).toEqual(['confirmado']);
+    });
+
+    pruebaConBase('con un cliente cierra solo los suyos', async () => {
+      // Es el alcance que usa el ciclo: el cliente que escribió. Los turnos de
+      // los demás los cierra el barrido de la barbería, en el export.
+      await crearTurno(prisma, corte());
+      await crearTurno(prisma, corte({ clienteId: ids.otroCliente, inicio: SIGUIENTE }));
+
+      expect(await cerrarTurnosVencidos(prisma, alcance(despuesDel(2), ids.cliente))).toEqual({
+        marcados: 1,
+      });
+      expect(await estados()).toEqual(['completado', 'confirmado']);
+    });
+
+    pruebaConBase('sin cliente cierra todos los de la barbería, y dice cuántos', async () => {
+      await crearTurno(prisma, corte());
+      await crearTurno(prisma, corte({ clienteId: ids.otroCliente, inicio: SIGUIENTE }));
+
+      expect(await cerrarTurnosVencidos(prisma, alcance(despuesDel(2)))).toEqual({ marcados: 2 });
+      expect(await estados()).toEqual(['completado', 'completado']);
+    });
+
+    pruebaConBase('correrlo dos veces no cambia nada la segunda', async () => {
+      await crearTurno(prisma, corte());
+      await cerrarTurnosVencidos(prisma, alcance(despuesDel(1)));
+
+      expect(await cerrarTurnosVencidos(prisma, alcance(despuesDel(1)))).toEqual({ marcados: 0 });
+      expect(await estados()).toEqual(['completado']);
+    });
+
+    pruebaConBase('no libera la agenda: el horario que pasó no vuelve a ofrecerse', async () => {
+      // Cerrar el turno escribe un dato y nada más. Los bloques se borran solo
+      // al cancelar (RF-5.1): si esto los borrara, la agenda de ayer cambiaría
+      // sola y el turno que ocurrió dejaría su horario libre.
+      await crearTurno(prisma, corte());
+      await cerrarTurnosVencidos(prisma, alcance(despuesDel(1)));
+
+      expect(await bloquesOcupados()).toHaveLength(1);
+    });
+
+    pruebaConBase('rechaza un ahora inválido antes de tocar la base', async () => {
+      // El mensaje y no un `toThrow()` pelado, por lo mismo que en
+      // `turnoFuturoActivo`: sin la validación, Prisma también lanza con un
+      // `Invalid Date` en el filtro y el test pasaría sin probar nada.
+      await expect(
+        cerrarTurnosVencidos(prisma, alcance(new Date('no es una fecha'))),
+      ).rejects.toThrow(/no es una fecha válida/i);
     });
   });
 });

@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { cerrarTurnosVencidos } from '../../src/domain/booking';
+import { SEPARADOR } from '../../src/export/csv';
 import { ARCHIVO_CLIENTES, ARCHIVO_TURNOS, exportarBarberia } from '../../src/export/exportar';
 
 /**
@@ -315,5 +317,58 @@ describe('exportar.ts', () => {
     expect(vacia.turnos.filas).toBe(0);
     expect(vacia.turnos.contenido).toContain('fecha');
     expect(vacia.clientes.filas).toBe(1);
+  });
+
+  describe('el turno vencido no se exporta como confirmado (T52q)', () => {
+    /**
+     * `exportarBarberia` sigue siendo de **solo lectura**: el barrido lo corre
+     * `cli.ts` justo antes, y lo que se prueba acá es esa composición, que es
+     * la que el barbero recibe. La línea del `cli.ts` no tiene test propio
+     * —ese archivo es cableado y no tiene ninguno—, así que esto es lo más
+     * cerca que se llega sin inventarle un test a un punto de entrada.
+     */
+    const DESPUES = new Date(INICIO.getTime() + 2 * 60 * 60 * 1000);
+
+    /**
+     * La columna `estado` de cada fila de turnos, sin el encabezado. El índice
+     * sale del encabezado del propio archivo y no de una constante: si alguien
+     * mete una columna en el medio, esto sigue leyendo la que dice `estado`.
+     */
+    function estadosDelCsv(contenido: string): string[] {
+      const filas = contenido.trim().split('\r\n');
+      const columna = (filas[0] ?? '').split(SEPARADOR).indexOf('estado');
+      if (columna === -1) throw new Error('el CSV de turnos no tiene columna `estado`');
+
+      return filas.slice(1).map((fila) => fila.split(SEPARADOR)[columna] ?? '');
+    }
+
+    prueba('el que ya terminó sale completado y el que viene, confirmado', async () => {
+      await turno();
+      await turno({ inicio: new Date(DESPUES.getTime() + 24 * 60 * 60 * 1000) });
+
+      await cerrarTurnosVencidos(prisma, { barberiaId: ids.barberia, ahora: DESPUES });
+      const { turnos } = await exportar();
+
+      expect(estadosDelCsv(turnos.contenido)).toEqual(['completado', 'confirmado']);
+    });
+
+    prueba('el barrido de una barbería no toca los turnos de la otra', async () => {
+      // El filtro por barbería es la razón de ser de este archivo, y acá hay una
+      // escritura: un barrido sin `barberiaId` le cambiaría los datos al vecino.
+      await turno();
+      await turno({
+        barberiaId: ids.otra,
+        clienteId: ids.clienteDeLaOtra,
+        servicioId: ids.corteDeLaOtra,
+      });
+
+      await cerrarTurnosVencidos(prisma, { barberiaId: ids.barberia, ahora: DESPUES });
+
+      const propia = await exportar();
+      const vecina = await exportar(ids.otra, MADRID);
+
+      expect(estadosDelCsv(propia.turnos.contenido)).toEqual(['completado']);
+      expect(estadosDelCsv(vecina.turnos.contenido)).toEqual(['confirmado']);
+    });
   });
 });

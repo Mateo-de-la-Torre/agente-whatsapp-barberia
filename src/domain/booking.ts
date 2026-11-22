@@ -361,3 +361,64 @@ export async function turnoFuturoActivo(
     precio: turno.precio.toNumber(),
   };
 }
+
+/** Lo único que el cierre necesita de Prisma. A diferencia de la consulta, escribe. */
+export type BaseDeCierre = Pick<PrismaClient, 'turno'>;
+
+/**
+ * El turno que ya terminó deja de estar `confirmado` (T52q).
+ *
+ * `completado` está en el enum desde la fase 1 y hasta acá **no lo escribía
+ * nadie**: los turnos viejos se quedaban `confirmado` para siempre. No rompía
+ * ninguna consulta —`turnoFuturoActivo` filtra por la fecha además del estado,
+ * así que el invariante se sostenía por `inicio` y no por el estado— pero el
+ * dato mentía, y es el dato que el barbero se lleva en el export (RNF-7) y el
+ * que la 001b necesita para que *"no vino"* tenga contra qué contrastarse.
+ *
+ * **Perezoso al leer y no un job periódico**, por decisión del builder: hoy no
+ * hay ningún proceso que barra y el worker de BullMQ es de la 006. Lo llaman dos
+ * lugares, cada uno con su alcance: el **ciclo** con el cliente que escribió
+ * —usa el índice `(clienteId, estado)` y corre en el camino caliente, así que
+ * marca cero filas casi siempre— y el **export** con la barbería entera, que es
+ * donde los datos se van y donde el turno de alguien que no volvió a escribir
+ * también tiene que estar cerrado.
+ *
+ * **El umbral es `fin` y no `inicio`**, y no es una preferencia: el turno que
+ * empezó y todavía no terminó se queda `confirmado`. Eso es lo que evita
+ * cerrarle el turno a alguien que está sentado en la silla, y lo que mantiene
+ * alcanzable la rama `TURNO_YA_PASO` de `cancelarTurno`. La columna ya existe y
+ * ya vale `inicio + duracionMin`, así que no hace falta leer el servicio.
+ *
+ * Tampoco hay carrera con `cancelarTurno`: lo cancelable tiene `inicio >= ahora`
+ * y lo que se cierra acá tiene `fin < ahora`, así que los dos conjuntos son
+ * disjuntos por construcción y no por suerte.
+ *
+ * Y no toca `BloqueOcupado`: cerrar escribe un dato, no cancela. Si borrara los
+ * bloques, la agenda de ayer cambiaría sola y el horario del turno que **sí**
+ * ocurrió volvería a ofrecerse.
+ */
+export async function cerrarTurnosVencidos(
+  db: BaseDeCierre,
+  datos: { barberiaId: string; clienteId?: string; ahora: Date },
+): Promise<{ marcados: number }> {
+  const { barberiaId, clienteId, ahora } = datos;
+
+  if (Number.isNaN(ahora.getTime())) {
+    throw new Error('El momento actual no es una fecha válida.');
+  }
+
+  // Sale **solo** de `confirmado`: así no le pisa la historia al que se canceló
+  // con su penalidad, ni al `no_asistido` que va a escribir la 001b.
+  const { count } = await db.turno.updateMany({
+    where: {
+      barberiaId,
+      // Sin cliente, la barbería entera. Con cliente, el índice que ya existe.
+      ...(clienteId === undefined ? {} : { clienteId }),
+      estado: 'confirmado',
+      fin: { lt: ahora },
+    },
+    data: { estado: 'completado' },
+  });
+
+  return { marcados: count };
+}

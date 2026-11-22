@@ -106,6 +106,8 @@ async function borrarBarberias(barberias: string[]) {
   if (barberias.length === 0) return;
   const where = { barberiaId: { in: barberias } };
   await prisma.eventoAgente.deleteMany({ where });
+  await prisma.bloqueOcupado.deleteMany({ where });
+  await prisma.turno.deleteMany({ where });
   await prisma.servicio.deleteMany({ where });
   await prisma.transcripcionConversacion.deleteMany({ where });
   await prisma.conversacion.deleteMany({ where });
@@ -188,6 +190,11 @@ beforeEach(async () => {
     await prisma.eventoAgente.deleteMany({ where });
     await prisma.transcripcionConversacion.deleteMany({ where });
     await prisma.conversacion.deleteMany({ where });
+    // Los turnos antes que los clientes, y no por prolijidad: un turno que
+    // quedó colgado le rompe el borrado del cliente por clave ajena, y el
+    // archivo entero se cae a partir del test siguiente. Entraron con T52q.
+    await prisma.bloqueOcupado.deleteMany({ where });
+    await prisma.turno.deleteMany({ where });
     await prisma.cliente.deleteMany({ where });
   }
   if (hayRedis) {
@@ -1532,5 +1539,107 @@ describe('el servicio que tocó, nombrado (T52o)', () => {
     await tocaLaFila(CORTE, 'servicio-corte');
 
     expect(nunca).not.toHaveBeenCalled();
+  });
+});
+
+describe('el turno que ya terminó deja de estar confirmado (T52q)', () => {
+  // **El cableado, y es lo único que lo cubre.** El ciclo cierra los turnos
+  // vencidos del cliente que escribe antes de armar cualquier cosa, así que lo
+  // que se mira acá no es la respuesta: son las filas de la base. Va con la
+  // barbería que tiene servicios cargados porque un `Turno` necesita uno, y con
+  // Prisma de verdad porque un doble probaría el doble (T52j).
+
+  const QUIEN_ESCRIBE = '543415558010';
+  const EL_OTRO = '543415558011';
+
+  /** Dos horas antes de `AHORA`: terminó hace una hora y veinte. */
+  const YA_TERMINO = new Date(AHORA.getTime() - 2 * 60 * 60 * 1000);
+  const TODAVIA_NO = new Date(AHORA.getTime() + 2 * 60 * 60 * 1000);
+
+  async function unCliente(telefono: string): Promise<string> {
+    const cliente = await prisma.cliente.create({
+      data: { barberiaId: ids.conServicios, telefono },
+    });
+
+    return cliente.id;
+  }
+
+  /** Un turno de 40 minutos, confirmado, con el inicio que el test quiera. */
+  async function unTurno(clienteId: string, inicio: Date): Promise<string> {
+    const servicio = await prisma.servicio.findFirstOrThrow({
+      where: { barberiaId: ids.conServicios },
+      orderBy: { orden: 'asc' },
+    });
+    const turno = await prisma.turno.create({
+      data: {
+        barberiaId: ids.conServicios,
+        clienteId,
+        servicioId: servicio.id,
+        inicio,
+        fin: new Date(inicio.getTime() + 40 * 60 * 1000),
+        precio: 17000,
+      },
+    });
+
+    return turno.id;
+  }
+
+  /** Un ciclo cualquiera: cuál sea la respuesta no importa, importa la base. */
+  async function unCiclo(telefono = QUIEN_ESCRIBE): Promise<void> {
+    await agregarDelCliente(
+      { barberiaId: ids.conServicios, telefono },
+      { texto: 'hola', waMessageId: `wamid.${marca}-${Date.now()}` },
+    );
+
+    await ejecutarCiclo(
+      {
+        db: prisma,
+        agente: agenteQueDecide({ tipo: 'respuesta', origen: 'claude', texto: 'Hola!' }),
+        ejecutar: ejecutorFalso(),
+        enviar: vi.fn(async () => {}),
+      },
+      { id: ids.conServicios, telefonoAdmin: ADMIN, zonaHoraria: ZONA },
+      { telefono, sesionNueva: false, idRespuesta: null, ahora: AHORA, atraso: null },
+    );
+  }
+
+  const estadoDe = async (id: string) =>
+    (await prisma.turno.findUniqueOrThrow({ where: { id } })).estado;
+
+  prueba('un ciclo cierra el turno que ya terminó', async () => {
+    const cliente = await unCliente(QUIEN_ESCRIBE);
+    const turno = await unTurno(cliente, YA_TERMINO);
+
+    await unCiclo();
+
+    expect(await estadoDe(turno)).toBe('completado');
+  });
+
+  prueba('el turno que todavía no pasó sigue confirmado', async () => {
+    // El ciclo corre en cada mensaje: si el umbral estuviera mal, cerraría el
+    // turno que el cliente viene a confirmar.
+    const cliente = await unCliente(QUIEN_ESCRIBE);
+    const vencido = await unTurno(cliente, YA_TERMINO);
+    const queViene = await unTurno(cliente, TODAVIA_NO);
+
+    await unCiclo();
+
+    expect(await estadoDe(vencido)).toBe('completado');
+    expect(await estadoDe(queViene)).toBe('confirmado');
+  });
+
+  prueba('el turno vencido de otro cliente no lo toca este ciclo', async () => {
+    // El ciclo pasa el cliente, no solo la barbería: el de al lado se cierra
+    // cuando escribe él, o en el barrido del export. Si este test se pusiera
+    // verde con el cableado sin `clienteId`, no estaríamos probando el alcance.
+    const cliente = await unCliente(QUIEN_ESCRIBE);
+    const otro = await unCliente(EL_OTRO);
+    const suyo = await unTurno(cliente, YA_TERMINO);
+    const ajeno = await unTurno(otro, new Date(YA_TERMINO.getTime() + 40 * 60 * 1000));
+
+    await unCiclo();
+
+    expect(await estadoDe(suyo)).toBe('completado');
+    expect(await estadoDe(ajeno)).toBe('confirmado');
   });
 });

@@ -150,7 +150,7 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 
 - Todo lo que ya está fuera de alcance en la 001 (`001-turnos-mvp/spec.md:110`), salvo lo que esta spec cite explícitamente.
 - **Permitir más de un turno por cliente ya no está fuera de alcance:** entró a esta spec como **RF-7** el 2026-11-21, migrado desde T52p de la 001. El orden contra RF-2 está decidido en D11.
-- El turno vencido que se queda en `confirmado` (**T52q**).
+- El turno vencido que se queda en `confirmado`: era **T52q** de la 001 y se hizo el 2026-11-22.
 - El atajo de la lista que no nombra el servicio (**T52o**).
 - Recordatorios, Google Calendar, deuda y no-show: sus propias specs.
 - Reprogramación como acción con reglas propias. Esta spec **no** la agrega: sigue resolviéndose como cancelar + agendar, y lo que hace es que ese camino se sienta como una sola operación.
@@ -183,7 +183,7 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - D8 **RF-1.2 usa botones** (builder, 2026-11-21), con los dos límites de la 001 intactos: el texto ofrece lo mismo y los botones nunca son el primer mensaje de la conversación.
 - D9 **Al que se arrepiente se le vuelve a ofrecer el horario viejo si sigue libre** (builder, 2026-11-21). Si lo tomó otro, se le dice. Nunca se da por recuperado sin mirar la agenda. Es RF-2.6.
 - D10 **RF-1 se mide con 30 redacciones** del *"no voy a poder ir"* (builder, 2026-11-21), el mismo tamaño que usó la 001.
-- D11 **El orden de ataque: RF-5, después RF-7, después RF-2** (builder, 2026-11-21). RF-5 no depende de nada y arregla dos requisitos; RF-7 va antes que RF-2 para no escribir RF-2 dos veces. Y las tareas de esta spec se abren **después de cerrar la 001**, que es lo que falta: T52q, T52r, T53 y T54.
+- D11 **El orden de ataque: RF-5, después RF-7, después RF-2** (builder, 2026-11-21). RF-5 no depende de nada y arregla dos requisitos; RF-7 va antes que RF-2 para no escribir RF-2 dos veces. Y las tareas de esta spec se abren **después de cerrar la 001**, que es lo que falta: T52r, T53 y T54 —T52q se cerró el 2026-11-22—.
 
 **Abiertas**
 
