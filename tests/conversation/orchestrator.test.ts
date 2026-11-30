@@ -981,6 +981,26 @@ describe('orchestrator.ts', () => {
     const transcripciones = () =>
       prisma.transcripcionConversacion.findMany({ where: { barberiaId: ids.barberia } });
 
+    /** Si el atajo resuelve, el modelo no se tiene que llamar (T45). */
+    const elModeloNoSeLlama: Agente = vi.fn(async () => {
+      throw new Error('el atajo tenia que resolver sin pasar por el modelo');
+    });
+
+    /**
+     * Un toque de fila de punta a punta, con `crearAgenteConAtajos` de verdad y
+     * no con un agente de mentira: lo que se mide es que el ciclo mire el
+     * `origen` que el atajo le pone, y una decision ya armada se saltea justo
+     * esa parte. El titulo entra como lo que dijo el cliente, que es lo que
+     * hace el webhook, y el `id` entra por el ciclo (T52o).
+     */
+    const tocaUnaFila = async (titulo: string, numero: number) => {
+      await llegaUnMensaje(titulo, `wamid.${Date.now()}-fila-${numero}`);
+      await correr(
+        { agente: crearAgenteConAtajos(elModeloNoSeLlama) },
+        { sesionNueva: false, idRespuesta: 'srv:servicio-corte' },
+      ).resultado;
+    };
+
     beforeEach(async () => {
       if (hayBase) await topeEn(2);
     });
@@ -1104,7 +1124,13 @@ describe('orchestrator.ts', () => {
       expect(await contador()).toBe(1);
     });
 
-    prueba('un atajo no suma: el cliente tocó un botón y eso avanza', async () => {
+    /**
+     * El botón de confirmar no suma, pero **no por ser un atajo**: su decisión
+     * es una `funcion` y la guarda del contador solo mira las `respuesta`. Este
+     * test pasaría igual con `origen: 'claude'`, y por eso no alcanza: el que
+     * mide el atajo de verdad es el de abajo (T52r).
+     */
+    prueba('el botón que confirma no llega al contador: su decisión es una función', async () => {
       await llegaUnMensaje('Confirmar');
       const agente = agenteQueDecide({
         tipo: 'funcion',
@@ -1116,6 +1142,36 @@ describe('orchestrator.ts', () => {
       await correr({ agente }, { idRespuesta: 'confirmar' }).resultado;
 
       expect(await contador()).toBe(0);
+    });
+
+    prueba('tocar una fila no suma: el cliente eligió, no insistió', async () => {
+      await tocaUnaFila('Corte de pelo', 1);
+
+      expect(await contador()).toBe(0);
+    });
+
+    prueba('tres filas seguidas con el tope en dos no derivan', async () => {
+      await tocaUnaFila('Corte de pelo', 1);
+      await tocaUnaFila('Corte de pelo + barba', 2);
+      await tocaUnaFila('Tintura global', 3);
+
+      expect(await contador()).toBe(0);
+      expect((await eventos()).map((fila) => fila.funcion)).not.toContain('derivar_a_humano');
+    });
+
+    prueba('una fila tocada reinicia la racha que venía', async () => {
+      await llegaUnMensaje('mmm');
+      await correr({ agente: sinEntender() }).resultado;
+      expect(await contador()).toBe(1);
+
+      await tocaUnaFila('Corte de pelo', 2);
+
+      // Las dos aserciones, y la segunda no es de adorno: sin ella este test
+      // pasa por el motivo equivocado. Con el contador sumando, el toque lo
+      // lleva al tope, deriva, y la derivación es una `funcion` que `ajustarRacha`
+      // resetea: el cero saldría de haber derivado y no de haber avanzado.
+      expect(await contador()).toBe(0);
+      expect((await eventos()).map((fila) => fila.funcion)).not.toContain('derivar_a_humano');
     });
   });
 

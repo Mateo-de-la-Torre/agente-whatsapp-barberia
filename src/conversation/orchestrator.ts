@@ -309,7 +309,11 @@ export async function ejecutarCiclo(
     // mirarlo antes derivaría sin leer el mensaje que tal vez es justo el que
     // por fin dice qué quiere, y errar para afuera cuesta el turno.
     let repreguntas = estado.repreguntas;
-    if (decision.tipo === 'respuesta') {
+    // El atajo queda afuera (T52r): un `origen: 'atajo'` es el sistema
+    // resolviendo sin interpretar nada, así que el cliente no repreguntó —tocó
+    // una fila, que es la señal más clara que puede dar de que entendió y
+    // eligió—. El contador es para el que escribe y no se le entiende.
+    if (decision.tipo === 'respuesta' && decision.origen !== 'atajo') {
       const insistencia = await contarYDecidir(db, {
         barberiaId: barberia.id,
         conversacionId: estado.id,
@@ -487,7 +491,8 @@ async function mandarElCatalogo(
 
 /**
  * El contador de RF-6.2, una vez que se sabe qué pasó: una función que corrió
- * **corta la racha**, y una que no se ejecutó por argumentos inválidos la
+ * **corta la racha** —y desde T52r también una fila tocada, que avanza igual—,
+ * y una función que no se ejecutó por argumentos inválidos la
  * suma —el cliente recibió una repregunta igual, y de quién es la culpa no es
  * algo que él vea—. Las repreguntas del modelo ya se contaron antes de
  * ejecutar: ahí había que decidir si se derivaba en vez de contestar.
@@ -505,7 +510,13 @@ async function ajustarRacha(
   conversacionId: string,
   ciclo: { decision: DecisionDelAgente; resultado: string; repreguntas: number },
 ): Promise<void> {
-  if (ciclo.decision.tipo !== 'funcion') return;
+  // Avanzar es una función que corrió o una fila tocada (T52r): el tope es de
+  // intercambios **seguidos** sin avanzar, y un toque de fila es exactamente lo
+  // que el contador quiere ver. La `respuesta` del atajo llega acá con
+  // `resultado` en `ok`, nunca con el de argumentos inválidos —ese código lo
+  // pone el ejecutor—, así que cae sola en la rama del reinicio.
+  const avanzo = ciclo.decision.tipo === 'funcion' || ciclo.decision.origen === 'atajo';
+  if (!avanzo) return;
 
   try {
     if (ciclo.resultado === RESULTADO_ARGUMENTOS_INVALIDOS) {
