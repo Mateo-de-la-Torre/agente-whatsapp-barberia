@@ -148,6 +148,16 @@ describe('Servicio', () => {
   it('el precio tiene precisión acotada y no la de 65 dígitos que Prisma pone por defecto', () => {
     expect(servicio).toMatch(/precio\s+Decimal\s+@db\.Decimal\(/);
   });
+
+  it('el color es opcional y no tiene valor por omisión', () => {
+    expect(servicio).toMatch(/colorId\s+String\?/);
+    expect(servicio).not.toMatch(/colorId\s+String\?.*@default/);
+  });
+
+  it('el color es del servicio y no de la barbería', () => {
+    expect(servicio).toMatch(/^\s*colorId\s/m);
+    expect(modelo('Barberia')).not.toMatch(/colorId/);
+  });
 });
 
 describe('HorarioServicio', () => {

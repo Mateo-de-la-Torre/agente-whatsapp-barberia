@@ -80,6 +80,7 @@ model Servicio {
   bloques     Int     @default(1) // lo que ocupa en la agenda: no es lo mismo
   orden       Int     @default(0)
   activo      Boolean @default(true) // se desactiva, no se borra: hay turnos que lo referencian
+  colorId     String?
 
   barberia Barberia          @relation(fields: [barberiaId], references: [id])
   turnos   Turno[]
