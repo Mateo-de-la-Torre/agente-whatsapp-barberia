@@ -1,14 +1,8 @@
 # Preguntas abiertas para el barbero
 
-Última actualización: 2026-11-21. Lo ya respondido no vive acá: está aplicado en `datos-barberia.md`, `restricciones-whatsapp.md` y las specs. Las conversaciones con el barbero las maneja el builder (brief: la relación humana queda bajo su control).
+Última actualización: 2026-11-25. Lo ya respondido no vive acá: está aplicado en `datos-barberia.md`, `restricciones-whatsapp.md` y las specs. Las conversaciones con el barbero las maneja el builder (brief: la relación humana queda bajo su control).
 
 ## Abiertas
-
-**Q1. Cuenta de Google para el calendario.** *(Bloquea la spec 003.)*
-Con qué cuenta de Google va a conectar el calendario, y confirmar que Fresha ya está sincronizando contra esa misma cuenta. Lo del calendario aparte llamado "Barbería" es mejor a la larga —lo prende y apaga para ver solo lo personal, y si algún día se va de la plataforma se lleva el calendario entero— pero **no se puede mientras Fresha siga prendido**: Fresha sincroniza contra un solo calendario, así que si el agente escribe en otro, Fresha no ve los turnos del agente y se los pisa. Durante la convivencia, los dos escriben en el mismo; el aparte se hace cuando Fresha se apaga. El detalle está en `datos-barberia.md`.
-
-**Q1b. ¿Qué modo de sincronización tiene prendido en Fresha?** *(Bloquea el piloto y la spec 003.)*
-Fresha tiene dos: uno que solo **trae** los eventos de Google adentro de Fresha, y el "two-way sync" que además **manda** los turnos de Fresha a Google. Solo el segundo hace que un turno del agente le bloquee el horario a Fresha; con el otro, **Fresha va a vender horarios que el agente ya vendió** y el cliente se entera cuando llega al local. Conviene mirarlo en la pantalla con él y no preguntárselo de memoria: es una casilla de configuración y nadie se acuerda cuál activó. Los dos modos, en `datos-barberia.md`.
 
 **Q2. ¿Cobra el 50 % en la práctica?**
 Cuando le cancelan sobre la hora, ¿efectivamente cobra la mitad o lo deja pasar? Si no lo cobra nunca, el agente no debería anunciarlo como regla dura en cada confirmación: le generaría fricción con sus clientes por algo que él no aplica. Afecta al texto de RF-3.3 de la 001, no a la lógica.
@@ -25,16 +19,19 @@ Quedó decidido que el número del negocio y la cuenta de WhatsApp Business van 
 **Q6. ¿Se pueden hacer dos servicios en una misma visita?** *(No bloquea el piloto; cambia lo que el agente puede ofrecer.)*
 Salió probando por WhatsApp el 2026-11-19: el builder quiso sacar una tintura **para el mismo momento** en que ya tenía un corte. Hoy eso no existe —un cliente tiene un turno a la vez, y dos turnos simultáneos son físicamente imposibles con un solo barbero— pero lo que pedía era otra cosa: **una visita con dos servicios**, corte más tintura, 115 minutos seguidos. Es una pregunta suya y no una decisión del código: si lo hace, hay que saber qué combinaciones acepta, si el precio es la suma y si la duración es la suma o menos. Si no lo hace, el agente tiene que **decirlo**, que hoy tampoco lo dice.
 
+**Q7. ¿Sabe que lo que escribe en un evento del calendario lo pueden leer sus clientes?** *(No bloquea el código; decide un requisito de la spec 003.)*
+Estaba resuelto que si un evento bloqueado tiene motivo escrito, el agente se lo comunica al cliente que pida turno ese día. La spec 003 lo **apagó por omisión** (RF-4.2) y pide reconfirmarlo, por dos cosas que cambiaron después: con el two-way de Fresha prendido el calendario se llena de títulos *"Ocupado"* y *"Cita de Fresha"* —que no son un motivo que valga transmitir, y no hay forma confiable de distinguirlos de los que sí lo son—, y ese calendario es también su calendario personal, así que la regla tal como está escrita le manda *"Dentista"* por WhatsApp a un cliente. Lo que hay que preguntarle: si quiere que el motivo salga, y si está dispuesto a escribir esos eventos sabiendo quién los lee. El caso que la regla quería cubrir —*"cerrado por vacaciones"*— sigue siendo bueno y se puede cubrir aparte.
+
 ## Borrador de mensaje
 
 > Che [nombre], me quedaron seis cosas:
 >
-> 1. ¿Con qué cuenta de Google tenés el calendario, y Fresha ya te tira los turnos a esa misma cuenta? Y hay una cosa que necesito mirar con vos en la pantalla de Fresha: en la configuración del calendario hay una sincronización "de ida y vuelta" (two-way). Si está prendida, los turnos que dé el bot le bloquean el horario a Fresha y no se pisan nunca; si está la otra, Fresha te puede vender un horario que el bot ya dio y el cliente se entera cuando llega. Son dos clics, pero mejor verlo juntos.
-> 2. Cuando alguien te cancela sobre la hora, ¿le cobrás el 50 % en serio o lo dejás pasar? Te lo pregunto porque el bot se lo va a avisar a cada cliente cuando saque turno, y si en la práctica no lo cobrás mejor no decirlo.
-> 3. ¿Cuántos turnos hacés por día más o menos? ¿Y cuál es el peor momento de la semana?
-> 4. El corte+barba lo tenías en 45 min y lo pasamos a 40, así ocupa un solo turno. Pero en tu lista ese servicio termina 18:40 y el corte simple 19:20. ¿Lo querés dejar así o tomás corte+barba también a las 19:20?
-> 5. ¿Se puede hacer corte y tintura en la misma visita, uno atrás del otro? Son como dos horas en total. Te lo pregunto porque si se puede, el bot lo tiene que poder ofrecer, y si no se puede tiene que saber decirlo —hoy no hace ninguna de las dos—.
-> 6. Para el número nuevo del negocio necesito que compres un chip prepago —de los comunes, no un número por internet, que Meta los rechaza— y que puedas recibir un mensaje con un código una sola vez. Lo pongo a tu nombre y no al mío a propósito: ese número va a quedar agendado en el teléfono de todos tus clientes, así que tiene que ser tuyo pase lo que pase conmigo. ¿La barbería la tenés a tu nombre o por monotributo? Es para saber con qué datos la doy de alta.
+> 1. Cuando alguien te cancela sobre la hora, ¿le cobrás el 50 % en serio o lo dejás pasar? Te lo pregunto porque el bot se lo va a avisar a cada cliente cuando saque turno, y si en la práctica no lo cobrás mejor no decirlo.
+> 2. ¿Cuántos turnos hacés por día más o menos? ¿Y cuál es el peor momento de la semana?
+> 3. El corte+barba lo tenías en 45 min y lo pasamos a 40, así ocupa un solo turno. Pero en tu lista ese servicio termina 18:40 y el corte simple 19:20. ¿Lo querés dejar así o tomás corte+barba también a las 19:20?
+> 4. ¿Se puede hacer corte y tintura en la misma visita, uno atrás del otro? Son como dos horas en total. Te lo pregunto porque si se puede, el bot lo tiene que poder ofrecer, y si no se puede tiene que saber decirlo —hoy no hace ninguna de las dos—.
+> 5. Para el número nuevo del negocio necesito que compres un chip prepago —de los comunes, no un número por internet, que Meta los rechaza— y que puedas recibir un mensaje con un código una sola vez. Lo pongo a tu nombre y no al mío a propósito: ese número va a quedar agendado en el teléfono de todos tus clientes, así que tiene que ser tuyo pase lo que pase conmigo. ¿La barbería la tenés a tu nombre o por monotributo? Es para saber con qué datos la doy de alta.
+> 6. Una cosa del calendario: cuando bloqueás un día y le ponés un motivo —"vacaciones", "feriado"—, ¿querés que el bot se lo diga al cliente que pida turno ese día? Te lo pregunto porque es el mismo calendario donde tenés tus cosas personales, y si lo prendo, lo que escribas ahí lo va a leer el que pida turno. Por ahora lo dejé apagado: el bot dice que ese día no atendés y nada más.
 
 ## Ya resueltas
 
@@ -44,10 +41,12 @@ Quedan anotadas para no volver a preguntarlas. El detalle está en los documento
 | :-- | :-- | :-- |
 | Número de WhatsApp del negocio | Número nuevo; conserva el suyo, que pasa a ser el de administrador. **A nombre de él**, no del builder (decisión del builder, 2026-11-03): el número es del negocio y tiene que poder irse con él | `restricciones-whatsapp.md` |
 | Número de prueba de Meta | Alcanza para T52 y no para el piloto: cinco destinatarios y no se pueden borrar | `restricciones-whatsapp.md`, T52 |
-| Fresha durante el piloto | Queda prendido y sincronizado al mismo calendario; el agente lo lee y no lo pisa. Que no nos pise **a nosotros** depende del modo de sincronización: es Q1b | `datos-barberia.md` |
+| Fresha durante el piloto | Queda prendido y sincronizado al mismo calendario; el agente lo lee y no lo pisa. Que no nos pise **a nosotros** lo resuelve el two-way sync, que se le activa (Q1b, contestada el 2026-11-25) | `datos-barberia.md`, spec 003 |
+| Cuenta de Google del calendario | **La de la barbería**, no una del builder ni del producto: así el día que se vaya de la plataforma el calendario con todo su historial ya es suyo (Q1, contestada el 2026-11-25). Falta mirar con él **contra cuál calendario de esa cuenta** está colgado Fresha, porque el agente tiene que escribir en ese mismo | spec 003, RF-1 |
+| Modo de sincronización de Fresha | Se le activa el **two-way sync**: los turnos de Fresha llegan a Google y los eventos del agente le bloquean el horario a Fresha. Es precondición del piloto y lo hace el builder con él (Q1b, contestada el 2026-11-25) | spec 003, D2 |
 | Cómo sincroniza Fresha con Google | Dos modos; solo el "two-way sync" manda los turnos de Fresha a Google y además importa los externos. Verificado en su centro de ayuda, 2026-11-02 | `datos-barberia.md` |
 | Pausa de almuerzo | No es un horario declarado: es la ausencia de turnos entre el último de la mañana y las 14:00 | `datos-barberia.md` |
-| Feriados y vacaciones | Los bloquea en Google Calendar; si el evento tiene motivo, el agente se lo comunica al cliente | spec 003 |
+| Feriados y vacaciones | Los bloquea en Google Calendar y el agente los respeta. La segunda mitad —que el agente comunique el motivo escrito— la **reabrió la spec 003** por privacidad: es **Q7** | spec 003, RF-4 |
 | Servicios | Son ocho, no hay más categorías | `datos-barberia.md` |
 | Duración de corte + barba | 40 min, un solo bloque | `datos-barberia.md` |
 | Horarios por servicio y día | Se toman tal cual los declara, incluida la excepción del afeitado del sábado 15:20 | `datos-barberia.md` |

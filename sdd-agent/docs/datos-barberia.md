@@ -99,9 +99,9 @@ Consistente con 2 bloques: cada lista termina exactamente un bloque antes que la
 El barbero bloquea feriados, vacaciones y días sueltos como eventos en su Google Calendar, y el agente los respeta (spec 003). Si el evento tiene un motivo escrito, el agente se lo comunica al cliente que pida turno en esa fecha.
 
 ## Convivencia con Fresha
-Durante el piloto, Fresha queda prendido en paralelo y sincronizado con el mismo Google Calendar. El agente lee ese calendario, así que un turno reservado por Fresha bloquea el horario y no se pisan.
+Durante el piloto, Fresha queda prendido en paralelo y sincronizado con Google Calendar. El agente lee lo que Fresha publica, así que un turno reservado por Fresha bloquea el horario y no se pisan. **Son dos calendarios y no uno**, y eso está medido: ver *Cómo sincroniza Fresha, medido contra una cuenta real*.
 
-**Cómo sincroniza Fresha, exactamente —verificado en el centro de ayuda de Fresha el 2026-11-02.** Ofrece dos modos, y cuál esté prendido decide si la convivencia es segura:
+**Cómo sincroniza Fresha, exactamente —verificado en el centro de ayuda de Fresha el 2026-11-02.** Ofrece dos modos, y cuál esté prendido decide si la convivencia es segura. **Decidido el 2026-11-25: se le activa el two-way** (Q1b), así que la convivencia queda cubierta de los dos lados y es precondición del piloto, no de la spec 003.
 
 - **"Import events to calendar"**: trae los eventos de Google adentro de Fresha como tiempo bloqueado. **No** manda los turnos de Fresha a Google.
 - **"Two-way sync"**, que existe **solo con Google Calendar**: manda los turnos de Fresha a Google **y** trae los eventos externos de Google como tiempo bloqueado.
@@ -112,12 +112,52 @@ El two-way es el único que cierra el círculo en los dos sentidos: con él pren
 
 **Dos límites que quedan incluso con el two-way prendido.**
 
-1. **Fresha sincroniza contra un calendario, no contra varios.** Si el agente escribe en un calendario aparte —"Barbería", como propone Q1 por portabilidad— y Fresha está colgado del principal, **Fresha no ve ni un turno del agente** y estamos otra vez en la protección de un solo lado. Mientras Fresha siga prendido, los dos tienen que escribir en el **mismo** calendario; el calendario aparte se gana el día que Fresha se apaga. La spec 003 decide contra cuál se escribe y no puede decidirlo sin la respuesta de Q1b.
-2. **Latencia.** Ninguna de estas sincronizaciones es instantánea. Dos personas pidiendo el mismo horario en el mismo minuto, una por Fresha y una por el agente, no se ven entre sí. No se arregla con código nuestro: es un argumento para que la convivencia sea **corta**, no para blindarla.
+1. **~~Fresha sincroniza contra un calendario, no contra varios.~~ Medido el 2026-11-29: es falso, y eran dos.** Lo que importa sigue en pie pero cambia de forma: el agente tiene que **escribir en el calendario que Fresha importa** —si escribe en otro, Fresha no ve ni un turno del agente y volvemos a la protección de un solo lado— y **leer el que Fresha se crea**. Lo bueno es que el calendario de escritura **se elige** al vincular, así que no hay que resignarse al que venga. Ver *Cómo sincroniza Fresha, medido contra una cuenta real*.
+2. **Latencia. Medida el 2026-11-29: las dos direcciones son inmediatas**, bastante mejor que los *"up to 15 minutes"* del centro de ayuda, que son la sincronización inicial. Igual queda la ventana de carrera: dos personas pidiendo el mismo horario en el mismo segundo, una por Fresha y una por el agente, no se ven entre sí. No se arregla con código nuestro: sigue siendo un argumento para que la convivencia sea **corta**, no para blindarla.
+
+### Cómo sincroniza Fresha, medido contra una cuenta real el 2026-11-29 y el 30
+
+Lo de arriba sale del centro de ayuda. Esto sale de una cuenta de Fresha de prueba del builder, vinculada en two-way a un Google de prueba, leída con la API desde la cuenta de servicio. **Donde los dos no coinciden, manda esto.**
+
+**Son dos calendarios, no uno.** Es lo primero que se cayó:
+
+| Dirección | Calendario |
+| :-- | :-- |
+| Fresha **exporta** sus turnos y bloqueos a | un calendario que **se crea él solo**, llamado `Fresha - <nombre de la cuenta>` |
+| Fresha **importa** de | un calendario **que se elige** al vincular (*"Which calendar to import from"*) |
+
+Consecuencia directa para el agente: **escribe** en el que Fresha importa —ahí sus turnos le bloquean el horario a Fresha— y **lee** el que Fresha creó. No es el mismo. Fresha **no** reimporta lo que exportó, así que no hay bucle.
+
+**Qué publica Fresha, exactamente.** Dos títulos fijos, los dos en inglés y sin ningún dato del cliente:
+
+- `"Fresha Appointment"` para un turno.
+- `"Fresha Blocked Time"` para un rato bloqueado.
+
+Los turnos traen en la descripción *"Please make changes to this appointment in Fresha. Any changes made here will be overwritten during the next sync"* más un link. O sea que **editar un evento de Fresha desde Google no sirve**: Fresha lo pisa en la próxima sincronización.
+
+**Fresha firma todo lo suyo** con una propiedad privada extendida, `fresha_origin: "true"`. Eso permite separar sin ambigüedad tres grupos en un calendario: lo que escribió el agente, lo que escribió Fresha y lo que escribió el barbero a mano. No choca con la marca del agente.
+
+**El tiempo bloqueado sale recurrente.** Un bloqueo cargado una vez volvió como **once instancias diarias**, todas con el mismo evento padre y **el mismo `iCalUID`**. Dos cosas se siguen de ahí: hay que pedir las repeticiones expandidas o se lee una sola de las once, y **el `iCalUID` no identifica una instancia**.
+
+**Nada viene marcado como libre.** Turnos y bloqueos vuelven con `transparency` ausente —que significa ocupado— y `eventType: default`. Era el riesgo grande: si Fresha hubiera marcado sus eventos como *Libre*, el agente los habría ignorado y vendido encima.
+
+**El calendario de Fresha declara zona `UTC`**, no la de la barbería. Los eventos de día completo hay que interpretarlos con la zona de la **barbería**; usar la del calendario los correría tres horas.
+
+**Latencia, medida:** las dos direcciones resultaron **inmediatas** una vez vinculado. Los *"up to 15 minutes"* del centro de ayuda son la sincronización inicial, no el régimen. No elimina la ventana de carrera —dos personas pidiendo el mismo horario en el mismo segundo siguen sin verse—, pero es mucho mejor de lo que decía la documentación.
+
+**Cancelar en Fresha borra el evento de Google.** Medido: los turnos cancelados desaparecieron del calendario. Con el reemplazo entero de la ventana que hace la sincronización, el agente devuelve esos bloques a la venta sin lógica propia.
+
+**La protección contra Fresha es real, pero hay que decir contra quién.** Son dos caminos distintos y se midieron los dos:
+
+- **Un cliente que reserva por el link público: no puede pisar un turno del agente.** Medido el 2026-11-30 con un evento de la cuenta de servicio de 15:00 a 15:40 y un servicio de 1 h 30: la página pública ofreció las 13:30 —que termina justo a las 15:00— y después saltó a las 15:45 —que empieza justo después de las 15:40—, sin ofrecer nada en el medio. **Los bordes del hueco coinciden exactamente con los del evento.** Este es el accidente que la convivencia podía producir, y no puede pasar.
+- **El barbero, reservando a mano adentro de Fresha, sí puede superponer.** Y no es que Fresha ignore nuestro bloqueo en particular: **no impide superponer nada, ni siquiera sus propios turnos** —en la prueba quedaron dos turnos de Fresha encimados entre sí—. Es, casi con seguridad, deliberado: el que atiende el mostrador tiene que poder encajar un turno a propósito. O sea que si pisa un turno del agente, **lo está decidiendo con el bloque a la vista**, no por un agujero del sistema.
+
+**Y lo que cierra el círculo:** un evento escrito por la cuenta de servicio en el calendario que Fresha importa **aparece en Fresha como tiempo bloqueado**. Verificado en la pantalla de Fresha el 2026-11-29. Es el criterio de finalización de la spec 003 que estaba anotado como *"no lo verifica código nuestro"*.
+
 
 **La convivencia es la rampa de salida de Fresha, no el estado del piloto.** Mientras conviva, el barbero paga Fresha **más** el agente: los USD 9 no son el precio del competidor, son el presupuesto que se libera el día que lo apaga. Y la convivencia se desarma casi sola —el canal de entrada real de Fresha hoy es el automático de WhatsApp que manda el link (ver *Pendientes*, al final de este documento), y ese automático lo reemplaza el agente—: Fresha queda como libro histórico y como la web donde reserva algún cliente suelto, así que el riesgo de doble reserva baja por volumen antes que por ingeniería. Conviene darle un criterio de salida explícito —por ejemplo, dos semanas seguidas sin un solo turno entrado por Fresha— y recién ahí cobrar el producto contra los 9 dólares liberados.
 
-**Qué ve hoy, y dónde —relevado en persona el 2026-11-02.** Fresha **tiene su propio calendario**, y ahí sí ve el nombre del cliente y un color distinto por cada servicio. Lo que **exporta** a Google Calendar es un bloque genérico ("Ocupado" / "Cita de Fresha") con hora de inicio y fin, sin nombre, teléfono ni servicio: para saber quién viene tiene que abrir Fresha. Ahí está la diferencia a favor del agente, y conviene no exagerarla al contarla: no es que Fresha no tenga el dato, es que no lo deja en el calendario. El agente escribe el evento completo —"Corte + Barba — Carlos Pérez (+54 9 341…)"— así que la jornada detallada se ve desde Google Calendar, que es la única pantalla que el barbero abre todos los días.
+**Qué ve hoy, y dónde —relevado en persona el 2026-11-02.** Fresha **tiene su propio calendario**, y ahí sí ve el nombre del cliente y un color distinto por cada servicio. Lo que **exporta** a Google Calendar es un bloque genérico —títulos medidos el 2026-11-29: **`"Fresha Appointment"`** y **`"Fresha Blocked Time"`**, no "Ocupado" ni "Cita de Fresha" como decía esta línea— con hora de inicio y fin, sin nombre, teléfono ni servicio: para saber quién viene tiene que abrir Fresha. Ahí está la diferencia a favor del agente, y conviene no exagerarla al contarla: no es que Fresha no tenga el dato, es que no lo deja en el calendario. El agente escribe el evento completo —"Corte + Barba — Carlos Pérez (+54 9 341…)"— así que la jornada detallada se ve desde Google Calendar, que es la única pantalla que el barbero abre todos los días.
 
 **El color por servicio es lo único de esa pantalla que el agente todavía no iguala, y va —decisión del builder, 2026-11-02.** Google Calendar acepta un color por evento (`colorId`) y hay once colores para ocho servicios, así que entra uno por servicio. Se escribe en la spec 003, que es la del calendario; el mapa servicio → color es un dato de barbería como cualquier otro (principio 5), no una constante del código.
 

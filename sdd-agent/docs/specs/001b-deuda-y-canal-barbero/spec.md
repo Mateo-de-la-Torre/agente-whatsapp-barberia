@@ -1,6 +1,6 @@
 # Spec 001b — Deuda, no-show y canal del barbero
 
-Estado: borrador · Constitución: `sdd-agent/docs/constitution.md` · Depende de: `001-turnos-mvp` (debe estar implementada y validada antes de empezar esta).
+Estado: borrador · Constitución: `sdd-agent/docs/constitution.md` · Depende de: `001-turnos-mvp` (debe estar implementada y validada antes de empezar esta). **Al 2026-11-25:** la 001 está implementada —sin tareas de programación abiertas— y la parte de *validada* —el recorrido cronometrado y el visto bueno del barbero sobre los textos— pasó a `002-turnos`, sección 10. O sea que esta spec arranca cuando esas dos pruebas se hagan, y se hacen con los arreglos de la 002 puestos. **Al 2026-11-30** hereda además los dos avisos al barbero de la spec 003 (RF-7), que la 003 detecta y registra pero no puede entregar.
 
 ## 1. Contexto y objetivo
 La 001 deja al cliente sacando, consultando y cancelando turnos solo. Queda un agujero: el barbero cobra el turno igual cuando alguien no se presenta, y hoy eso lo lleva de memoria. Además, cuando el agente deriva una conversación, el barbero se entera pero no tiene forma de decirle al sistema que ya la atendió.
@@ -58,6 +58,16 @@ Misma notación EARS que la 001. Los RF de esta spec conviven con los de la 001;
 
 ### RF-6 Aviso de política al cliente
 - RF-6.1 El aviso de política de la 001 (RF-3.3) deberá reflejar lo que esta spec efectivamente aplica: 50 % por cancelar pasado el límite, 100 % por no presentarse, y que no se dan turnos nuevos hasta saldar lo adeudado.
+
+### RF-7 Avisos que hereda de la spec 003
+
+Los dos vienen de la 003, que los **detecta y los registra** pero no los puede entregar: cuando se escribieron no existía ningún canal de salida hacia el barbero, y fuera de la ventana de 24 h de Meta hace falta una plantilla aprobada (`restricciones-whatsapp.md`, §2). Se mudaron acá el **2026-11-30** (builder) porque esta spec es la dueña del canal.
+
+- RF-7.1 Cuando la 003 registra una **colisión** —un evento externo que cae sobre un bloque que ya tiene un turno del agente—, el sistema deberá avisarle al barbero con el día, la hora y el cliente del turno propio, y marcar ese registro como avisado. *(Entrega de RF-5.1 de la 003.)*
+- RF-7.2 Cuando la 003 registra que **el calendario dejó de estar disponible** —caído, autorización revocada o vencida—, el sistema deberá avisarle al barbero en una línea. *(Entrega de RF-1.4 de la 003.)*
+- RF-7.3 El sistema no deberá avisar dos veces la misma colisión, ni perder una por haber estado fuera de la ventana de 24 h cuando se detectó. Un aviso que no se pudo entregar queda pendiente y se entrega cuando se pueda.
+
+> **Esto no le agrega un problema nuevo a esta spec, le agrega dos casos al que ya tiene.** RF-3.2 y RF-4.2 ya son avisos que salen sin que nadie haya escrito primero, así que la ventana de 24 h y la plantilla hay que resolverlas igual. Lo que cambia es que la lista de avisos salientes ahora incluye estos dos, y la plantilla —si se diseña una sola— tiene que servir para todos.
 
 ## 5. Requisitos no funcionales
 - RNF-1 El barbero no necesita recordar ningún formato: las instrucciones se entienden escritas como se las diría a una persona ("Juan no vino hoy", "el de las 3 ya me pagó", "ya hablé con el señor que preguntó por el precio").
