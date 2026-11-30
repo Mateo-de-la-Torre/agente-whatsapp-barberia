@@ -9,6 +9,15 @@ export default defineConfig({
     // tests/domain/blocks.test.ts prueba src/domain/blocks.ts.
     include: ['tests/**/*.test.ts'],
 
+    // Aislamiento de la suite (T52s). `setupFiles` corre una vez por archivo de
+    // test y antes de que ese archivo importe nada: ahí se pisan DATABASE_URL y
+    // REDIS_URL para que ningun test pueda escribir en la base ni en el Redis
+    // del piloto. `globalSetup` corre una sola vez y decide qué hacer cuando la
+    // base de test no está: avisar y saltear si no hay Postgres, cortar si
+    // Postgres está arriba y la base falta.
+    setupFiles: ['./tests/entorno.ts'],
+    globalSetup: ['./tests/entorno.global.ts'],
+
     // Un archivo a la vez. Los tests que van contra Postgres comparten una sola
     // base, así que en paralelo se ven las filas del otro: `tests/prisma`
     // verifica que haya una sola barbería mientras `tests/domain/booking` tiene

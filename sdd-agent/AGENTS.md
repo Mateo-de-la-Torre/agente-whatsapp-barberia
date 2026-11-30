@@ -18,7 +18,7 @@ Documentos de referencia en `docs/`: `constitution.md` (principios innegociables
 
 ## Comandos
 - Instalar: `npm install`
-- Tests: `npm test` (una pasada) · `npm run test:watch`
+- Tests: `npm test` (una pasada) · `npm run test:watch` · `npm run test:db` (crea y carga la base contra la que corren). **La suite corre aislada**: base `_test` e índice 1 de Redis, derivados solos de `DATABASE_URL` y `REDIS_URL` (T52s). Nunca escribe sobre los datos en uso. Si Postgres está arriba y la base de test no existe, la corrida falla a propósito en vez de saltear 483 tests en silencio.
 - Tipos: `npm run typecheck` (cubre `src/` y `tests/`)
 - Lint: `npm run lint` · `npm run lint:fix`
 - Formato: `npm run format` · `npm run format:check`

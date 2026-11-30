@@ -62,7 +62,10 @@ cp .env.example .env     # y completar (ver abajo)
 npm run prisma:migrate
 npm run prisma:seed
 
-# 5. Que todo pase
+# 5. La base contra la que corren los tests (otra, aparte de la de arriba)
+npm run test:db
+
+# 6. Que todo pase
 npm test
 ```
 
@@ -72,7 +75,13 @@ El servidor se levanta con `npm run dev` (recarga en caliente) o `npm run build 
 
 Para correr los tests y las migraciones alcanza con `POSTGRES_PASSWORD`, `DATABASE_URL` y `REDIS_URL`. Las credenciales de Meta, Claude y Google recién hacen falta cuando se conecta cada parte; lo que falte, el arranque lo dice por nombre: todas las variables pasan por `src/config/`, validadas con zod, y nunca se lee `process.env` suelto en otro archivo.
 
-Los tests que necesitan Postgres o Redis **se saltean solos** si no están levantados, así que `npm test` pasa en una máquina recién clonada.
+### La suite no toca los datos de verdad
+
+`npm test` corre contra **otra base** —la misma de arriba con el sufijo `_test`— y contra **otro índice de Redis** —el 1; el 0 es el de todos los días—. Las dos URL se derivan solas de `DATABASE_URL` y `REDIS_URL`, no hay variables nuevas que completar, y `npm run test:db` crea esa base, le aplica las migraciones y le carga el seed.
+
+No es una comodidad: antes de esto, cada corrida de `npm test` escribía sobre la base y el Redis en uso, y llegó a dejar mal un turno real y a borrarle el historial a una conversación en curso.
+
+Si Postgres no está levantado, los tests que lo necesitan **se saltean solos** —son 483 de 1835, así que conviene mirar el número de *skipped* y no solo el verde— y `npm test` pasa igual en una máquina recién clonada. Pero si Postgres **sí** está levantado y la base de test no existe, la corrida **falla a propósito** y dice qué comando correr: un olvido de preparar la base no se puede parecer a no tener Docker.
 
 ### Otros comandos
 
@@ -81,6 +90,7 @@ npm run typecheck     # tipos de src/ y tests/
 npm run lint          # eslint
 npm run format        # prettier
 npm run simular       # conversar con el agente sin número de WhatsApp
+npm run test:db       # crea y carga la base contra la que corren los tests
 ```
 
 ## Dónde está escrito el por qué
