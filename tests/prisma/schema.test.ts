@@ -28,6 +28,21 @@ const enumeracion = (nombre: string) => bloque('enum', nombre);
 describe('Barberia', () => {
   const barberia = modelo('Barberia');
 
+  function porDefecto(campo: string): number {
+    const match = new RegExp(`${campo}\\s+Int\\s+@default\\((\\d+)\\)`).exec(barberia);
+    if (!match) throw new Error(`Falta ${campo} con valor por defecto en Barberia`);
+    return Number(match[1]);
+  }
+
+  function tiposEventoQueOcupan(): string[] {
+    const match = /tiposEventoQueOcupan\s+String\[\]\s+@default\(\[([^\]]*)\]\)/.exec(barberia);
+    if (!match) throw new Error('Falta tiposEventoQueOcupan con valor por defecto en Barberia');
+    return match[1]
+      .split(',')
+      .map((tipo) => tipo.trim().replace(/^"|"$/g, ''))
+      .filter((tipo) => tipo !== '');
+  }
+
   it('identifica el negocio y a quién le pertenece', () => {
     for (const campo of ['nombre', 'telefono', 'telefonoAdmin', 'direccion', 'zonaHoraria']) {
       expect(barberia, `falta ${campo}`).toMatch(new RegExp(`^\\s*${campo}\\s`, 'm'));
@@ -65,12 +80,42 @@ describe('Barberia', () => {
     ['horasDerivacion', 12],
     ['maxRepreguntas', 10],
     ['atrasoMaximoMin', 10],
+    ['sincronizacionSegundos', 120],
+    ['ventanaSincronizacionDias', 15],
   ])('%s es configurable por barbería, con %i de valor por defecto', (campo, porDefecto) => {
     expect(barberia).toMatch(new RegExp(`${campo}\\s+Int\\s+@default\\(${porDefecto}\\)`));
   });
 
   it('la zona horaria es un dato del inquilino, no del servidor', () => {
     expect(barberia).toMatch(/zonaHoraria\s+String\s+@default\("America\/Argentina\/Cordoba"\)/);
+  });
+
+  it('tiene un calendario de escritura y una lista de calendarios de lectura', () => {
+    expect(barberia).toMatch(/googleCalendarEscritura\s+String\?/);
+    expect(barberia).toMatch(/googleCalendariosLectura\s+String\[\]\s+@default\(\[\]\)/);
+  });
+
+  it('no tiene un único googleCalendarId, que es el campo del borrador viejo', () => {
+    expect(barberia).not.toMatch(/googleCalendarId\s/);
+  });
+
+  it('declara qué tipos de evento cuentan como tiempo ocupado', () => {
+    expect(tiposEventoQueOcupan()).toEqual(
+      expect.arrayContaining(['default', 'outOfOffice', 'focusTime']),
+    );
+  });
+
+  it.each(['birthday', 'workingLocation', 'fromGmail'])(
+    'no cuenta %s como tiempo ocupado',
+    (tipo) => {
+      expect(tiposEventoQueOcupan()).not.toContain(tipo);
+    },
+  );
+
+  it('la ventana que se sincroniza cubre al menos la que se puede reservar', () => {
+    expect(porDefecto('ventanaSincronizacionDias')).toBeGreaterThanOrEqual(
+      porDefecto('ventanaReservaDias'),
+    );
   });
 });
 

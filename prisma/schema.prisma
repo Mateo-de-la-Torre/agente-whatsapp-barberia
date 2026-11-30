@@ -38,6 +38,12 @@ model Barberia {
   maxRepreguntas  Int @default(10)
   atrasoMaximoMin Int @default(10) // a partir de acá, un mensaje de Meta llega viejo (T52c)
 
+  googleCalendarEscritura   String?
+  googleCalendariosLectura  String[] @default([])
+  sincronizacionSegundos    Int      @default(120)
+  ventanaSincronizacionDias Int      @default(15)
+  tiposEventoQueOcupan      String[] @default(["default", "outOfOffice", "focusTime"])
+
   createdAt DateTime @default(now())
 
   clientes        Cliente[]
