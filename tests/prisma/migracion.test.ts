@@ -38,7 +38,7 @@ describe('migración aplicada', () => {
     });
   }
 
-  pruebaConBase('creó las 9 tablas del schema', async () => {
+  pruebaConBase('creó las 10 tablas del schema', async () => {
     const filas = await prisma.$queryRaw<{ table_name: string }[]>`
       SELECT table_name FROM information_schema.tables
       WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
@@ -55,6 +55,7 @@ describe('migración aplicada', () => {
       'Conversacion',
       'EventoAgente',
       'TranscripcionConversacion',
+      'ColisionCalendario',
     ]) {
       expect(tablas, `falta la tabla ${tabla}`).toContain(tabla);
     }
@@ -105,6 +106,43 @@ describe('migración aplicada', () => {
     expect(definiciones).toMatch(/clienteId.*estado/s);
   });
 
+  pruebaConBase('aplicó las columnas de calendario de la spec 003', async () => {
+    const filas = await prisma.$queryRaw<{ table_name: string; column_name: string }[]>`
+      SELECT table_name, column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name IN ('Barberia', 'Servicio')
+    `;
+    const columnas = filas.map((f) => `${f.table_name}.${f.column_name}`);
+
+    for (const columna of [
+      'Barberia.googleCalendarEscritura',
+      'Barberia.googleCalendariosLectura',
+      'Barberia.sincronizacionSegundos',
+      'Barberia.ventanaSincronizacionDias',
+      'Barberia.tiposEventoQueOcupan',
+      'Servicio.colorId',
+    ]) {
+      expect(columnas, `falta la columna ${columna}`).toContain(columna);
+    }
+  });
+
+  pruebaConBase('aplicó el índice que hace que veinte relecturas sean una sola fila', async () => {
+    const filas = await prisma.$queryRaw<{ indexdef: string }[]>`
+      SELECT indexdef FROM pg_indexes
+      WHERE schemaname = 'public' AND tablename = 'ColisionCalendario'
+    `;
+    expect(filas.map((f) => f.indexdef).join('\n')).toMatch(
+      /CREATE UNIQUE INDEX.*turnoId.*inicio/s,
+    );
+  });
+
+  pruebaConBase('aplicó el índice de lo que le falta contar a cada barbero', async () => {
+    const filas = await prisma.$queryRaw<{ indexdef: string }[]>`
+      SELECT indexdef FROM pg_indexes
+      WHERE schemaname = 'public' AND tablename = 'ColisionCalendario'
+    `;
+    expect(filas.map((f) => f.indexdef).join('\n')).toMatch(/barberiaId.*avisadaEn/s);
+  });
+
   pruebaConBase('aplicó la unicidad de la que depende el upsert del seed', async () => {
     const filas = await prisma.$queryRaw<{ indexdef: string }[]>`
       SELECT indexdef FROM pg_indexes
@@ -123,6 +161,7 @@ describe('migración aplicada', () => {
     expect(prisma).toHaveProperty('conversacion');
     expect(prisma).toHaveProperty('eventoAgente');
     expect(prisma).toHaveProperty('transcripcionConversacion');
+    expect(prisma).toHaveProperty('colisionCalendario');
   });
 
   // No se verifica contra la base sino contra el SQL: "la base está vacía" solo
