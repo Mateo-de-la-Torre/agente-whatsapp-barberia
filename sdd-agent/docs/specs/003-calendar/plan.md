@@ -30,7 +30,9 @@ Y uno en configuración: `src/config/env.google.ts`, con el patrón de `env.db.t
 
 Lo que se **toca** de lo que ya existe: `prisma/schema.prisma` (sección 2), `src/config/env.ts` (saca tres variables que sobran, sección 3), `src/agent/executors/confirmar-turno.ts` (RF-2.1 y RF-6.2), `registrar-nombre.ts` (RF-2.3), `cancelar-turno.ts` (RF-2.4), `src/index.ts` (levanta el worker) y `.env.example`.
 
-Lo que **no se toca, y es el punto**: `src/domain/availability.ts`, `blocks.ts`, `buscar-disponibilidad.ts` y `preparar-turno.ts`. Ni una línea. La spec lo explica: los dos lugares que consultan ocupación leen `BloqueOcupado` sin mirar `turnoId` ni `origen`.
+Lo que **no se toca, y es el punto**: `src/domain/availability.ts`, `blocks.ts` y `preparar-turno.ts`. Ni una línea. La spec lo explica: los dos lugares que consultan ocupación leen `BloqueOcupado` sin mirar `turnoId` ni `origen`.
+
+**Enmienda del 2026-11-30: `buscar-disponibilidad.ts` salió de esa lista.** Estaba ahí por error mío y lo descubrió el `tasks.md`: RF-4.3 pide contestar distinto cuando el día que el cliente pidió quedó sin lugar, y hoy eso no pasa —ver el hallazgo en `tasks.md` y la tarea C13b—. El cambio es de **texto y no de cálculo**: se agrega un campo a la salida del ejecutor, con el patrón de `franjaVacia`, y su frase en `compose.ts`. **La afirmación grande sigue en pie y es la que importa: ningún cálculo de disponibilidad cambia**, `availability.ts` queda intacto y la ocupación externa entra por la puerta que la fase 1 de la 001 ya dejó abierta.
 
 ---
 
@@ -104,7 +106,7 @@ Lo único que cambia es `google.client.ts` y `env.google.ts`. Nada más del plan
 
 ### Conectar una barbería
 
-No hay pantalla y no hay código: el barbero comparte el calendario con la dirección de la cuenta de servicio dándole *"Hacer cambios en los eventos"*, y nosotros cargamos `Barberia.googleCalendarId`. **Revocar es un clic suyo**, en su propia cuenta (RF-1.5), y aparece de nuestro lado como un 403 o un 404 sobre el calendario, que RF-1.4 ya cubre.
+No hay pantalla y no hay código: el barbero comparte el calendario con la dirección de la cuenta de servicio dándole *"Hacer cambios en los eventos"*, y nosotros cargamos `Barberia.googleCalendarEscritura` y `googleCalendariosLectura` (sección 2). **Revocar es un clic suyo**, en su propia cuenta (RF-1.5), y aparece de nuestro lado como un 403 o un 404 sobre el calendario, que RF-1.4 ya cubre.
 
 ---
 
@@ -327,5 +329,5 @@ Lo demás que queda afuera:
 - **El barbero mueve en Google el evento de un turno.** Duda abierta de la spec. Este plan hace lo que la spec dice hoy: la próxima relectura reescribe el evento donde Postgres manda. No lee el movimiento como una reprogramación.
 - **La frecuencia de relectura** (RF-6.1). El plan pone 120 segundos por omisión y la deja configurable; el número que corresponde se mide con el barbero, porque lo decide cuánto tarda en enterarse de que un bloqueo suyo recién puesto ya cuenta.
 - **El motivo escrito de un evento** (RF-4.2 y **Q7**). Queda apagado, que es lo que la spec decide. Prenderlo es otra tarea y primero hay que preguntarle.
-- **D2, el two-way de Fresha**, y **contra cuál calendario de la cuenta de la barbería está colgado** (RF-1.3). Las dos son acciones del builder con el barbero, no código, y las dos son precondición del piloto. Sin la segunda no se puede cargar `googleCalendarId`.
+- **D2, el two-way de Fresha**, y **contra cuál calendario de la cuenta de la barbería está colgado** (RF-1.3). Las dos son acciones del builder con el barbero, no código, y las dos son precondición del piloto. Sin la segunda no se puede cargar `googleCalendarEscritura`, que es justamente el calendario que Fresha importa (RF-1.3).
 - **Dos barberías conectando el mismo calendario** (caso límite de la spec): no se impide y no se detecta.
