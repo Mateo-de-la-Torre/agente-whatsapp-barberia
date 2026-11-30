@@ -117,6 +117,10 @@ describe('Barberia', () => {
       porDefecto('ventanaReservaDias'),
     );
   });
+
+  it('tiene la relación con sus colisiones de calendario', () => {
+    expect(barberia).toMatch(/colisiones\s+ColisionCalendario\[\]/);
+  });
 });
 
 describe('Servicio', () => {
@@ -248,6 +252,10 @@ describe('Turno', () => {
 
   // Se evaluó y se descartó: un evento de Fresha no tiene cliente ni servicio,
   // así que nunca puede ser un Turno. El campo valdría siempre lo mismo.
+  it('tiene la relación con sus colisiones de calendario', () => {
+    expect(turno).toMatch(/colisiones\s+ColisionCalendario\[\]/);
+  });
+
   it('no tiene campo origen', () => {
     expect(turno).not.toMatch(/^\s*origen\s/m);
   });
@@ -370,6 +378,32 @@ describe('TranscripcionConversacion', () => {
 
   it('indexa los últimos fallos de una barbería', () => {
     expect(transcripcion).toMatch(/@@index\(\[barberiaId,\s*creadoEn\]\)/);
+  });
+});
+
+describe('ColisionCalendario', () => {
+  const colision = modelo('ColisionCalendario');
+
+  it('registra qué turno propio quedó en riesgo y en qué bloque', () => {
+    expect(colision).toMatch(/turnoId\s+String(?!\?)/);
+    expect(colision).toMatch(/inicio\s+DateTime(?!\?)/);
+  });
+
+  it('la misma colisión detectada veinte veces es una sola fila', () => {
+    expect(colision).toMatch(/@@unique\(\[turnoId,\s*inicio\]\)/);
+  });
+
+  it('distingue cuándo se detectó de cuándo se avisó, que todavía no pasa', () => {
+    expect(colision).toMatch(/detectadaEn\s+DateTime\s+@default\(now\(\)\)/);
+    expect(colision).toMatch(/avisadaEn\s+DateTime\?/);
+  });
+
+  it('indexa lo que le falta contar a cada barbero', () => {
+    expect(colision).toMatch(/@@index\(\[barberiaId,\s*avisadaEn\]\)/);
+  });
+
+  it('si se borra el turno se lleva sus colisiones', () => {
+    expect(colision).toMatch(/turno\s+Turno\s+@relation\([^)]*onDelete:\s*Cascade/);
   });
 });
 

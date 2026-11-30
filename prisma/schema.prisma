@@ -50,6 +50,7 @@ model Barberia {
   servicios       Servicio[]
   turnos          Turno[]
   bloques         BloqueOcupado[]
+  colisiones      ColisionCalendario[]
   conversaciones  Conversacion[]
   eventos         EventoAgente[]
   transcripciones TranscripcionConversacion[]
@@ -161,6 +162,8 @@ model Turno {
   servicio Servicio        @relation(fields: [servicioId], references: [id])
   bloques  BloqueOcupado[]
 
+  colisiones ColisionCalendario[]
+
   @@index([barberiaId, inicio]) // la agenda de un día
   @@index([clienteId, estado]) // RF-3.5 y RF-4.1: el turno futuro activo del cliente
 }
@@ -185,6 +188,21 @@ model BloqueOcupado {
 
   @@unique([barberiaId, inicio])
   @@index([turnoId]) // el DELETE de cada cancelación
+}
+
+model ColisionCalendario {
+  id          String    @id @default(uuid())
+  barberiaId  String
+  turnoId     String
+  inicio      DateTime
+  detectadaEn DateTime  @default(now())
+  avisadaEn   DateTime?
+
+  barberia Barberia @relation(fields: [barberiaId], references: [id])
+  turno    Turno    @relation(fields: [turnoId], references: [id], onDelete: Cascade)
+
+  @@unique([turnoId, inicio])
+  @@index([barberiaId, avisadaEn])
 }
 
 // El estado de corto plazo de una charla. Es una fila por cliente y barbería,
