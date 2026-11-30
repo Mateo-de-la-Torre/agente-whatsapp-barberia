@@ -35,10 +35,9 @@ const esquema = z.object({
     .string({ error: 'falta el secreto con el que se firma cada webhook' })
     .min(1),
 
-  // Google Calendar: opcionales hasta la spec 003.
-  GOOGLE_CLIENT_ID: z.string().optional(),
-  GOOGLE_CLIENT_SECRET: z.string().optional(),
-  GOOGLE_REDIRECT_URI: z.string().optional(),
+  // Google Calendar: las dos variables de la cuenta de servicio viven en
+  // ./env.google.ts y no acá, porque las lee el cliente de Calendar y no el
+  // servidor. Lo que se guarda por barbería es el id del calendario, en la base.
 });
 
 const vars = validarEntorno(esquema, 'el servidor');
@@ -53,10 +52,5 @@ export const env = {
     accessToken: vars.WHATSAPP_ACCESS_TOKEN,
     verifyToken: vars.WHATSAPP_VERIFY_TOKEN,
     appSecret: vars.WHATSAPP_APP_SECRET,
-  },
-  google: {
-    clientId: vars.GOOGLE_CLIENT_ID,
-    clientSecret: vars.GOOGLE_CLIENT_SECRET,
-    redirectUri: vars.GOOGLE_REDIRECT_URI,
   },
 } as const;
