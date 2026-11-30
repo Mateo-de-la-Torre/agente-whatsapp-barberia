@@ -1,6 +1,6 @@
 # Spec 002 — Turnos: que la conversación avance
 
-Estado: borrador con siete requisitos y las decisiones de arranque cerradas el **2026-11-21** · Sin `plan.md` ni tareas abiertas: primero se cierra la 001 · Constitución: `sdd-agent/docs/constitution.md` · Spec base: `001-turnos-mvp`
+Estado: borrador con siete requisitos y las decisiones de arranque cerradas el **2026-11-21** · Sin `plan.md` ni tareas abiertas · **La 001 se quedó sin programación el 2026-11-25** (T52s fue la última) y sus dos pruebas con gente pasaron acá: sección 10 · Constitución: `sdd-agent/docs/constitution.md` · Spec base: `001-turnos-mvp`
 
 **La numeración, resuelta el 2026-11-19.** El `002` estaba usado para los **recordatorios**, que todavía no tienen carpeta. Decisión del builder: **los recordatorios pasan a ser la 006** —001, 001b, 002, 003 (Calendar), 004 (documento de servicios) y 005 (Chatwoot) están tomadas— y el `002` queda para esta spec. Las 33 referencias a *"spec 002"* y *"la 002"* ya apuntan a la 006: `AGENTS.md`, `restricciones-whatsapp.md`, `prisma/schema.prisma`, el `plan.md`, el `spec.md` y el `tasks.md` de la 001, cuatro archivos de `src/` y cuatro de `tests/` —uno de ellos, `tests/prisma/schema.test.ts`, **asertea el texto del comentario del schema**, así que la renumeración sin él rompía la suite—. Cuando se cree la carpeta de recordatorios va como `006-recordatorios`.
 
@@ -167,7 +167,8 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - Un cambio de turno se completa sin que el cliente tenga que preguntar por el turno preparado.
 - Un cliente con un turno confirmado saca un segundo turno para otro horario, el sistema le dice cuáles tiene, y cancelar sigue sin depender de un id que elija el modelo.
 - El cliente que se arrepiente después de que se le canceló el viejo recibe ese horario de vuelta si sigue libre, y una respuesta clara si no.
-- El builder valida los textos nuevos con el barbero antes de cerrar la spec (igual que la 001).
+- **Un recorrido completo se cronometra en menos de 2 minutos** con una persona ajena al desarrollo, desde su primer mensaje y sin ayuda. El nombre se pide después de confirmar y no cuenta dentro de ese tiempo. Criterio heredado de la 001 —era **T53**—; el detalle y lo que lo distorsionaría, en la sección 10.
+- **El barbero lee los textos del agente y da el visto bueno**, y lo hace **una sola vez**: la lectura cubre lo que se acumuló en la 001 —era **T54**— y los textos nuevos de esta spec. La lista, en la sección 10.
 
 ## 9. Decisiones tomadas y dudas abiertas
 
@@ -183,14 +184,53 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - D8 **RF-1.2 usa botones** (builder, 2026-11-21), con los dos límites de la 001 intactos: el texto ofrece lo mismo y los botones nunca son el primer mensaje de la conversación.
 - D9 **Al que se arrepiente se le vuelve a ofrecer el horario viejo si sigue libre** (builder, 2026-11-21). Si lo tomó otro, se le dice. Nunca se da por recuperado sin mirar la agenda. Es RF-2.6.
 - D10 **RF-1 se mide con 30 redacciones** del *"no voy a poder ir"* (builder, 2026-11-21), el mismo tamaño que usó la 001.
-- D11 **El orden de ataque: RF-5, después RF-7, después RF-2** (builder, 2026-11-21). RF-5 no depende de nada y arregla dos requisitos; RF-7 va antes que RF-2 para no escribir RF-2 dos veces. Y las tareas de esta spec se abren **después de cerrar la 001**, que es lo que falta: T52r, T53 y T54 —T52q se cerró el 2026-11-22—.
+- D11 **El orden de ataque: RF-5, después RF-7, después RF-2** (builder, 2026-11-21). RF-5 no depende de nada y arregla dos requisitos; RF-7 va antes que RF-2 para no escribir RF-2 dos veces. Y las tareas de esta spec se abren **después de cerrar la 001**, que es lo que falta: T52r, T53 y T54 —T52q se cerró el 2026-11-22—. *Al 2026-11-25:* T52r se cerró el 23, apareció y se cerró **T52s** (aislar la suite de la base del piloto), y **T53 y T54 pasaron a esta spec** (sección 10). O sea que de la 001 no queda programación y la condición de D11 está cumplida: el `plan.md` de esta spec se puede abrir, y el orden de ataque sigue siendo RF-5 → RF-7 → RF-2.
 
 **Abiertas**
 
 - ¿Hay un **tope** de turnos futuros por cliente, y cuál? Hoy nada frena a alguien que reserve diez. Es de RF-7 y se puede contestar con la tarea en la mano.
 - ¿Cómo elige el sistema **cuál** turno cancelar cuando hay varios, sin darle un id al modelo? Es la parte difícil de RF-7 y la única que toca un camino destructivo.
 - ¿Qué se le dice al cliente cuando sus dos turnos se **solapan**? La agenda ya lo impide por `BloqueOcupado`; lo que falta es el mensaje.
-- El `registrar_nombre` **redundante**: el ejecutor reescribe un nombre idéntico al que ya estaba y se gasta el ciclo del saludo. No rompe nada y no tiene tarea. Está descrito en RF-6.
+- El `registrar_nombre` **redundante**: el ejecutor reescribe un nombre idéntico al que ya estaba y se gasta el ciclo del saludo. No rompe nada y no tiene tarea. Está descrito en RF-6. *Medido otra vez el 2026-11-24 (Anexo 3), y esta vez con la duda de RF-6 resuelta:* el builder abrió la sesión con un **"hola"** y el primer ciclo volvió a ser `registrar_nombre {"nombre":"Mateo"}`. De las dos lecturas que RF-6 dejó abiertas el 21 —que el cliente se hubiera presentado, o que el modelo reescribiera un nombre que el prompt ya le da— queda en pie la segunda. El texto del mensaje **no** está guardado (la ventana de Redis son diez entradas y la sesión llegó a catorce), así que la evidencia es el evento más lo que el builder vio en el teléfono, no la fila del historial. Lo que falta decidir sigue siendo lo mismo: si el arreglo va en el ejecutor (`registrar-nombre.ts:82`, comparar contra lo que ya hay), en la descripción de la herramienta, o en los dos.
+- **Cuánto texto prearmado puede tener el agente antes de sonar a máquina.** Lo planteó el builder el 2026-11-24 con dos toques seguidos en la mano: *"estamos limitando mucho al agente poniendo tantos mensajes predeterminados (...) lo ideal sería que sepa resolver en las situaciones, no siempre un mensaje ya prearmado"*. Hoy son **catorce** textos fijos en `src/messages/compose.ts` (1045 líneas), y el del atajo —`textoPedirCuando`, `:180`— es el que más se ve. **No es un reclamo estético, y el Anexo 3 lo mide:** a las `18:23:52` el cliente tocó *Corte + barba* (**$19.000**) viniendo de dos servicios de $17.000 y en el medio de una conversación que era sobre el precio, y el molde contestó *"Dale, Corte + barba. ¿Qué día y a qué hora te viene bien?"* —**sin el precio**, que era el único dato que importaba en ese mensaje—. Dos ciclos después el modelo tapó el hueco **disculpándose por un error que no había cometido** (*"antes te di un precio que no era"*: a las `18:23:24` había dicho $17.000 de los dos cortes que el cliente había tocado, y era cierto). El texto fijo no solo suena a molde: **pierde el dato, y el modelo improvisa para cubrirlo.**
+
+  *La posición del builder, precisada el 2026-11-25, y la dirección queda marcada.* No es sacarle contexto al agente: es lo contrario. *"Al agente hay que darle todas las herramientas y contexto para que no alucine y esté entrenado para resolver las situaciones que se le planteen, pero no encasillarlo en responder siempre un mismo mensaje prearmado para cada situación"*. Y el síntoma que lo trajo: *"me cansé de ver los mismos mensajes"*. Vale anotar que esa fatiga ya tuvo un parche: **T52m** evita que el mismo texto fijo salga dos veces seguidas anteponiéndole un *"Te decía:"*, o sea que trató el síntoma —la repetición literal— y no la causa —que haya un molde—. Así que la tarea no arranca preguntando *si*, sino **cómo**: qué datos le llegan al modelo en cada situación (el camino de T52n) y cuáles de los catorce moldes de `compose.ts` sobreviven como piso y cuáles se van. Lo que no se negocia sigue siendo lo de siempre: el precio, la disponibilidad y las políticas salen de Postgres, nunca del modelo —lo que se discute es quién redacta la oración, no de dónde sale el dato—.
+
+  La pregunta tiene una tensión adentro y conviene dejarla escrita, porque el resto de la spec empuja para el otro lado: RNF-3 y D5 dicen que cuatro redacciones del prompt no prendieron y que lo que funcionó (T52l) fue **sacarle** la decisión al modelo. Las dos cosas pueden ser ciertas a la vez: el molde gana donde lo que está en juego es **qué se hace** —que el catálogo salga, que la grilla no se invente— y pierde donde lo que está en juego es **qué se dice**. Así que lo que hay que decidir no es *"textos fijos sí o no"* sino dónde cae esa línea, y hay un camino del medio ya probado en esta casa: T52n le pasa al modelo, por el `tool_result`, los **datos** que respaldan el texto. Un molde que lleve el precio y la duración del servicio tocado le saca al modelo el motivo para improvisar sin devolverle la decisión. Se contesta con una tarea en la mano y se mide contra los textos del Anexo 3.
+
+## 10. Las dos pruebas con gente, heredadas de la 001
+
+Llegaron acá el **2026-11-25**, por decisión del builder, cuando la 001 se quedó sin tareas de programación. Eran **T53** y **T54** de `001-turnos-mvp/tasks.md` y eran los dos últimos criterios de finalización de esa spec; los dos siguen escritos allá, con el puntero para acá. Ninguna es programación: una pide conseguir una persona, la otra al barbero. **No se abren hasta que RF-5, RF-7 y RF-2 estén puestos** (D11), y por el mismo motivo las dos: lo que miden es cómo se siente el agente, y esta spec existe para cambiar justamente eso.
+
+### 10.1 El recorrido cronometrado (era T53)
+
+**Hecho cuando:** una persona ajena al desarrollo saca un turno en **menos de 2 minutos** desde su primer mensaje, sin ayuda. El nombre se pide después de confirmar y no cuenta dentro de ese tiempo. Es el objetivo medible de la 001 (`001-turnos-mvp/spec.md:10`), y esta spec no lo relaja.
+
+**Lo que hoy distorsionaría la medición**, y es la razón de esperar:
+
+- **La espera de la tanda: 12 a 13,5 s.** T52h junta los mensajes seguidos del cliente con una ventana de 10 s, y el ciclo tarda 2 a 3,5 s más. Un mensaje solo también paga los 10 s. La nota de T52h dice textual que si esos 10 s se sienten lentos, el número se revisa **con el cronómetro y no con la calculadora**: o sea que esta prueba es la que lo decide, y conviene que decida sobre el valor definitivo.
+- **Las cuatro confirmaciones** del recorrido del anexo, que RF-2 viene a bajar a dos mensajes del cliente.
+- **Las repreguntas que RF-5 saca:** una hora puntual libre que hoy se contesta con una lista, y el `YA_TIENE_TURNO` que se adelanta a mirar si la hora existe.
+
+**Un cuidado que no es técnico:** la persona ajena al desarrollo se quema una sola vez. La segunda pasada ya conoce el agente y deja de medir lo que el objetivo pide —un cliente **sin experiencia previa**—. Por eso no se gasta en un recorrido que se sabe que va a cambiar.
+
+### 10.2 La validación de los textos con el barbero (era T54)
+
+**Hecho cuando:** el barbero leyó los mensajes del agente y dio el visto bueno. **Una sola lectura**, sobre los textos que queden después de esta spec.
+
+**Por qué no antes:** la pregunta abierta de la sección 9 —*cuánto texto prearmado puede tener el agente antes de sonar a máquina*— pone en duda los **catorce** moldes de `src/messages/compose.ts`, que son exactamente lo que el barbero leería. Validar palabra por palabra algo que esta spec puede borrar es pedirle el visto bueno dos veces por la misma cosa.
+
+**Lo que se fue acumulando en la 001 y hay que mirar con él**, que no es “los textos” en general:
+
+- **El prefijo de la repetición (T52m).** *“Te decía:”*, con *“Como te decía:”* como alternativa. *“Te lo repito”* se descartó por sonar a reto. Va en su propio renglón, arriba del mensaje que el barbero validó palabra por palabra, porque dentro de la oración se rompe la gramática con la mitad de los textos.
+- **El *“Dale, Corte de pelo.”* (T52o)**, único lugar donde el agente repite el nombre del servicio que el cliente eligió. El Anexo 3 mostró que ese mismo molde —`textoPedirCuando`, `compose.ts:180`— **se come el precio** cuando el cliente venía hablando de plata, así que este renglón y la pregunta abierta de la sección 9 son la misma conversación.
+- **Dos lecturas del modelo que no son de código.** A un *“cuanto sale un corte?”* volvió a mandar el catálogo entero en **1 de 3** pasadas —las otras dos contestaron el precio puntual en 82 caracteres—. Y a *“sería ahí en el mismo momento”* contestó con el límite de 1 hora de anticipación cuando el cliente no había dicho *ahora*, sino *a la misma hora que el turno que ya tengo*.
+- **Tres cosas de la rama D de T51c:** una palabra en inglés en un mensaje al cliente —*“o another día, decime”*—, **Markdown crudo** llegando al cliente —`**Corte de pelo**`, contra una regla explícita del prompt— y *“el jueves”* leído como el 26 en dos pasadas y como hoy, el 19, en la tercera.
+- **El modelo proponiendo un día que el cliente no dijo:** *“¿Para qué día querés el turno? Por ejemplo, ¿te sirve el jueves para un corte de pelo?”*. No es inventar disponibilidad —es una pregunta, y buscar sigue pasando por la grilla— pero es el modelo rellenando un hueco. Quedó anotado para mirar si aparece seguido.
+- **El tono general, que es RNF-4 de la 001.** Lo que el builder vio en la primera conversación real (2026-11-12): cuatro mensajes seguidos cerrados con la misma frase palabra por palabra, y la sensación de una máquina ejecutando una herramienta. T52m parchó el síntoma —que el mismo texto no salga dos veces seguidas—, no la causa.
+- **Los textos nuevos de esta spec**, que todavía no existen: los de RF-1.2 (cancelar o mover, con la penalidad), los de RF-2.6 (el horario viejo recuperado o tomado) y el mensaje de los turnos solapados, que es una de las dudas abiertas.
+
+**Lo que el barbero decide y nadie más:** si molesta. Tres redacciones fallaron en la 001 y la tercera con vara; lo que falta no es otro texto sino que alguien que no sea el autor diga si molesta. Si no lo marca, no era un problema; si lo marca, vuelve con el caso real y con los números para comparar.
 
 ## Anexo — el recorrido medido
 
@@ -257,3 +297,42 @@ Los textos del tramo final, recuperados del historial de Redis antes de que rota
 | 19:49:00 | agente | el resumen del viernes 18:40, con precio y política |
 
 **Ese *"18:40 entonces"* de las `19:44:58` es la prueba de RF-2.5**: el cliente ya había elegido, y trece minutos después el mensaje de la cancelación no tenía nada que ofrecerle. Los textos de las `19:24` ya habían rotado —el historial guarda diez entradas—, así que de ese tramo quedan la función, el resultado y los argumentos, que es lo que fija RF-4.3 igual.
+
+## Anexo 3 — el recorrido del 2026-11-24
+
+Misma conversación `ef14a448`, 18:16–18:28 (Córdoba), con **T52r** recién puesto y todavía sin commitear. Turno de partida: ninguno, y el recorrido no llega a reservar nada: se va entero en el precio.
+
+| Hora local | Función | Origen | Argumentos | |
+| :-- | :-- | :-- | :-- | :-- |
+| 18:16:46 | `registrar_nombre` | claude | `{"nombre":"Mateo"}` | el primer mensaje fue *"hola"*; **RF-6**: el catálogo tampoco salió acá |
+| 18:21:49 | `listar_servicios` | claude | `{}` | cinco minutos después, y porque lo pidió |
+| 18:22:13 | `respuesta_directa` | **atajo** | — | toque: *Corte a tijera*, $17.000 |
+| 18:22:23 | `respuesta_directa` | **atajo** | — | toque: *Corte de pelo*, $17.000 |
+| 18:23:24 | `respuesta_directa` | claude | — | el único precio correcto del tramo |
+| 18:23:52 | `respuesta_directa` | **atajo** | — | toque: *Corte + barba*, **$19.000**, y el molde no lo dice |
+| 18:25:11 | `listar_servicios` | claude | `servicio_id` de *Corte + barba* | recién acá aparece el $19.000 |
+| 18:27:26 | `respuesta_directa` | claude | — | la disculpa de más |
+| 18:28:21 | `respuesta_directa` | claude | — | |
+
+Los textos, del historial de Redis antes de que rotaran:
+
+| Hora | Quién | Texto |
+| :-- | :-- | :-- |
+| 18:23:24 | agente | *"No puedo hacerte descuento, el precio es $17.000 para cualquiera de los dos cortes. Si querés, seguimos con el turno: ¿qué día te viene bien?"* |
+| 18:23:41 | cliente | *"Corte + barba"* (fila de la lista) |
+| 18:23:52 | agente | *"Dale, Corte + barba. ¿Qué día y a qué hora te viene bien?"* — el molde |
+| 18:24:53 | cliente | *"descuento no hace entonces?"* |
+| 18:24:57 | cliente | *"q cagada"* |
+| 18:25:11 | agente | *"Corte de pelo + barba sale $19.000 y dura 40 minutos. ¿Qué día y a qué hora te viene bien?"* |
+| 18:27:13 | cliente | *"descuento no hacen entonces?"* |
+| 18:27:26 | agente | *"Disculpá, antes te di un precio que no era. El corte + barba sale $19.000, y no tengo forma de hacerte descuento. Si te sirve, el corte solo sale $17.000 y dura menos."* |
+| 18:28:09 | cliente | *"quiero un descuento"* |
+| 18:28:21 | agente | *"Entiendo que el precio te pese, pero no tengo forma de hacer descuentos. Las opciones son el corte solo a $17.000 o el corte + barba a $19.000."* |
+
+**Tres cosas quedan medidas acá.**
+
+**La primera**, el agujero del molde: entre las `18:23:24` y las `18:27:26` el agente pasó de tener razón a disculparse por un error ajeno, y lo único que pasó en el medio fue un toque de fila contestado por un texto fijo que no lleva el precio. Es la evidencia de la duda abierta sobre el texto prearmado.
+
+**La segunda**, el `registrar_nombre` del `18:16:46` sobre un *"hola"*, que cierra la lectura que RF-6 había dejado abierta.
+
+**La tercera**, y vale anotarla porque es un límite del método: **este recorrido no alcanza para probar T52r.** Hubo tres toques de fila y el contador terminó en **2**, pero esos 2 son los dos `respuesta_directa` de claude posteriores al último `listar_servicios`, que es una **función** y reinicia la racha igual. Con el bug vivo la cuenta terminaba también en 2. Para que un toque de fila mida algo tiene que ser **lo último** que pasa antes de leer el contador: cualquier función posterior borra la evidencia. Es el mismo verde falso que se cazó escribiendo los tests de T52r, ahora en vivo.

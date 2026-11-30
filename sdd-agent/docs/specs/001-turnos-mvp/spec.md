@@ -121,10 +121,10 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 ## 8. Criterios de finalización
 - Las pruebas de aceptación 1 (sin la parte de calendario), 2, 4, 6, 7, 8, 9 y 10 del brief pasan de forma automatizada.
 - Existe un conjunto de al menos 30 mensajes de prueba en lenguaje natural, con al menos 10 redactados como los escribiría un cliente mayor sin experiencia, y RF-6.5 se cumple sobre ese conjunto.
-- Un recorrido completo (primer contacto → servicio → horarios → elección → confirmación) se completa en menos de 2 minutos en una prueba real con una persona que no participó del desarrollo. El nombre se pide después de confirmar y no cuenta dentro de ese tiempo.
+- Un recorrido completo (primer contacto → servicio → horarios → elección → confirmación) se completa en menos de 2 minutos en una prueba real con una persona que no participó del desarrollo. El nombre se pide después de confirmar y no cuenta dentro de ese tiempo. **→ Este criterio pasa a la spec 002 el 2026-11-25** (era T53; vive en `002-turnos/spec.md`, sección 10): se mide con los arreglos de esa spec puestos, porque lo que hoy se cronometraría son las esperas y las repreguntas que ella viene a sacar. El objetivo medible del encabezado **no se relaja**: sigue siendo menos de 2 minutos, lo que cambia es cuándo se mide.
 - Un cliente nuevo que pregunta el precio de un corte recibe el precio y una sola pregunta ofreciéndole el turno. No se le pide ningún dato antes, y si no contesta a esa oferta, no se insiste.
 - Un recorrido de cancelación tardía termina con el turno marcado con penalidad aplicada y el monto del 50 % informado al cliente.
-- El builder valida los textos del agente con el barbero antes de dar la spec por cerrada.
+- El builder valida los textos del agente con el barbero antes de dar la spec por cerrada. **→ Este criterio pasa a la spec 002 el 2026-11-25** (era T54; vive en `002-turnos/spec.md`, sección 10): la 002 tiene abierta la pregunta de cuánto texto prearmado sobrevive, así que el barbero lee una sola vez y sobre los textos que queden.
 
 ## 9. Decisiones tomadas y dudas abiertas
 
