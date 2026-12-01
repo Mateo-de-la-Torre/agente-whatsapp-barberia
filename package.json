@@ -20,7 +20,9 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "prisma db seed",
     "simular": "tsx src/simulador/cli.ts",
-    "exportar": "tsx src/export/cli.ts"
+    "exportar": "tsx src/export/cli.ts",
+    "calendario:verificar": "tsx src/calendar/verificar.cli.ts",
+    "calendario:espiar": "tsx src/calendar/espiar.cli.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.133.0",
