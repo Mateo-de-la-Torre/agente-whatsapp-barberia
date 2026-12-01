@@ -32,6 +32,8 @@ Lo que se **toca** de lo que ya existe: `prisma/schema.prisma` (sección 2), `sr
 
 Lo que **no se toca, y es el punto**: `src/domain/availability.ts`, `blocks.ts` y `preparar-turno.ts`. Ni una línea. La spec lo explica: los dos lugares que consultan ocupación leen `BloqueOcupado` sin mirar `turnoId` ni `origen`.
 
+**Enmienda del 2026-12-01: `src/domain/time.ts` también se toca, y no estaba en ninguna de las dos listas.** C9 le agregó `comienzoDelDia(fecha, zona)`, que es con lo que se arma el intervalo de un evento de día completo. Tenía que ir ahí y no en `evento.ts` porque D8 de la 001 dice que la aritmética con zona nombrada vive en un solo archivo, y hay un test del repo que lo hace cumplir. No cambió ninguna función existente: es una función nueva al lado de `aUtc`, y la diferencia entre las dos está medida y documentada en el módulo.
+
 **Enmienda del 2026-11-30: `buscar-disponibilidad.ts` salió de esa lista.** Estaba ahí por error mío y lo descubrió el `tasks.md`: RF-4.3 pide contestar distinto cuando el día que el cliente pidió quedó sin lugar, y hoy eso no pasa —ver el hallazgo en `tasks.md` y la tarea C13b—. El cambio es de **texto y no de cálculo**: se agrega un campo a la salida del ejecutor, con el patrón de `franjaVacia`, y su frase en `compose.ts`. **La afirmación grande sigue en pie y es la que importa: ningún cálculo de disponibilidad cambia**, `availability.ts` queda intacto y la ocupación externa entra por la puerta que la fase 1 de la 001 ya dejó abierta.
 
 ---

@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { Settings } from 'luxon';
 import { afterEach, describe, expect, it } from 'vitest';
-import { aLocal, aUtc, diaSemanaLocal, fechasEntre } from '../../src/domain/time';
+import { aLocal, aUtc, comienzoDelDia, diaSemanaLocal, fechasEntre } from '../../src/domain/time';
 
 /**
  * Único lugar del proyecto donde se hace aritmética de fechas con zona nombrada
@@ -12,6 +12,8 @@ import { aLocal, aUtc, diaSemanaLocal, fechasEntre } from '../../src/domain/time
  */
 const FUNES = 'America/Argentina/Cordoba'; // UTC-3 todo el año
 const NUEVA_YORK = 'America/New_York'; // con horario de verano: prueba que el offset no esté fijo
+const SANTIAGO = 'America/Santiago'; // salta el horario de verano A la medianoche: ese día no tiene 00:00
+const LA_HABANA = 'America/Havana'; // vuelve A la medianoche: ese día tiene dos 00:00
 
 describe('aUtc', () => {
   it('convierte un horario de la grilla al instante en UTC', () => {
@@ -175,6 +177,66 @@ describe('zonas con horario de verano', () => {
   // que corra después en este mismo worker.
   afterEach(() => {
     Settings.now = () => Date.now();
+  });
+});
+
+describe('comienzoDelDia', () => {
+  it('es la medianoche local, que en la zona del piloto son las 03:00 UTC', () => {
+    expect(comienzoDelDia('2026-12-02', FUNES).toISOString()).toBe('2026-12-02T03:00:00.000Z');
+  });
+
+  it('dos días seguidos miden 24 horas en una zona sin horario de verano', () => {
+    const horas =
+      (comienzoDelDia('2026-12-03', FUNES).getTime() -
+        comienzoDelDia('2026-12-02', FUNES).getTime()) /
+      3_600_000;
+
+    expect(horas).toBe(24);
+  });
+
+  // Acá está la diferencia con `aUtc`, y es a propósito. En Santiago el reloj
+  // salta de 00:00 a 01:00 el 2026-09-06, así que esa medianoche no existe:
+  // `aUtc` lanza, porque una hora declarada que no existe es un turno mal
+  // agendado. Un día cerrado, en cambio, empieza cuando empieza, y lanzar acá
+  // voltearía el ciclo de sincronización entero por un feriado.
+  it('cuando la medianoche no existe toma el primer instante que sí', () => {
+    expect(() => aUtc('2026-09-06', '00:00', SANTIAGO)).toThrow(/no existe/i);
+
+    expect(comienzoDelDia('2026-09-06', SANTIAGO).toISOString()).toBe('2026-09-06T04:00:00.000Z');
+    expect(aLocal(comienzoDelDia('2026-09-06', SANTIAGO), SANTIAGO).hora).toBe('01:00');
+  });
+
+  it('ese día mide 23 horas, que es lo que de verdad mide', () => {
+    const horas =
+      (comienzoDelDia('2026-09-07', SANTIAGO).getTime() -
+        comienzoDelDia('2026-09-06', SANTIAGO).getTime()) /
+      3_600_000;
+
+    expect(horas).toBe(23);
+  });
+
+  // En La Habana el reloj vuelve de 01:00 a 00:00 el 2026-11-01, así que esa
+  // medianoche ocurre dos veces. `startOf('day')` de luxon devuelve la segunda,
+  // y con esa quedaría una hora del día cerrado contando como libre.
+  it('cuando la medianoche ocurre dos veces toma la primera', () => {
+    expect(comienzoDelDia('2026-11-01', LA_HABANA).toISOString()).toBe('2026-11-01T04:00:00.000Z');
+  });
+
+  it('ese día mide 25 horas', () => {
+    const horas =
+      (comienzoDelDia('2026-11-02', LA_HABANA).getTime() -
+        comienzoDelDia('2026-11-01', LA_HABANA).getTime()) /
+      3_600_000;
+
+    expect(horas).toBe(25);
+  });
+
+  it('exige el formato de fecha, igual que el resto del módulo', () => {
+    expect(() => comienzoDelDia('2026-12-2', FUNES)).toThrow(/YYYY-MM-DD/);
+  });
+
+  it('avisa si la zona no existe', () => {
+    expect(() => comienzoDelDia('2026-12-02', 'America/Ninguna_Parte')).toThrow(/Ninguna_Parte/);
   });
 });
 

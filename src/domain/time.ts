@@ -151,6 +151,45 @@ export function diaSemanaLocal(fecha: Fecha, zona: string): number {
 }
 
 /**
+ * El primer instante de una fecha local de la barbería (003, C9).
+ *
+ * Es con lo que se arman los eventos de día completo de Google: el campo `date`
+ * trae `"2026-12-02"` y el intervalo ocupado va de la medianoche de ese día a la
+ * del siguiente, porque el `end` de la API es **exclusivo**.
+ *
+ * No usa `aUtc(fecha, '00:00', zona)` y la diferencia importa, porque los dos
+ * extremos del horario de verano caen justo en la medianoche en esta región:
+ *
+ * - **Si la medianoche no existe** —Santiago de Chile, el 2026-09-06, donde el
+ *   reloj salta de 00:00 a 01:00— `aUtc` lanza a propósito: una hora declarada
+ *   que no existe es un turno mal agendado y es mejor el error. Pero acá no hay
+ *   nada declarado: es un día cerrado que empieza cuando empieza, y lanzar
+ *   voltearía el ciclo de sincronización entero por un feriado, dejando quince
+ *   días sin releer el calendario. Se toma **el primer instante que existe**, o
+ *   sea la 01:00, y ese día mide 23 horas, que es lo que de verdad mide.
+ * - **Si la medianoche ocurre dos veces** —La Habana, el 2026-11-01, donde el
+ *   reloj vuelve de 01:00 a 00:00— se toma **la primera**. `startOf('day')` de
+ *   luxon devuelve la segunda, y con esa quedaría una hora del día cerrado
+ *   contando como libre.
+ */
+export function comienzoDelDia(fecha: Fecha, zona: string): Date {
+  if (!FORMATO_FECHA.test(fecha)) {
+    throw new Error(`La fecha "${fecha}" no tiene el formato YYYY-MM-DD.`);
+  }
+
+  // Desde el mediodía y no desde la medianoche: ninguna zona salta el horario de
+  // verano a esa hora, así que `startOf` nunca parte de un instante inexistente.
+  const dt = DateTime.fromISO(`${fecha}T12:00`, { zone: zona }).startOf('day');
+  if (!dt.isValid) {
+    throw new Error(
+      `No se pudo interpretar el comienzo del ${fecha} en la zona "${zona}": ${dt.invalidReason}.`,
+    );
+  }
+
+  return primeraOcurrencia(dt).toUTC().toJSDate();
+}
+
+/**
  * Las fechas locales que toca un intervalo de instantes, extremos incluidos.
  * La ventana de reserva se define en instantes —desde una hora después de ahora
  * hasta 14 días más tarde— pero los horarios se buscan por día local, así que el
