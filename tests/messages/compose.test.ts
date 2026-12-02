@@ -608,6 +608,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       horarios: HORARIOS,
       sinNadaMasTarde: false,
       franjaVacia: null,
+      diaSinLugar: null,
     },
     {
       resultado: 'DIA_SIN_ATENCION',
@@ -667,6 +668,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
         horarios: hoy,
         sinNadaMasTarde: false,
         franjaVacia: null,
+        diaSinLugar: null,
       }),
     ).toContain('hoy');
     expect(
@@ -676,6 +678,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
         horarios: HORARIOS,
         sinNadaMasTarde: false,
         franjaVacia: null,
+        diaSinLugar: null,
       }),
     ).toContain('mañana');
     expect(
@@ -685,6 +688,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
         horarios: enTresDias,
         sinNadaMasTarde: false,
         franjaVacia: null,
+        diaSinLugar: null,
       }),
     ).toContain('el jueves');
   });
@@ -696,6 +700,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       horarios: DOS_DIAS,
       sinNadaMasTarde: false,
       franjaVacia: null,
+      diaSinLugar: null,
     });
     const renglones = t.split('\n').filter((linea) => /\d\d:\d\d/.test(linea));
 
@@ -718,6 +723,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       horarios: HORARIOS,
       sinNadaMasTarde: false,
       franjaVacia: null,
+      diaSinLugar: null,
     });
 
     expect(t).toContain('14:00 y 14:40');
@@ -782,6 +788,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       horarios: cinco,
       sinNadaMasTarde: false,
       franjaVacia: null,
+      diaSinLugar: null,
     });
 
     for (const horario of cinco) {
@@ -924,6 +931,7 @@ describe('los botones que quedaron después de D18 (RF-3.1, RF-5.2)', () => {
         horarios: HORARIOS,
         sinNadaMasTarde: false,
         franjaVacia: null,
+        diaSinLugar: null,
       }),
     ).toBeUndefined();
     expect(
@@ -1177,6 +1185,7 @@ describe('RNF-4: el texto es para WhatsApp, que no entiende Markdown', () => {
       horarios: HORARIOS,
       sinNadaMasTarde: false,
       franjaVacia: null,
+      diaSinLugar: null,
     },
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO_ACTIVO, penalidad: CON_CARGO },
     { resultado: 'CANCELADO', turno: TURNO_ACTIVO, penalidad: SIN_CARGO },
@@ -1231,6 +1240,7 @@ describe('el cierre que no se repite (RNF-4, T52b)', () => {
     ],
     sinNadaMasTarde: false,
     franjaVacia: null,
+    diaSinLugar: null,
   };
 
   function ofertaCon(yaHuboOferta: boolean, salida: SalidaDeUnEjecutor = OFERTA): string {
@@ -1291,6 +1301,7 @@ describe('el borde del día en el texto (T52b)', () => {
     ],
     sinNadaMasTarde: true,
     franjaVacia: null,
+    diaSinLugar: null,
   };
 
   it('dice que no hay nada más tarde, y cuál es el último', () => {
@@ -1398,6 +1409,7 @@ describe('la franja que quedó vacía (T52g)', () => {
       horarios,
       sinNadaMasTarde,
       franjaVacia: { franja, fecha },
+      diaSinLugar: null,
     });
   }
 
@@ -1476,6 +1488,7 @@ describe('la franja que quedó vacía (T52g)', () => {
       horarios: DE_LA_TARDE,
       sinNadaMasTarde: false,
       franjaVacia: null,
+      diaSinLugar: null,
     });
 
     expect(t).toContain('Para Corte de pelo tengo:');
@@ -1805,5 +1818,92 @@ describe('el servicio que el cliente tocó (T52o)', () => {
 
   it('no mete Markdown (RNF-4)', () => {
     expect(textoPedirCuando(CORTE)).not.toMatch(/[*_~`]/);
+  });
+});
+
+describe('el día pedido que quedó sin lugar (RF-4.3)', () => {
+  /** Lo que se ofrece es de mañana: el día pedido no aporta ni un horario. */
+  const DE_OTRO_DIA = [
+    { inicio: new Date('2026-10-27T13:00:00.000Z'), fecha: '2026-10-27', hora: '10:00' },
+    { inicio: new Date('2026-10-27T18:00:00.000Z'), fecha: '2026-10-27', hora: '15:00' },
+  ];
+
+  /** El jueves 29, que `diaEnPalabras` dice como "el jueves". */
+  const JUEVES = '2026-10-29';
+
+  function conDiaSinLugar(
+    diaSinLugar: string | null,
+    sobre: {
+      sinNadaMasTarde?: boolean;
+      franjaVacia?: { franja: 'mañana' | 'tarde'; fecha: string | null } | null;
+    } = {},
+  ): string {
+    return texto({
+      resultado: 'ok',
+      servicio: CORTE,
+      horarios: DE_OTRO_DIA,
+      sinNadaMasTarde: sobre.sinNadaMasTarde ?? false,
+      franjaVacia: sobre.franjaVacia ?? null,
+      diaSinLugar,
+    });
+  }
+
+  it('avisa que ese día no tiene nada **antes** de la lista', () => {
+    const t = conDiaSinLugar(JUEVES);
+
+    expect(t).toMatch(/Para el jueves no me queda nada/i);
+    expect(t.indexOf('no me queda nada')).toBeLessThan(t.indexOf('10:00'));
+  });
+
+  it('nombra el día que el cliente pidió y no el de los horarios que se le ofrecen', () => {
+    // Los dos horarios son de mañana, el 27. Nombrar ese día diría "para mañana
+    // no me queda nada" justo arriba de dos horarios de mañana.
+    const t = conDiaSinLugar(JUEVES);
+
+    expect(t).toContain('Para el jueves no me queda nada.');
+    expect(t).not.toContain('Para mañana no me queda nada');
+  });
+
+  it('no le dice que el negocio no atiende ese día', () => {
+    // Es la mitad de RF-4.3 que está escrita en negativo, y el motivo por el
+    // que el requisito se reescribió: "Ese día no atiendo" es una política
+    // fija, y al que la lee no se le ocurre volver a preguntar por un jueves.
+    expect(conDiaSinLugar(JUEVES)).not.toContain('Ese día no atiendo');
+  });
+
+  it('le gana al aviso de la franja, que diría menos de lo que pasó', () => {
+    // El jueves entero está tapado, no solo su mañana: con el aviso de la
+    // franja el cliente pregunta por la tarde y se encuentra con lo mismo.
+    const t = conDiaSinLugar(JUEVES, { franjaVacia: { franja: 'mañana', fecha: JUEVES } });
+
+    expect(t).toContain('Para el jueves no me queda nada.');
+    expect(t).not.toMatch(/a la mañana no me queda nada/i);
+  });
+
+  it('le gana al borde del día, que nombraba el día equivocado', () => {
+    // Lo que salía antes de esta tarea al que pedía una hora de un día tapado:
+    // `elFinalDelDia` sale del **último horario ofrecido**, que es de otro día,
+    // así que decía "no tengo nada más tarde mañana" a quien preguntó por el
+    // jueves.
+    const t = conDiaSinLugar(JUEVES, { sinNadaMasTarde: true });
+
+    expect(t).toContain('Para el jueves no me queda nada.');
+    expect(t).not.toMatch(/no tengo nada más tarde/i);
+  });
+
+  it('arriba de la lista hay un solo aviso, con los tres ciertos a la vez', () => {
+    // RNF-4: dos avisos antes de ver un horario es el formulario que T52b vino
+    // a sacar. La regla completa es día → franja → borde.
+    const t = conDiaSinLugar(JUEVES, {
+      sinNadaMasTarde: true,
+      franjaVacia: { franja: 'mañana', fecha: JUEVES },
+    });
+
+    expect(t.match(/no me queda nada/g)).toHaveLength(1);
+    expect(t).not.toMatch(/no tengo nada más tarde/i);
+  });
+
+  it('sin el aviso, el mensaje no lo menciona', () => {
+    expect(conDiaSinLugar(null)).not.toMatch(/no me queda nada/i);
   });
 });

@@ -739,6 +739,24 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     // viene evitando desde T52b.
     const vacia = 'franjaVacia' in salida ? salida.franjaVacia : null;
 
+    // Y al que pidió un día que quedó sin un solo horario libre se le dice
+    // **eso**, que les gana a los otros dos (RF-4.3, C13b).
+    //
+    // Le gana a la franja por el mismo criterio con el que la franja le gana al
+    // borde —el aviso que explica mejor por qué los horarios no son los que
+    // pidió—: con el día entero tapado, lo que pasó no es que se haya llenado
+    // la mañana. Decirle que a la mañana no queda nada invita a preguntar por
+    // la tarde, que está igual.
+    //
+    // Y le gana al borde del día, que acá además nombraba el día equivocado:
+    // `elFinalDelDia` sale del **último horario ofrecido**, y con el día pedido
+    // vacío ese horario es de otro día.
+    const sinLugar = 'diaSinLugar' in salida ? salida.diaSinLugar : null;
+
+    if (sinLugar !== null) {
+      return ofreciendo(elDiaSinLugar(sinLugar, contexto), salida.horarios, contexto);
+    }
+
     if (vacia !== null) {
       return ofreciendo(laFranjaVacia(vacia, salida.horarios, contexto), salida.horarios, contexto);
     }
@@ -890,6 +908,23 @@ function elFinalDelDia(horarios: HorarioOfrecido[], contexto: ContextoDelTexto):
     `No tengo nada más tarde ${diaEnPalabras(ultimo.fecha, contexto)}: lo último es a ` +
     `las ${ultimo.hora}. Lo más tarde que me queda:`
   );
+}
+
+/**
+ * Lo que se le dice al que pidió un día que quedó sin un solo horario libre
+ * (RF-4.3).
+ *
+ * Es el texto de `laFranjaVacia` sin la franja, y sin su segunda frase: ahí la
+ * segunda frase dice desde cuándo hay lugar **ese día**, y acá no hay ninguno.
+ * Lo que queda lo dice la lista de abajo.
+ *
+ * El día es el que el cliente **pidió**, no el del primer horario ofrecido: la
+ * búsqueda se derrama a otros días cuando el pedido no entra, y nombrar ese
+ * otro diría "para mañana no me queda nada" justo arriba de dos horarios de
+ * mañana.
+ */
+function elDiaSinLugar(dia: Fecha, contexto: ContextoDelTexto): string {
+  return `Para ${diaEnPalabras(dia, contexto)} no me queda nada.\nLo que tengo:`;
 }
 
 /**

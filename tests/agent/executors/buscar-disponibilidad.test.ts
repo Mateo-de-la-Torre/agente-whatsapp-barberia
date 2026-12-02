@@ -1005,3 +1005,126 @@ describe('el borde del día (T52b)', () => {
     expect(salida.sinNadaMasTarde).toBe(false);
   });
 });
+
+describe('el día pedido que quedó sin lugar (RF-4.3)', () => {
+  /** La grilla entera del sábado 24: nueve bloques, y ninguno libre. */
+  const SABADO_ENTERO = [
+    '2026-10-24T12:20:00.000Z',
+    '2026-10-24T13:00:00.000Z',
+    '2026-10-24T13:40:00.000Z',
+    '2026-10-24T14:20:00.000Z',
+    '2026-10-24T15:00:00.000Z',
+    '2026-10-24T15:40:00.000Z',
+    '2026-10-24T16:20:00.000Z',
+    '2026-10-24T17:00:00.000Z',
+    '2026-10-24T17:40:00.000Z',
+  ];
+
+  async function conElSabadoTapado(argumentos: ArgumentosBuscarDisponibilidad) {
+    await ocupar(SABADO_ENTERO);
+    try {
+      return await buscar(argumentos);
+    } finally {
+      await liberarTodo();
+    }
+  }
+
+  prueba('lo marca con el día que pidió, y ofrece lo más cercano de otros días', async () => {
+    const salida = await conElSabadoTapado({ servicio_id: ids.corte, fecha_preferida: SABADO });
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.diaSinLugar).toBe(SABADO);
+    expect(salida.horarios.length).toBeGreaterThan(0);
+    for (const horario of salida.horarios) expect(horario.fecha).not.toBe(SABADO);
+  });
+
+  prueba('no es DIA_SIN_ATENCION: el sábado se atiende, lo que pasó es que se llenó', async () => {
+    // Es la mitad del hallazgo que creó esta tarea: `diaPedidoSinAtencion` mira
+    // el día de la semana contra los horarios declarados y no la ocupación, así
+    // que un sábado tapado entero no es un sábado en que no se atiende.
+    const salida = await conElSabadoTapado({ servicio_id: ids.corte, fecha_preferida: SABADO });
+
+    expect(salida.resultado).not.toBe('DIA_SIN_ATENCION');
+  });
+
+  prueba('DIA_SIN_ATENCION sigue saliendo solo cuando el día no tiene horarios', async () => {
+    // La otra mitad, y lo que de verdad significa ese resultado: el domingo no
+    // tiene ni un renglón declarado. Lo que no puede pasar es que el día tapado
+    // y el día cerrado se contesten igual, que es lo que pedía RF-4.3 antes de
+    // reescribirse.
+    const domingo = await buscar({ servicio_id: ids.corte, fecha_preferida: DOMINGO });
+    const tapado = await conElSabadoTapado({ servicio_id: ids.corte, fecha_preferida: SABADO });
+
+    expect(domingo.resultado).toBe('DIA_SIN_ATENCION');
+    expect(tapado.resultado).toBe('ok');
+  });
+
+  prueba('la oferta no se mueve: el campo es una lectura y no un filtro', async () => {
+    // El criterio de falla de esta tarea es que la oferta cambie, así que la
+    // lista va entera y a mano: es el reparto del martes, que es el día más
+    // próximo con lugar, y es la misma lista que sale sin pedir ningún día.
+    const salida = await conElSabadoTapado({ servicio_id: ids.corte, fecha_preferida: SABADO });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.horarios.map((horario) => horario.hora)).toEqual(['09:20', '14:00', '19:20']);
+  });
+
+  prueba('con lugar en el día pedido no lo marca', async () => {
+    const salida = await buscar({ servicio_id: ids.corte, fecha_preferida: SABADO });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.diaSinLugar).toBeNull();
+  });
+
+  prueba('con un solo horario libre en el día pedido, tampoco', async () => {
+    // El borde: ocho de los nueve tomados. Mientras quede uno, ese día tiene
+    // lugar y lo que corresponde es la oferta normal.
+    await ocupar(SABADO_ENTERO.slice(0, 8));
+
+    try {
+      const salida = await buscar({ servicio_id: ids.corte, fecha_preferida: SABADO });
+
+      if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+      expect(salida.diaSinLugar).toBeNull();
+      expect(salida.horarios.map((horario) => horario.hora)).toContain('14:40');
+    } finally {
+      await liberarTodo();
+    }
+  });
+
+  prueba('sin día pedido no hay nada que avisar', async () => {
+    const salida = await conElSabadoTapado({ servicio_id: ids.corte });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.diaSinLugar).toBeNull();
+  });
+
+  prueba('también lo marca cuando pidió una hora de ese día', async () => {
+    // RF-4.3 habla del día que pidió, y que además haya dicho una hora no lo
+    // cambia. Es el caso en que `sinNadaMasTarde` nombraba el día equivocado.
+    const salida = await conElSabadoTapado({
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      hora_preferida: '13:00',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.diaSinLugar).toBe(SABADO);
+  });
+
+  prueba('con una franja de ese día, los dos avisos salen ciertos', async () => {
+    // Los dos campos son ciertos y los dos se devuelven: cuál se le dice al
+    // cliente lo decide `compose.ts`, que es donde ya vive la precedencia de la
+    // franja sobre el borde del día.
+    const salida = await conElSabadoTapado({
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      franja: 'mañana',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.diaSinLugar).toBe(SABADO);
+    expect(salida.franjaVacia).toEqual({ franja: 'mañana', fecha: SABADO });
+  });
+});

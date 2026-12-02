@@ -166,6 +166,7 @@ describe('datosDeLaSalida: las otras funciones que dicen una fecha', () => {
       ],
       sinNadaMasTarde: false,
       franjaVacia: null,
+      diaSinLugar: null,
     });
 
     expect(datos?.horarios).toEqual([

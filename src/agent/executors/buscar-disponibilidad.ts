@@ -110,6 +110,17 @@ export type SalidaBuscarDisponibilidad =
        * cuando no pidió día: ahí la franja se mira contra todo lo ofrecido.
        */
       franjaVacia: { franja: Franja; fecha: Fecha | null } | null;
+      /**
+       * El cliente pidió un día y **no quedó en él ningún horario libre**
+       * (RF-4.3). Lleva el día pedido, que es el que el texto nombra: lo que se
+       * le ofrece es de otros días, por definición.
+       *
+       * **No es `DIA_SIN_ATENCION`**, y esa es la mitad del requisito escrita
+       * en negativo: ese día **se atiende**, y contestarle "ese día no atiendo"
+       * a quien pidió un sábado tapado le dice una política fija en lugar de un
+       * día lleno, con lo cual no vuelve a preguntar por un sábado nunca.
+       */
+      diaSinLugar: Fecha | null;
     }
   /**
    * Pidió un día en que ese servicio no se atiende (RF-2.10). Trae alternativas
@@ -249,6 +260,28 @@ function franjaQueQuedoVacia(
   );
 
   return algunoEnLaFranja ? null : { franja, fecha };
+}
+
+/**
+ * El día que el cliente pidió, si no quedó en él ni un horario ofrecible
+ * (RF-4.3).
+ *
+ * **Alcanza con mirar lo que se ofrece**, y eso lo garantiza el orden:
+ * `ordenarPorPreferencia` pone el día pedido primero en sus tres ramas y
+ * `repartirPorDia` llena desde el primer grupo, así que si ese día tenía un
+ * candidato libre, al menos uno de los ofrecidos es de él. Es la misma
+ * inferencia que hace `franjaQueQuedoVacia`.
+ *
+ * Una fecha pasada o más allá de la ventana no llega acá: `FECHA_FUERA_DE_VENTANA`
+ * las cortó antes, así que un día sin horarios ofrecibles es un día lleno.
+ *
+ * **No decide qué horarios se ofrecen**, igual que `franjaQueQuedoVacia`: es una
+ * lectura de los que ya se eligieron.
+ */
+function diaPedidoSinLugar(fecha: Fecha | null, horarios: HorarioOfrecido[]): Fecha | null {
+  if (fecha === null) return null;
+
+  return horarios.some((horario) => horario.fecha === fecha) ? null : fecha;
 }
 
 export async function buscarDisponibilidad(
@@ -406,5 +439,6 @@ export async function buscarDisponibilidad(
     horarios,
     sinNadaMasTarde: pidioHora && !evaluado.hayMasTardeEseDia,
     franjaVacia: franjaQueQuedoVacia(pedido, argumentos.fecha_preferida ?? null, horarios),
+    diaSinLugar: diaPedidoSinLugar(argumentos.fecha_preferida ?? null, horarios),
   };
 }
