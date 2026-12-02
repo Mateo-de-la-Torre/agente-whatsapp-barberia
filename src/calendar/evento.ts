@@ -1,4 +1,5 @@
 import type { calendar_v3 } from 'googleapis';
+import type { Intervalo } from '../domain/ocupacion-externa';
 import { comienzoDelDia } from '../domain/time';
 
 export const CLAVE_DE_LA_MARCA_PROPIA = 'agenteBarberia';
@@ -15,10 +16,7 @@ export const TIPOS_CONOCIDOS = [
   'workingLocation',
 ] as const;
 
-export interface Intervalo {
-  inicio: Date;
-  fin: Date;
-}
+export type { Intervalo };
 
 export type MotivoDeDescarte = 'propio' | 'no-bloquea' | 'tipo-que-no-ocupa' | 'cancelado';
 
