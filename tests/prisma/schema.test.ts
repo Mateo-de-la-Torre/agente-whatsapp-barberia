@@ -112,8 +112,18 @@ describe('Barberia', () => {
     },
   );
 
-  it('la ventana que se sincroniza cubre al menos la que se puede reservar', () => {
-    expect(porDefecto('ventanaSincronizacionDias')).toBeGreaterThanOrEqual(
+  /**
+   * Estricto y no `>=`: la ventana sincronizada es semiabierta y el rango que
+   * consulta la disponibilidad es inclusive, así que con los dos valores
+   * iguales el instante del borde se consulta y nunca se escribe.
+   *
+   * Lo que el schema alcanza a afirmar termina acá. El margen asimétrico de
+   * `rangoDeOcupacion` depende de `Servicio.bloques` y de `bloqueMinutos`, que
+   * son filas y no valores por omisión: el invariante completo está en
+   * tests/calendar/ventana-sincronizada.test.ts (C13).
+   */
+  it('una barbería nueva sincroniza más días de los que deja reservar', () => {
+    expect(porDefecto('ventanaSincronizacionDias')).toBeGreaterThan(
       porDefecto('ventanaReservaDias'),
     );
   });
