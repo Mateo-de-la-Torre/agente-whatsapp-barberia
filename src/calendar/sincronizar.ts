@@ -10,7 +10,7 @@ const DIA_MS = 24 * 60 * 60 * 1000;
 
 export type BaseDeSincronizacion = Pick<
   PrismaClient,
-  'barberia' | 'servicio' | 'bloqueOcupado' | '$transaction'
+  'barberia' | 'servicio' | 'bloqueOcupado' | 'colisionCalendario' | '$transaction'
 >;
 
 export interface PuertosDeSincronizacion {
@@ -27,6 +27,7 @@ export interface ResultadoDeSincronizacion {
   instantes: number;
   borrados: number;
   insertados: number;
+  colisiones: number;
 }
 
 export async function sincronizarCalendario(
@@ -66,6 +67,7 @@ export async function sincronizarCalendario(
       instantes: 0,
       borrados: 0,
       insertados: 0,
+      colisiones: 0,
     };
   }
 
@@ -92,7 +94,7 @@ export async function sincronizarCalendario(
     intervalos,
   });
 
-  const { borrados, insertados } = await db.$transaction(async (tx) => {
+  const { borrados, insertados, colisiones } = await db.$transaction(async (tx) => {
     const borrado = await tx.bloqueOcupado.deleteMany({
       where: {
         barberiaId,
@@ -101,12 +103,22 @@ export async function sincronizarCalendario(
       },
     });
 
+    const choques = await colisionesDeLaVentana(tx, barberiaId, instantes);
+
     const insertado = await tx.bloqueOcupado.createMany({
       data: instantes.map((inicio) => ({ barberiaId, inicio, origen: ORIGEN_CALENDARIO })),
       skipDuplicates: true,
     });
 
-    return { borrados: borrado.count, insertados: insertado.count };
+    for (const choque of choques) {
+      await tx.colisionCalendario.upsert({
+        where: { turnoId_inicio: { turnoId: choque.turnoId, inicio: choque.inicio } },
+        create: { barberiaId, turnoId: choque.turnoId, inicio: choque.inicio },
+        update: {},
+      });
+    }
+
+    return { borrados: borrado.count, insertados: insertado.count, colisiones: choques.length };
   });
 
   return {
@@ -118,5 +130,23 @@ export async function sincronizarCalendario(
     instantes: instantes.length,
     borrados,
     insertados,
+    colisiones,
   };
+}
+
+async function colisionesDeLaVentana(
+  tx: Pick<BaseDeSincronizacion, 'bloqueOcupado'>,
+  barberiaId: string,
+  instantes: Date[],
+): Promise<{ turnoId: string; inicio: Date }[]> {
+  if (instantes.length === 0) return [];
+
+  const sobrevivientes = await tx.bloqueOcupado.findMany({
+    where: { barberiaId, inicio: { in: instantes } },
+    select: { inicio: true, turnoId: true },
+  });
+
+  return sobrevivientes.flatMap((fila) =>
+    fila.turnoId === null ? [] : [{ turnoId: fila.turnoId, inicio: fila.inicio }],
+  );
 }

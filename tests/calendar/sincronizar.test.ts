@@ -196,6 +196,34 @@ async function horasExternas(barberiaId = ids.barberia): Promise<string[]> {
     .map((fila) => aLocal(fila.inicio, FUNES).hora);
 }
 
+async function turnoDe(
+  hora: string,
+  sobre: { servicioId?: string; duracionMin?: number; bloques?: number } = {},
+) {
+  const creado = await crearTurno(prisma, {
+    barberiaId: ids.barberia,
+    clienteId: ids.cliente,
+    servicioId: sobre.servicioId ?? ids.corte,
+    inicio: aUtc(SABADO, hora, FUNES),
+    duracionMin: sobre.duracionMin ?? 40,
+    bloques: sobre.bloques ?? 1,
+    bloqueMinutos: BLOQUE_MINUTOS,
+    precio: 10000,
+  });
+
+  if (!creado.ok) throw new Error(`el turno de prueba de las ${hora} no se pudo crear`);
+
+  return creado.turno;
+}
+
+async function colisionesDe(barberiaId = ids.barberia) {
+  return prisma.colisionCalendario.findMany({
+    where: { barberiaId },
+    orderBy: { inicio: 'asc' },
+    select: { id: true, turnoId: true, inicio: true, detectadaEn: true, avisadaEn: true },
+  });
+}
+
 async function borrarBarberias(barberias: string[]) {
   if (barberias.length === 0) return;
   const where = { barberiaId: { in: barberias } };
@@ -284,6 +312,7 @@ describe('sincronizarCalendario', () => {
   beforeEach(async () => {
     if (!hayBase) return;
     const where = { barberiaId: { in: [ids.barberia, ids.vecina, ids.sinCalendario] } };
+    await prisma.colisionCalendario.deleteMany({ where });
     await prisma.bloqueOcupado.deleteMany({ where });
     await prisma.turno.deleteMany({ where });
   });
@@ -597,5 +626,164 @@ describe('sincronizarCalendario', () => {
     expect(resultado.instantes).toBe(3);
     expect(resultado.borrados).toBe(0);
     expect(resultado.insertados).toBe(3);
+  });
+  describe('las colisiones', () => {
+    pruebaConBase('un evento externo sobre un bloque vendido deja una fila (RF-5.1)', async () => {
+      const turno = await turnoDe('13:20');
+
+      const { resultado } = await correr({ [CAL_FRESHA]: [bloqueoDeFresha(SABADO)] });
+
+      expect(resultado.colisiones).toBe(1);
+      const anotadas = await colisionesDe();
+      expect(anotadas).toHaveLength(1);
+      expect(anotadas[0].turnoId).toBe(turno.id);
+      expect(aLocal(anotadas[0].inicio, FUNES).hora).toBe('13:20');
+      expect(anotadas[0].avisadaEn).toBeNull();
+    });
+
+    pruebaConBase('la colisión no toca el turno ni su bloque (RF-5.2)', async () => {
+      const turno = await turnoDe('13:20');
+
+      await correr({ [CAL_FRESHA]: [bloqueoDeFresha(SABADO)] });
+
+      const sigue = await prisma.turno.findUniqueOrThrow({
+        where: { id: turno.id },
+        select: { estado: true, inicio: true },
+      });
+      expect(sigue.estado).toBe('confirmado');
+      expect(sigue.inicio).toEqual(turno.inicio);
+
+      const puestas = await filas(ids.barberia);
+      const delTurno = puestas.filter((fila) => fila.turnoId === turno.id);
+      expect(delTurno).toHaveLength(1);
+      expect(delTurno[0].origen).toBe('turno');
+    });
+
+    pruebaConBase('un evento externo sobre un bloque libre no anota ninguna colisión', async () => {
+      const { resultado } = await correr({ [CAL_FRESHA]: [bloqueoDeFresha(SABADO)] });
+
+      expect(resultado.colisiones).toBe(0);
+      expect(await colisionesDe()).toEqual([]);
+    });
+
+    pruebaConBase(
+      'un turno de dos bloques tapado entero deja dos filas, las dos del mismo turno',
+      async () => {
+        const turno = await turnoDe('12:40', {
+          servicioId: ids.tintura,
+          duracionMin: 75,
+          bloques: 2,
+        });
+
+        const { resultado } = await correr({ [CAL_FRESHA]: [bloqueoDeFresha(SABADO)] });
+
+        expect(resultado.colisiones).toBe(2);
+        const anotadas = await colisionesDe();
+        expect(anotadas.map((fila) => aLocal(fila.inicio, FUNES).hora)).toEqual(['12:40', '13:20']);
+        for (const fila of anotadas) expect(fila.turnoId).toBe(turno.id);
+        expect(await horasExternas()).toEqual([]);
+      },
+    );
+
+    pruebaConBase(
+      'veinte ciclos después sigue habiendo una, con su avisadaEn original (RF-6.4)',
+      async () => {
+        const turno = await turnoDe('13:20');
+        const guion = { [CAL_FRESHA]: [bloqueoDeFresha(SABADO)] };
+
+        await correr(guion);
+        const [primera] = await colisionesDe();
+
+        // Se marca como avisada a mano: quien entregue el aviso es la 001b, y lo
+        // que esta tarea garantiza es que el ciclo no le pise la marca.
+        const avisada = new Date('2027-05-08T16:45:00.000Z');
+        await prisma.colisionCalendario.update({
+          where: { id: primera.id },
+          data: { avisadaEn: avisada },
+        });
+
+        for (let i = 0; i < 20; i += 1) await correr(guion);
+
+        const quedaron = await colisionesDe();
+        expect(quedaron).toHaveLength(1);
+        expect(quedaron[0].id).toBe(primera.id);
+        expect(quedaron[0].turnoId).toBe(turno.id);
+        expect(quedaron[0].detectadaEn).toEqual(primera.detectadaEn);
+        expect(quedaron[0].avisadaEn).toEqual(avisada);
+      },
+    );
+
+    pruebaConBase(
+      'la colisión resuelta deja su fila: es el registro de que la convivencia falló',
+      async () => {
+        await turnoDe('13:20');
+
+        await correr({ [CAL_FRESHA]: [bloqueoDeFresha(SABADO)] });
+        const [anotada] = await colisionesDe();
+
+        const { resultado } = await correr({ [CAL_FRESHA]: [] });
+
+        expect(resultado.colisiones).toBe(0);
+        const quedaron = await colisionesDe();
+        expect(quedaron).toHaveLength(1);
+        expect(quedaron[0].id).toBe(anotada.id);
+        expect(quedaron[0].detectadaEn).toEqual(anotada.detectadaEn);
+        expect(await horasExternas()).toEqual([]);
+      },
+    );
+
+    pruebaConBase(
+      'una fila sin turno en un instante deseado no anota colisión ni voltea el ciclo',
+      async () => {
+        // No debería existir, y por eso está el test: lo que hace de esto una
+        // colisión es que haya un turno del otro lado.
+        await prisma.bloqueOcupado.create({
+          data: {
+            barberiaId: ids.barberia,
+            inicio: aUtc(SABADO, '12:40', FUNES),
+            origen: 'manual',
+          },
+        });
+
+        const { resultado } = await correr({ [CAL_FRESHA]: [bloqueoDeFresha(SABADO)] });
+
+        expect(resultado.colisiones).toBe(0);
+        expect(resultado.insertados).toBe(1);
+        expect(await colisionesDe()).toEqual([]);
+        expect(await horasExternas()).toEqual(['13:20']);
+      },
+    );
+
+    pruebaConBase(
+      'la colisión cuelga de la barbería del turno, y el ciclo de la otra no la toca (RF-7.1)',
+      async () => {
+        await turnoDe('13:20');
+        await correr({ [CAL_FRESHA]: [bloqueoDeFresha(SABADO)] });
+        const [anotada] = await colisionesDe();
+
+        await correr({ [CAL_VECINA]: [bloqueoDeFresha(SABADO)] }, { barberiaId: ids.vecina });
+
+        expect(await colisionesDe(ids.vecina)).toEqual([]);
+        const quedaron = await colisionesDe();
+        expect(quedaron).toHaveLength(1);
+        expect(quedaron[0].id).toBe(anotada.id);
+      },
+    );
+
+    pruebaConBase('si la lectura falla no se anota ninguna colisión (RF-3.7)', async () => {
+      await turnoDe('13:20');
+      await correr({ [CAL_FRESHA]: [bloqueoDeFresha(SABADO)] });
+      const antes = await colisionesDe();
+
+      const { corrida } = sincronizar({
+        [CAL_FRESHA]: [bloqueoDeFresha(SABADO)],
+        [CAL_BARBERO]: new ErrorDeGoogleCalendar('no se pudo leer el calendario [403]', {
+          codigo: 403,
+        }),
+      });
+
+      await expect(corrida).rejects.toThrow(ErrorDeGoogleCalendar);
+      expect(await colisionesDe()).toEqual(antes);
+    });
   });
 });
