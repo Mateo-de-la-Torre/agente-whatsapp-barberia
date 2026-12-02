@@ -1,0 +1,306 @@
+import 'dotenv/config';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { ResultadoDeSincronizacion } from '../../src/calendar/sincronizar';
+import {
+  NOMBRE_JOB_SINCRONIZAR,
+  cerrarColaCalendario,
+  colaCalendario,
+  encolarSincronizacion,
+} from '../../src/calendar/cola';
+import {
+  cerrarWorkerCalendario,
+  crearWorkerCalendario,
+  manejarSincronizacion,
+  type PuertosDelCalendario,
+} from '../../src/calendar/worker';
+import { redis } from '../../src/db/redis';
+
+/**
+ * El worker del calendario (C14, D12).
+ *
+ * Es el que convierte un job de la cola en un ciclo de relectura. Corre en el
+ * proceso del servidor por ahora, como `crearWorkerBandeja`.
+ *
+ * El ciclo es un **doble**: qué hace la sincronización no es asunto de este
+ * archivo —lo prueba `sincronizar.test.ts` contra Postgres—, y entra por
+ * parámetro justamente para que acá no haga falta ni una variable de entorno de
+ * Google puesta.
+ */
+let hayRedis = false;
+
+const BARBERIA = 'c14w-brb';
+const DIEZ_MINUTOS_MS = 10 * 60 * 1000;
+
+function resumen(cuentas: Partial<ResultadoDeSincronizacion> = {}): ResultadoDeSincronizacion {
+  return {
+    desde: new Date('2027-01-01T00:00:00.000Z'),
+    hasta: new Date('2027-01-16T00:00:00.000Z'),
+    calendarios: 2,
+    eventos: 12,
+    intervalos: 5,
+    instantes: 40,
+    borrados: 18,
+    insertados: 40,
+    colisiones: 3,
+    ...cuentas,
+  };
+}
+
+type Sincronizar = PuertosDelCalendario['sincronizar'];
+
+/** El doble, con el tipo del mock conservado: hay tests que miran sus llamadas. */
+function sincronizacionFalsa() {
+  return vi.fn<Sincronizar>(async () => resumen());
+}
+
+function puertos(sincronizar: Sincronizar = sincronizacionFalsa()): PuertosDelCalendario {
+  return { sincronizar };
+}
+
+/** El instante con el que se llamó al ciclo, que es lo que varios tests afirman. */
+function instanteRecibido(sincronizar: ReturnType<typeof sincronizacionFalsa>): Date {
+  const args = sincronizar.mock.calls[0]?.[0];
+  if (args === undefined) throw new Error('El ciclo no se llamó ni una vez.');
+  return args.ahora;
+}
+
+beforeAll(async () => {
+  try {
+    await redis.ping();
+    hayRedis = true;
+  } catch {
+    // Sin Redis: los tests que lo necesitan se saltean solos.
+  }
+}, 20000);
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  if (!hayRedis) return;
+  // El worker primero: obliterar una cola con un worker encima falla.
+  await cerrarWorkerCalendario();
+  await colaCalendario().obliterate({ force: true });
+});
+
+afterAll(async () => {
+  await cerrarColaCalendario();
+  await redis.quit().catch(() => redis.disconnect());
+});
+
+function pruebaConRedis(nombre: string, fn: () => Promise<void>, timeout?: number) {
+  it(
+    nombre,
+    async (ctx) => {
+      if (!hayRedis) ctx.skip('no hay Redis: levantalo con `docker compose up -d`');
+      await fn();
+    },
+    timeout,
+  );
+}
+
+describe('worker.ts', () => {
+  describe('un ciclo', () => {
+    it('corre la sincronización de la barbería del job', async () => {
+      const sincronizar = sincronizacionFalsa();
+
+      await manejarSincronizacion(BARBERIA, puertos(sincronizar));
+
+      expect(sincronizar).toHaveBeenCalledTimes(1);
+      expect(sincronizar).toHaveBeenCalledWith(expect.objectContaining({ barberiaId: BARBERIA }));
+    });
+
+    it('el instante sale del reloj, no del job', async () => {
+      // La ventana es `[ahora, ahora + ventanaSincronizacionDias)` y el `ahora`
+      // que vale es el de **cuando el ciclo corre**. El job no lo lleva, así que
+      // acá solo queda afirmar que el que llega es de ahora.
+      const sincronizar = sincronizacionFalsa();
+
+      await manejarSincronizacion(BARBERIA, puertos(sincronizar));
+
+      expect(Math.abs(instanteRecibido(sincronizar).getTime() - Date.now())).toBeLessThan(1000);
+    });
+
+    it('registra el resumen: es lo único que dice si el ciclo está corriendo', async () => {
+      // `sincronizarCalendario` devuelve las cuentas y **no loguea** a propósito
+      // (C11): el que las registra es este worker.
+      const registro = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await manejarSincronizacion(BARBERIA, puertos());
+
+      expect(registro).toHaveBeenCalledTimes(1);
+      const linea = String(registro.mock.calls[0]?.[0]);
+      expect(linea).toContain(BARBERIA);
+      expect(linea).toContain('12 eventos');
+      expect(linea).toContain('40 instantes');
+      expect(linea).toContain('3 colisiones');
+    });
+
+    it('lo que tira la sincronización se propaga', async () => {
+      // Nada se atrapa: así el job queda en los fallidos, que es donde se ve, y
+      // BullMQ lo reintenta. Atraparlo acá sería un ciclo que falla en silencio
+      // y una ventana de bloques vieja sin que nada lo diga.
+      const sincronizar = vi.fn<PuertosDelCalendario['sincronizar']>(async () => {
+        throw new Error('Google contestó 503.');
+      });
+
+      await expect(manejarSincronizacion(BARBERIA, puertos(sincronizar))).rejects.toThrow(/503/);
+    });
+  });
+
+  describe('contra la cola de verdad', () => {
+    pruebaConRedis(
+      'el worker toma lo que se encoló y corre el ciclo',
+      async () => {
+        const sincronizar = sincronizacionFalsa();
+        crearWorkerCalendario(puertos(sincronizar));
+
+        await encolarSincronizacion(BARBERIA);
+
+        await vi.waitFor(() => expect(sincronizar).toHaveBeenCalledTimes(1), {
+          timeout: 10_000,
+          interval: 50,
+        });
+        expect(sincronizar).toHaveBeenCalledWith(expect.objectContaining({ barberiaId: BARBERIA }));
+      },
+      20_000,
+    );
+
+    pruebaConRedis(
+      'un job programado hace rato sincroniza desde ahora y no desde entonces',
+      async () => {
+        // El caso que el job sin instante resuelve: un repetible que se programó
+        // y esperó —worker ocupado, proceso que recién levanta, un reintento—.
+        // Si el ciclo tomara la hora del job, la ventana saldría corrida hacia
+        // atrás y el final del rango quedaría sin cerrar.
+        const programado = Date.now() - DIEZ_MINUTOS_MS;
+        const sincronizar = sincronizacionFalsa();
+        crearWorkerCalendario(puertos(sincronizar));
+
+        await colaCalendario().add(
+          NOMBRE_JOB_SINCRONIZAR,
+          { barberiaId: BARBERIA },
+          { timestamp: programado },
+        );
+
+        await vi.waitFor(() => expect(sincronizar).toHaveBeenCalledTimes(1), {
+          timeout: 10_000,
+          interval: 50,
+        });
+        const recibido = instanteRecibido(sincronizar);
+        expect(recibido.getTime()).toBeGreaterThan(programado + DIEZ_MINUTOS_MS / 2);
+        expect(Math.abs(recibido.getTime() - Date.now())).toBeLessThan(1000);
+      },
+      20_000,
+    );
+
+    pruebaConRedis(
+      'un nombre de job que el worker no conoce falla, y el mensaje lo nombra',
+      async () => {
+        // En esta cola van a vivir `crear`, `actualizar` y `borrar` (C17-C19). Un
+        // worker que ignorara en silencio el nombre que no conoce haría que esos
+        // jobs no corran nunca y nada lo diría: tirar los deja en los fallidos.
+        const sincronizar = sincronizacionFalsa();
+        const worker = crearWorkerCalendario(puertos(sincronizar));
+        // Se esperan los **dos** desenlaces y no solo el fallo: un worker que
+        // ignore el nombre desconocido termina el job bien, y así este test se
+        // cae enseguida en vez de agotar su tiempo.
+        const desenlace = new Promise<{ estado: string; mensaje: string }>((resolver) => {
+          worker.on('failed', (_job, error) =>
+            resolver({ estado: 'fallo', mensaje: error.message }),
+          );
+          worker.on('completed', () => resolver({ estado: 'listo', mensaje: '' }));
+        });
+
+        // El job va con los datos del de sincronización porque la cola está
+        // tipada con ellos: lo que se prueba es el **nombre**, y que el día que
+        // C17 agregue el suyo el tipo del job tenga que abrirse es correcto.
+        await colaCalendario().add('crear', { barberiaId: BARBERIA });
+
+        const { estado, mensaje } = await desenlace;
+        expect(estado).toBe('fallo');
+        expect(mensaje).toMatch(/crear/);
+        expect(sincronizar).not.toHaveBeenCalled();
+      },
+      20_000,
+    );
+
+    pruebaConRedis(
+      'dos barberías se atienden a la vez: una lenta no tapa a la otra',
+      async () => {
+        // Un ciclo es casi todo espera —Google, Postgres—, así que de a uno una
+        // barbería lenta haría esperar a todas las demás.
+        let soltar = () => {};
+        const trabando = new Promise<void>((listo) => {
+          soltar = listo;
+        });
+        const sincronizar = vi.fn<PuertosDelCalendario['sincronizar']>(async ({ barberiaId }) => {
+          if (barberiaId === BARBERIA) await trabando;
+          return resumen();
+        });
+        crearWorkerCalendario(puertos(sincronizar));
+
+        await encolarSincronizacion(BARBERIA);
+        await encolarSincronizacion('c14w-otra');
+
+        await vi.waitFor(() => expect(sincronizar).toHaveBeenCalledTimes(2), {
+          timeout: 10_000,
+          interval: 50,
+        });
+        soltar();
+      },
+      20_000,
+    );
+  });
+
+  describe('el worker', () => {
+    pruebaConRedis('es uno solo para todo el proceso', async () => {
+      // `new Worker()` abre el socket en el constructor y se pone a consumir: uno
+      // por llamada serían dos workers peleando por la misma cola.
+      expect(crearWorkerCalendario(puertos())).toBe(crearWorkerCalendario(puertos()));
+    });
+
+    pruebaConRedis(
+      'cerrarlo cierra también su conexión',
+      async () => {
+        // `close()` de BullMQ no cierra la conexión que recibió, porque no es
+        // suya (medido en T26 con la cola). Se cuenta contra Redis y no con el
+        // `status` de ioredis, que pasa a `end` recién cuando el socket cierra.
+        const clientes = async () =>
+          String(await redis.client('LIST'))
+            .trim()
+            .split('\n').length;
+        const base = await clientes();
+        const worker = crearWorkerCalendario(puertos());
+        await worker.waitUntilReady();
+        await vi.waitFor(async () => expect(await clientes()).toBeGreaterThan(base));
+
+        await cerrarWorkerCalendario();
+
+        await vi.waitFor(async () => expect(await clientes()).toBe(base), {
+          timeout: 10_000,
+          interval: 50,
+        });
+      },
+      20_000,
+    );
+
+    pruebaConRedis(
+      'cerrarlo dos veces no revienta, y deja volver a crearlo',
+      async () => {
+        crearWorkerCalendario(puertos());
+
+        await cerrarWorkerCalendario();
+        await cerrarWorkerCalendario();
+
+        expect(() => crearWorkerCalendario(puertos())).not.toThrow();
+      },
+      20_000,
+    );
+
+    it('cerrar un worker que nunca se creó no es un error', async () => {
+      // Pasa en el apagado de un proceso que levantó y se cayó enseguida.
+      await cerrarWorkerCalendario();
+
+      await expect(cerrarWorkerCalendario()).resolves.toBeUndefined();
+    });
+  });
+});
