@@ -2,7 +2,12 @@ import express from 'express';
 import { crearAgenteDeClaude, crearClienteDelSdk } from './agent/claude.client';
 import { leerDatosDeLaBarberia } from './agent/datos';
 import { crearEjecutor } from './agent/executors';
+import { cerrarColaCalendario, registrarRepetibles } from './calendar/cola';
+import { crearClienteDeCalendario, crearEventosDeGoogle } from './calendar/google.client';
+import { sincronizarCalendario } from './calendar/sincronizar';
+import { cerrarWorkerCalendario, crearWorkerCalendario } from './calendar/worker';
 import { env } from './config/env';
+import { leerEnvGoogle } from './config/env.google';
 import { anotarEnBandeja } from './conversation/bandeja';
 import { cerrarColaBandeja, encolar } from './conversation/inbox.queue';
 import { cerrarWorkerBandeja, crearWorkerBandeja } from './conversation/inbox.worker';
@@ -137,8 +142,58 @@ async function correrCiclo(
 
 crearWorkerBandeja({ correrCiclo });
 
+/**
+ * El cliente de Google Calendar, armado una sola vez.
+ *
+ * Acá —y no adentro de `google.client.ts`— es donde se leen las credenciales de
+ * la cuenta de servicio, por lo mismo que el resto: el único que sabe de dónde
+ * sale la configuración es este archivo.
+ *
+ * **Si faltan, el servidor no levanta**, y el error nombra la variable. Es una
+ * decisión del builder (C15) y el motivo es que la alternativa es peor: con la
+ * relectura apagada, los bloques de la última sincronización quedan congelados
+ * en la base y el agente los sigue usando como si fueran de ahora, así que
+ * ofrece horarios que Fresha ya tomó (RF-3.7). A eso lo descubre un cliente con
+ * el turno pisado; a esto, el que despliega.
+ */
+const calendario = crearClienteDeCalendario({ eventos: crearEventosDeGoogle(leerEnvGoogle()) });
+
+crearWorkerCalendario({
+  // Las dos mitades, como en `correrCiclo`: el job trae la barbería y el ciclo
+  // necesita además la base y el cliente de Google. El worker recibe una
+  // función y no sabe de ninguna de las dos cosas.
+  sincronizar: (args) => sincronizarCalendario({ db: prisma, calendario }, args),
+});
+
+/**
+ * Deja programada la relectura periódica de cada barbería (RF-6.1).
+ *
+ * Se registran **todas** y con la frecuencia de su propia columna (RNF-3). El
+ * primer ciclo de cada una sale enseguida y el siguiente al intervalo, así que
+ * un despliegue no se paga con dos minutos de bloques viejos.
+ */
+async function programarRelectura() {
+  const barberias = await prisma.barberia.findMany({
+    select: { id: true, sincronizacionSegundos: true },
+  });
+  const resumen = await registrarRepetibles(barberias);
+
+  console.log(
+    `[calendario] relectura programada: ${resumen.registrados} barberías, ` +
+      `${resumen.borrados} repetibles huérfanos borrados`,
+  );
+}
+
 const servidor = app.listen(env.port, () => {
   console.log(`Servidor escuchando en el puerto ${env.port}`);
+});
+
+programarRelectura().catch((error) => {
+  console.error('[calendario] no se pudo programar la relectura:', error);
+  // Se cae el arranque, por el mismo motivo por el que se cae sin las
+  // credenciales: un servidor que atiende pero no relee ofrece horarios que
+  // Fresha ya tomó, y eso no lo dice ningún log.
+  process.exit(1);
 });
 
 /**
@@ -157,6 +212,11 @@ async function apagar(senial: string) {
   servidor.close();
   await cerrarWorkerBandeja();
   await cerrarColaBandeja();
+  // El worker antes que la cola, igual que la bandeja: un ciclo cortado en el
+  // medio no deja la base a medias —la transacción se encarga—, pero cerrar la
+  // cola con el worker encima le saca el piso al que está corriendo.
+  await cerrarWorkerCalendario();
+  await cerrarColaCalendario();
   await prisma.$disconnect();
   await redis.quit();
 

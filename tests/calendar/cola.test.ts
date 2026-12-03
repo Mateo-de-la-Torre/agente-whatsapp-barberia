@@ -5,9 +5,11 @@ import { conexionParaCola, redis } from '../../src/db/redis';
 import {
   NOMBRE_COLA_CALENDARIO,
   NOMBRE_JOB_SINCRONIZAR,
+  PREFIJO_REPETIBLE,
   cerrarColaCalendario,
   colaCalendario,
   encolarSincronizacion,
+  registrarRepetibles,
 } from '../../src/calendar/cola';
 
 /**
@@ -256,6 +258,149 @@ describe('cola.ts', () => {
 
       expect((await redis.keys('bull:bandeja:*')).sort()).toEqual(antes);
       expect(await enLaCola()).toHaveLength(1);
+    });
+  });
+
+  /**
+   * El repetible por barbería (C15, RF-6.1 y RNF-3).
+   *
+   * Es lo que hace que la relectura sea periódica y no una sola vez al
+   * arrancar, con la frecuencia de la columna de **cada** barbería. Registrar y
+   * refrescar son la misma operación a propósito: cambiar la frecuencia es
+   * borrar el repetible y volver a crearlo, y si eso viviera en dos lugares
+   * distintos quedarían dos repetibles para la misma barbería.
+   */
+  describe('el repetible por barbería', () => {
+    const idRepetible = (barberiaId: string): string => `${PREFIJO_REPETIBLE}${barberiaId}`;
+
+    async function repetibles(): Promise<{ key: string; name: string; every: string | number }[]> {
+      const programados = await colaCalendario().getJobSchedulers(0, -1);
+      return programados
+        .map((programado) => ({
+          key: programado.key,
+          name: programado.name,
+          every: programado.every ?? 0,
+        }))
+        .sort((uno, otro) => uno.key.localeCompare(otro.key));
+    }
+
+    pruebaConRedis('uno por barbería, con el intervalo de su columna', async () => {
+      await registrarRepetibles([{ id: BARBERIA, sincronizacionSegundos: 120 }]);
+
+      // El id lleva el prefijo y el de la barbería: es lo que hace que el
+      // segundo arranque encuentre el mismo repetible en vez de agregar otro.
+      expect(await repetibles()).toEqual([
+        { key: idRepetible(BARBERIA), name: 'sincronizar', every: 120_000 },
+      ]);
+    });
+
+    pruebaConRedis('el primer ciclo sale ya, sin esperar el intervalo', async () => {
+      // **Medido**, y es más de lo que la tarea pedía: `upsertJobScheduler` deja
+      // el primer job esperando con `delay` en cero y recién el segundo sale al
+      // intervalo. Así el barbero no espera dos minutos después de un
+      // despliegue para que su bloqueo cuente, y el repetible registrado en un
+      // arranque que no leyó nada igual sincroniza una vez.
+      //
+      // Y de paso afirma lo que ninguna lista de repetibles asegura: que el job
+      // que sale de acá es el que el worker sabe atender.
+      await registrarRepetibles([{ id: BARBERIA, sincronizacionSegundos: 120 }]);
+
+      const [job, ...resto] = await enLaCola();
+      expect(resto).toEqual([]);
+      expect(job.name).toBe(NOMBRE_JOB_SINCRONIZAR);
+      expect(job.data).toEqual({ barberiaId: BARBERIA });
+      expect(job.opts.delay ?? 0).toBe(0);
+    });
+
+    pruebaConRedis('cada barbería tiene la suya (RNF-3)', async () => {
+      await registrarRepetibles([
+        { id: BARBERIA, sincronizacionSegundos: 120 },
+        { id: 'c14-otra', sincronizacionSegundos: 20 },
+      ]);
+
+      expect(await repetibles()).toEqual([
+        { key: idRepetible(BARBERIA), name: 'sincronizar', every: 120_000 },
+        { key: idRepetible('c14-otra'), name: 'sincronizar', every: 20_000 },
+      ]);
+    });
+
+    pruebaConRedis('cambiar la frecuencia y volver a arrancar no deja dos repetibles', async () => {
+      // **El "hecho cuando" de la tarea.** Con `add` y un `repeat` nuevo, BullMQ
+      // arma una clave distinta y el viejo sigue vivo: dos repetibles para la
+      // misma barbería, el doble de ciclos y nadie avisando.
+      await registrarRepetibles([{ id: BARBERIA, sincronizacionSegundos: 120 }]);
+
+      await registrarRepetibles([{ id: BARBERIA, sincronizacionSegundos: 20 }]);
+
+      expect(await repetibles()).toEqual([
+        { key: idRepetible(BARBERIA), name: 'sincronizar', every: 20_000 },
+      ]);
+    });
+
+    pruebaConRedis('el repetible de una barbería que ya no está se borra', async () => {
+      // Un huérfano se despierta igual cada dos minutos y su job falla con
+      // "la barbería no existe", para siempre y sin que nadie lo mire.
+      await registrarRepetibles([
+        { id: BARBERIA, sincronizacionSegundos: 120 },
+        { id: 'c14-vieja', sincronizacionSegundos: 120 },
+      ]);
+
+      const resumen = await registrarRepetibles([{ id: BARBERIA, sincronizacionSegundos: 120 }]);
+
+      expect(await repetibles()).toEqual([
+        { key: idRepetible(BARBERIA), name: 'sincronizar', every: 120_000 },
+      ]);
+      expect(resumen).toEqual({ registrados: 1, borrados: 1 });
+    });
+
+    pruebaConRedis('sin barberías no queda ningún repetible, y no es un error', async () => {
+      // Pasa en una base vacía y en un arranque después de borrar la última
+      // barbería. Es el caso donde el borrado de huérfanos es todo el trabajo.
+      await registrarRepetibles([{ id: BARBERIA, sincronizacionSegundos: 120 }]);
+
+      await expect(registrarRepetibles([])).resolves.toEqual({ registrados: 0, borrados: 1 });
+
+      expect(await repetibles()).toEqual([]);
+    });
+
+    pruebaConRedis('no se lleva puesto un repetible que no es de la sincronización', async () => {
+      // El borrado mira el prefijo y no "todo lo que haya": el día que esta cola
+      // tenga otro repetible —una limpieza, un resumen diario—, el arranque de
+      // la relectura no es quién para borrarlo.
+      await colaCalendario().upsertJobScheduler(
+        'otra-cosa',
+        { every: 60_000 },
+        { name: NOMBRE_JOB_SINCRONIZAR, data: { barberiaId: BARBERIA } },
+      );
+
+      await registrarRepetibles([{ id: BARBERIA, sincronizacionSegundos: 120 }]);
+
+      // Ordenados por id, que es lo que hace `repetibles()`: 'otra-cosa' va
+      // antes que 'sincronizar-...'.
+      expect((await repetibles()).map((programado) => programado.key)).toEqual([
+        'otra-cosa',
+        idRepetible(BARBERIA),
+      ]);
+    });
+
+    pruebaConRedis('una frecuencia de cero no se registra: tira y nombra la barbería', async () => {
+      // La columna es un `Int` sin tope por abajo, y un cero significaría "cada
+      // cero milisegundos": la cola se llena de jobs hasta que alguien lo nota.
+      // Tirar al arrancar es ruidoso, y es el mismo criterio con el que una
+      // variable de entorno mal puesta no deja levantar el servidor.
+      await expect(
+        registrarRepetibles([{ id: BARBERIA, sincronizacionSegundos: 0 }]),
+      ).rejects.toThrow(new RegExp(BARBERIA));
+
+      expect(await repetibles()).toEqual([]);
+    });
+
+    pruebaConRedis('una frecuencia negativa tampoco', async () => {
+      await expect(
+        registrarRepetibles([{ id: BARBERIA, sincronizacionSegundos: -120 }]),
+      ).rejects.toThrow(new RegExp(BARBERIA));
+
+      expect(await repetibles()).toEqual([]);
     });
   });
 });

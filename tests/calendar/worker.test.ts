@@ -6,6 +6,7 @@ import {
   cerrarColaCalendario,
   colaCalendario,
   encolarSincronizacion,
+  registrarRepetibles,
 } from '../../src/calendar/cola';
 import {
   cerrarWorkerCalendario,
@@ -154,6 +155,28 @@ describe('worker.ts', () => {
         crearWorkerCalendario(puertos(sincronizar));
 
         await encolarSincronizacion(BARBERIA);
+
+        await vi.waitFor(() => expect(sincronizar).toHaveBeenCalledTimes(1), {
+          timeout: 10_000,
+          interval: 50,
+        });
+        expect(sincronizar).toHaveBeenCalledWith(expect.objectContaining({ barberiaId: BARBERIA }));
+      },
+      20_000,
+    );
+
+    pruebaConRedis(
+      'el repetible hace correr el ciclo solo, sin que nadie encole (RF-6.1)',
+      async () => {
+        // El circuito que la tarea viene a cerrar: nadie llama a `encolar`. Lo
+        // único que hay es la frecuencia de la columna, y el ciclo corre igual
+        // —"de forma periódica, y no una sola vez al arrancar"—. Va con un
+        // segundo porque los 120 del piloto no caben en un test; que el número
+        // salga de la columna lo fija `cola.test.ts`.
+        const sincronizar = sincronizacionFalsa();
+        crearWorkerCalendario(puertos(sincronizar));
+
+        await registrarRepetibles([{ id: BARBERIA, sincronizacionSegundos: 1 }]);
 
         await vi.waitFor(() => expect(sincronizar).toHaveBeenCalledTimes(1), {
           timeout: 10_000,

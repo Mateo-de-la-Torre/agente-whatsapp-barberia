@@ -118,6 +118,90 @@ export async function encolarSincronizacion(barberiaId: string): Promise<void> {
 }
 
 /**
+ * El prefijo del id del repetible de cada barbería.
+ *
+ * El id es `sincronizar-<barberiaId>` y es **deterministico a propósito**: es lo
+ * que hace que el segundo arranque encuentre el repetible que dejó el primero y
+ * lo refresque, en vez de agregar otro al lado.
+ *
+ * Y el prefijo es lo que hace que el borrado de huérfanos pueda mirar *solo lo
+ * suyo*: el día que esta cola tenga otro repetible, el arranque de la relectura
+ * no es quién para borrarlo.
+ */
+export const PREFIJO_REPETIBLE = 'sincronizar-';
+
+/** Lo único que hace falta de una barbería para programarle su relectura. */
+export interface BarberiaQueSincroniza {
+  id: string;
+  sincronizacionSegundos: number;
+}
+
+export interface ResumenDeRepetibles {
+  registrados: number;
+  borrados: number;
+}
+
+/**
+ * Deja programada la relectura periódica de cada barbería, con la frecuencia de
+ * su columna (RF-6.1, RNF-3).
+ *
+ * **Registrar y refrescar son la misma operación**, y eso es el requisito y no
+ * una comodidad: cambiar la frecuencia es borrar el repetible y volver a
+ * crearlo, y si eso viviera en otro lugar quedarían dos repetibles para la
+ * misma barbería —el doble de ciclos, y nadie avisando—. Con `add` y un
+ * `repeat` nuevo pasaría exactamente eso, porque BullMQ arma una clave distinta
+ * por cada combinación de opciones; `upsertJobScheduler` con un id nuestro lo
+ * reemplaza en el lugar.
+ *
+ * Se registran **todas** las barberías y no solo las que ya tienen calendarios
+ * configurados: un ciclo sin calendarios es un no-op que ni toca la base ni
+ * gasta cuota —`sincronizarCalendario` se vuelve con las cuentas en cero—, y
+ * así el día que el barbero comparta el calendario la relectura arranca sola,
+ * sin reiniciar el servidor.
+ *
+ * Lo último es borrar los repetibles que ya no le corresponden a ninguna
+ * barbería: un huérfano se despierta igual cada dos minutos y su job falla con
+ * "la barbería no existe", para siempre y sin que nadie lo mire.
+ */
+export async function registrarRepetibles(
+  barberias: BarberiaQueSincroniza[],
+): Promise<ResumenDeRepetibles> {
+  const cola = colaCalendario();
+
+  // Todas antes de tocar la cola: una frecuencia imposible es un error de
+  // configuración y no la mitad de un arranque.
+  for (const barberia of barberias) {
+    if (!Number.isFinite(barberia.sincronizacionSegundos) || barberia.sincronizacionSegundos <= 0) {
+      throw new Error(
+        `La barbería ${barberia.id} tiene sincronizacionSegundos en ${barberia.sincronizacionSegundos}: ` +
+          'no es una frecuencia, y cada cero milisegundos llenaría la cola de ciclos.',
+      );
+    }
+  }
+
+  for (const barberia of barberias) {
+    await cola.upsertJobScheduler(
+      `${PREFIJO_REPETIBLE}${barberia.id}`,
+      { every: barberia.sincronizacionSegundos * 1000 },
+      { name: NOMBRE_JOB_SINCRONIZAR, data: { barberiaId: barberia.id } },
+    );
+  }
+
+  const registrados = new Set(barberias.map((barberia) => `${PREFIJO_REPETIBLE}${barberia.id}`));
+  const programados = await cola.getJobSchedulers(0, -1);
+  const huerfanos = programados.filter(
+    (programado) =>
+      programado.key.startsWith(PREFIJO_REPETIBLE) && !registrados.has(programado.key),
+  );
+
+  for (const huerfano of huerfanos) {
+    await cola.removeJobScheduler(huerfano.key);
+  }
+
+  return { registrados: barberias.length, borrados: huerfanos.length };
+}
+
+/**
  * Cierra la cola y su conexión. Hace falta en cualquier apagado prolijo y en los
  * tests: una cola abierta deja el proceso vivo. Volver a encolar después la
  * abre de nuevo.
