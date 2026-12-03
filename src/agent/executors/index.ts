@@ -6,7 +6,7 @@ import { listarServicios, type BaseDeServicios } from './listar-servicios';
 import { registrarNombre, type BaseDeClientes } from './registrar-nombre';
 import { buscarDisponibilidad, type BaseDeDisponibilidad } from './buscar-disponibilidad';
 import { prepararTurno, type BaseDePreparacion } from './preparar-turno';
-import { confirmarTurno, type BaseDeConfirmacion } from './confirmar-turno';
+import { confirmarTurno, type BaseDeConfirmacion, type PuertosDelEspejo } from './confirmar-turno';
 import { consultarTurno, type BaseDeTurnoDelCliente } from './consultar-turno';
 import { cancelarTurnoDelCliente, type BaseDeCancelacion } from './cancelar-turno';
 import { derivarAHumano, type BaseDeDerivacion } from './derivar';
@@ -41,7 +41,15 @@ export type BaseDeLosEjecutores = BaseDeServicios &
 /** Lo que va a `EventoAgente.resultado` cuando los argumentos no validan. */
 export const RESULTADO_ARGUMENTOS_INVALIDOS = 'ARGUMENTOS_INVALIDOS';
 
-export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
+/**
+ * Los puertos que el despachador baja a los ejecutores: hoy solo el espejo del
+ * calendario (C17), que es lo único que un ejecutor hace afuera de Postgres.
+ */
+export interface PuertosDeLosEjecutores {
+  espejo: PuertosDelEspejo;
+}
+
+export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjecutores): Ejecutor {
   return async (decision, contexto) => {
     const funcion = decision.funcion;
 
@@ -166,7 +174,11 @@ export function crearEjecutor(db: BaseDeLosEjecutores): Ejecutor {
         // argumentos: esta herramienta no tiene ninguno, y eso es lo que hace
         // imposible agendar sin haber mostrado el resumen antes (D3).
         return componer(
-          await confirmarTurno(db, { ...delTurno, propuesta: contexto.estado.propuesta }),
+          await confirmarTurno(
+            db,
+            { ...delTurno, propuesta: contexto.estado.propuesta },
+            puertos.espejo,
+          ),
           paraElTexto,
         );
       }

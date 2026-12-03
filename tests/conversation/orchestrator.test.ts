@@ -46,6 +46,9 @@ import { redis } from '../../src/db/redis';
  * que todavía no existe.
  */
 const prisma = new PrismaClient();
+
+/** El espejo del calendario (C17) no es asunto de este archivo: solo tiene que existir. */
+const ESPEJO_FALSO = { espejo: { encolarCreacion: async () => undefined } };
 let hayBase = false;
 let hayRedis = false;
 
@@ -1450,7 +1453,7 @@ describe('el mismo texto, dos veces seguidas (T52m)', () => {
     };
 
     const { resultado } = correr(
-      { agente: consultando, ejecutar: crearEjecutor(prisma), enviar },
+      { agente: consultando, ejecutar: crearEjecutor(prisma, ESPEJO_FALSO), enviar },
       { sesionNueva: false },
     );
     await resultado;

@@ -1,9 +1,10 @@
 import 'dotenv/config';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   confirmarTurno,
   type BaseDeConfirmacion,
+  type PuertosDelEspejo,
 } from '../../../src/agent/executors/confirmar-turno';
 import { prepararTurno } from '../../../src/agent/executors/preparar-turno';
 import type { PropuestaPendiente } from '../../../src/conversation/state';
@@ -231,8 +232,30 @@ function contexto(sobre: Record<string, unknown> = {}) {
   };
 }
 
-async function confirmar(sobre: Record<string, unknown> = {}) {
-  return confirmarTurno(prisma, contexto(sobre));
+/**
+ * El puerto del espejo (C17), que anota lo que se encoló.
+ *
+ * Qué hace el job no es asunto de este archivo: acá lo único que importa es
+ * **cuándo** se encola, y que un encolado que falla no voltee la confirmación.
+ */
+function espejoFalso(alEncolar?: (turnoId: string) => Promise<void>) {
+  const encolados: string[] = [];
+
+  const puertos: PuertosDelEspejo = {
+    encolarCreacion: async (turnoId) => {
+      encolados.push(turnoId);
+      if (alEncolar !== undefined) await alEncolar(turnoId);
+    },
+  };
+
+  return { encolados, puertos };
+}
+
+async function confirmar(
+  sobre: Record<string, unknown> = {},
+  puertos: PuertosDelEspejo = espejoFalso().puertos,
+) {
+  return confirmarTurno(prisma, contexto(sobre), puertos);
 }
 
 /**
@@ -380,7 +403,11 @@ describe('sin propuesta pero con turno: YA_CONFIRMADO', () => {
     // así que nadie puede ver el turno de otro.
     await prepararYConfirmar();
 
-    const devuelta = await confirmarTurno(prisma, contexto({ propuesta: null, clienteId: 'otro' }));
+    const devuelta = await confirmarTurno(
+      prisma,
+      contexto({ propuesta: null, clienteId: 'otro' }),
+      espejoFalso().puertos,
+    );
 
     expect(devuelta.resultado).toBe('SIN_PROPUESTA');
   });
@@ -623,6 +650,7 @@ describe('el horario se ocupó entre el resumen y el sí (RF-3.4)', () => {
     const salida = await confirmarTurno(
       sinVerLaOcupacionUnaVez(),
       contexto({ clienteId: ids.conocido, conversacionId: ids.conversacionConocido }),
+      espejoFalso().puertos,
     );
 
     expect(salida.resultado).toBe('SLOT_OCUPADO');
@@ -639,6 +667,7 @@ describe('el horario se ocupó entre el resumen y el sí (RF-3.4)', () => {
     const salida = await confirmarTurno(
       sinVerLaOcupacionUnaVez(),
       contexto({ clienteId: ids.conocido, conversacionId: ids.conversacionConocido }),
+      espejoFalso().puertos,
     );
 
     if (salida.resultado !== 'SLOT_OCUPADO') throw new Error('se esperaba SLOT_OCUPADO');
@@ -704,5 +733,47 @@ describe('el horario dejó de ser válido entre el resumen y el sí', () => {
 
     expect(salida.resultado).toBe('SERVICIO_INEXISTENTE');
     expect(await prisma.turno.count({ where: { barberiaId: ids.otra } })).toBe(0);
+  });
+});
+
+describe('el espejo del calendario (C17, D10)', () => {
+  prueba('una confirmación ok encola el job con el id del turno que devolvió', async () => {
+    const espejo = espejoFalso();
+
+    const salida = await confirmar({}, espejo.puertos);
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(espejo.encolados).toEqual([salida.turno.id]);
+  });
+
+  prueba('lo que no se agendó no se encola', async () => {
+    const espejo = espejoFalso();
+
+    const salida = await confirmar(
+      { propuesta: propuestaDe({ expiraEn: new Date(AHORA.getTime() - 1000) }) },
+      espejo.puertos,
+    );
+
+    expect(salida.resultado).toBe('PROPUESTA_VENCIDA');
+    expect(espejo.encolados).toEqual([]);
+  });
+
+  prueba('si el encolado falla, el turno sigue agendado y confirmado (D10)', async () => {
+    // El turno **ya está en la base**: contestarle "no se pudo" a un cliente que
+    // tiene el turno agendado es el peor de los dos errores, porque vuelve a
+    // sacar otro. Es el mismo criterio de D10 aplicado a Redis en vez de a
+    // Google.
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const espejo = espejoFalso(async () => {
+      throw new Error('Redis no contesta');
+    });
+
+    const salida = await confirmar({}, espejo.puertos);
+
+    expect(salida.resultado).toBe('ok');
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(1);
+    expect(registro).toHaveBeenCalledTimes(1);
+    expect(String(registro.mock.calls[0]?.[0])).toContain('[calendario]');
+    registro.mockRestore();
   });
 });

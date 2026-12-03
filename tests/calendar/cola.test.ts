@@ -4,10 +4,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { conexionParaCola, redis } from '../../src/db/redis';
 import {
   NOMBRE_COLA_CALENDARIO,
+  NOMBRE_JOB_CREAR,
   NOMBRE_JOB_SINCRONIZAR,
   PREFIJO_REPETIBLE,
   cerrarColaCalendario,
   colaCalendario,
+  datosDeCreacion,
+  datosDeSincronizacion,
+  encolarCreacion,
   encolarSincronizacion,
   registrarRepetibles,
 } from '../../src/calendar/cola';
@@ -27,6 +31,7 @@ import {
 let hayRedis = false;
 
 const BARBERIA = 'c14-brb';
+const TURNO = 'c17-trn-0001';
 
 /**
  * Las claves se arman acá a mano y no se importan: así un cambio del nombre de
@@ -401,6 +406,104 @@ describe('cola.ts', () => {
       ).rejects.toThrow(new RegExp(BARBERIA));
 
       expect(await repetibles()).toEqual([]);
+    });
+  });
+
+  describe('el job `crear` (C17)', () => {
+    pruebaConRedis('queda visible en Redis con el turno adentro', async () => {
+      await encolarCreacion(TURNO);
+
+      const [job, ...resto] = await enLaCola();
+      expect(resto).toEqual([]);
+      // El nombre va literal, como el de sincronizar: es lo que ve el worker y
+      // cualquier panel de BullMQ.
+      expect(job.name).toBe('crear');
+      expect(NOMBRE_JOB_CREAR).toBe('crear');
+      expect(job.data).toEqual({ turnoId: TURNO });
+    });
+
+    pruebaConRedis('el turno y nada más: ni el cuerpo del evento ni el calendario', async () => {
+      // El cuerpo se arma cuando el job corre, leyendo la fila: un cuerpo
+      // copiado en Redis sería un título viejo el día que el nombre llegue
+      // (C18), y el calendario de escritura sale de la barbería (RNF-3).
+      await encolarCreacion(TURNO);
+
+      const [job] = await enLaCola();
+      expect(Object.keys(job.data)).toEqual(['turnoId']);
+    });
+
+    pruebaConRedis('hereda los tres intentos y el backoff de la cola (RF-2.6)', async () => {
+      // Acá el reintento es lo único que salva la escritura: a diferencia de la
+      // relectura, no hay un ciclo periódico que vuelva a intentarlo solo.
+      await encolarCreacion(TURNO);
+
+      const [job] = await enLaCola();
+      expect(job.opts.attempts).toBe(3);
+      expect(job.opts.backoff).toEqual({ type: 'exponential', delay: 2000 });
+    });
+
+    pruebaConRedis(
+      'un worker de verdad lo recibe con el turno adentro',
+      async () => {
+        const conexion = conexionParaCola();
+        let recibido: unknown;
+        let nombre: string | undefined;
+        const worker = new Worker(
+          NOMBRE_COLA_CALENDARIO,
+          async (job) => {
+            recibido = job.data;
+            nombre = job.name;
+          },
+          { connection: conexion },
+        );
+        const procesado = new Promise<void>((resolver, rechazar) => {
+          worker.on('completed', () => resolver());
+          worker.on('failed', (_job, error) => rechazar(error));
+        });
+
+        await encolarCreacion(TURNO);
+        await procesado;
+
+        expect(recibido).toEqual({ turnoId: TURNO });
+        expect(nombre).toBe('crear');
+        await worker.close();
+        await conexion.quit();
+      },
+      20_000,
+    );
+
+    pruebaConRedis('los dos nombres conviven en la misma cola', async () => {
+      await encolarSincronizacion(BARBERIA);
+      await encolarCreacion(TURNO);
+
+      const nombres = (await enLaCola()).map((job) => job.name).sort();
+      expect(nombres).toEqual(['crear', 'sincronizar']);
+    });
+  });
+
+  describe('los lectores de la unión', () => {
+    // La cola lleva dos tipos de job y va a llevar cuatro. El nombre dice qué
+    // forma tiene el `data`, y si no coinciden lo que corresponde es tirar: un
+    // `undefined` colado adelante haría una lectura de la base con `id:
+    // undefined`, que en Prisma no falla donde se entiende.
+    it('el de creación devuelve el turno cuando la forma es la correcta', () => {
+      expect(datosDeCreacion({ turnoId: TURNO })).toEqual({ turnoId: TURNO });
+    });
+
+    it('el de sincronización devuelve la barbería', () => {
+      expect(datosDeSincronizacion({ barberiaId: BARBERIA })).toEqual({ barberiaId: BARBERIA });
+    });
+
+    it('el de creación tira si el job no trae turnoId, y nombra el job', () => {
+      expect(() => datosDeCreacion({ barberiaId: BARBERIA })).toThrow(/crear/);
+    });
+
+    it('el de sincronización tira si el job no trae barberiaId', () => {
+      expect(() => datosDeSincronizacion({ turnoId: TURNO })).toThrow(/sincronizar/);
+    });
+
+    it('y tiran también con un turnoId vacío, que no es un id', () => {
+      expect(() => datosDeCreacion({ turnoId: '' })).toThrow(/crear/);
     });
   });
 });

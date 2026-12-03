@@ -1,0 +1,335 @@
+import 'dotenv/config';
+import { PrismaClient } from '@prisma/client';
+import type { calendar_v3 } from 'googleapis';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { CLAVE_DE_LA_MARCA_PROPIA } from '../../src/calendar/evento';
+import { MARGEN_DE_BUSQUEDA_DIAS, crearEventoDelTurno } from '../../src/calendar/escribir';
+import { ErrorDeGoogleCalendar, type ClienteDeCalendario } from '../../src/calendar/google.client';
+
+/**
+ * El job `crear`: de un turno confirmado a un evento en el calendario del
+ * barbero (RF-2.1, RF-2.6, D10).
+ *
+ * Va contra Postgres de verdad y no contra un doble, por lo mismo que
+ * `sincronizar.test.ts`: lo que se prueba es que el `select` traiga **todo lo
+ * que el cuerpo del evento necesita** y que la columna `googleEventId` quede
+ * escrita. Un Prisma falso probaría el falso: un nombre de campo equivocado en
+ * el `select` pasaría los tests y fallaría en producción. Google, en cambio, es
+ * un doble: ningún test de la suite habla con la API.
+ *
+ * Los datos son propios —dos barberías de prueba con prefijo, que se borran al
+ * final— y no se toca ninguna fila del piloto.
+ */
+const prisma = new PrismaClient();
+let hayBase = false;
+
+const FUNES = 'America/Argentina/Cordoba';
+const DIA_MS = 24 * 60 * 60 * 1000;
+
+/** Un martes de 2027 a las 10:00 de Funes: lejos de cualquier dato real. */
+const INICIO = new Date('2027-05-04T13:00:00.000Z');
+/** Cincuenta minutos: el fin real del servicio, que no es inicio + 40. */
+const FIN = new Date('2027-05-04T13:50:00.000Z');
+
+const CAL_ESCRITURA = 'barbero@gmail.com';
+const EVENTO_NUEVO = 'evt-recien-creado';
+
+const PREFIJO = 'test-escribir-';
+const marca = `${PREFIJO}${Date.now()}`;
+const ids = { barberia: '', sinCalendario: '', cliente: '', servicio: '', servicioSin: '' };
+
+type Listar = ClienteDeCalendario['listarEventos'];
+type Crear = ClienteDeCalendario['crearEvento'];
+
+/** El doble, con el tipo de cada mock conservado: hay tests que miran sus llamadas. */
+interface CalendarioFalso extends ClienteDeCalendario {
+  listarEventos: Mock<Listar>;
+  crearEvento: Mock<Crear>;
+}
+
+function calendarioFalso(
+  opciones: { encontrados?: calendar_v3.Schema$Event[]; alCrear?: Crear } = {},
+): CalendarioFalso {
+  return {
+    listarEventos: vi.fn<Listar>(async () => opciones.encontrados ?? []),
+    crearEvento: vi.fn<Crear>(opciones.alCrear ?? (async () => EVENTO_NUEVO)),
+    actualizarEvento: async () => undefined,
+    borrarEvento: async () => undefined,
+  };
+}
+
+async function nuevoTurno(
+  cambios: {
+    barberiaId?: string;
+    servicioId?: string;
+    estado?: 'confirmado' | 'cancelado';
+    googleEventId?: string | null;
+    nombreTercero?: string | null;
+  } = {},
+): Promise<string> {
+  const turno = await prisma.turno.create({
+    data: {
+      barberiaId: cambios.barberiaId ?? ids.barberia,
+      clienteId: ids.cliente,
+      servicioId: cambios.servicioId ?? ids.servicio,
+      inicio: INICIO,
+      fin: FIN,
+      precio: 12000,
+      estado: cambios.estado ?? 'confirmado',
+      googleEventId: cambios.googleEventId ?? null,
+      nombreTercero: cambios.nombreTercero ?? null,
+    },
+    select: { id: true },
+  });
+
+  return turno.id;
+}
+
+function eventoConMarca(turnoId: string, id: string | null): calendar_v3.Schema$Event {
+  return {
+    ...(id === null ? {} : { id }),
+    summary: 'Corte de pelo — Mateo',
+    extendedProperties: { private: { [CLAVE_DE_LA_MARCA_PROPIA]: turnoId } },
+  };
+}
+
+async function guardado(turnoId: string): Promise<string | null> {
+  const turno = await prisma.turno.findUniqueOrThrow({
+    where: { id: turnoId },
+    select: { googleEventId: true },
+  });
+
+  return turno.googleEventId;
+}
+
+async function borrarBarberias(barberias: string[]) {
+  if (barberias.length === 0) return;
+  const where = { barberiaId: { in: barberias } };
+  await prisma.bloqueOcupado.deleteMany({ where });
+  await prisma.turno.deleteMany({ where });
+  await prisma.cliente.deleteMany({ where });
+  await prisma.servicio.deleteMany({ where });
+  await prisma.barberia.deleteMany({ where: { id: { in: barberias } } });
+}
+
+describe('crearEventoDelTurno', () => {
+  beforeAll(async () => {
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      hayBase = true;
+    } catch {
+      return; // Sin base: cada test se saltea solo.
+    }
+
+    const viejas = await prisma.barberia.findMany({
+      where: { telefono: { startsWith: PREFIJO } },
+      select: { id: true },
+    });
+    await borrarBarberias(viejas.map((barberia) => barberia.id));
+
+    const nueva = (nombre: string, escritura: string | null) =>
+      prisma.barberia.create({
+        data: {
+          nombre,
+          telefono: `${marca}-${nombre}`,
+          whatsappPhoneNumberId: `${marca}-${nombre}`,
+          telefonoAdmin: `${marca}-admin`,
+          direccion: 'Funes',
+          zonaHoraria: FUNES,
+          googleCalendarEscritura: escritura,
+        },
+        select: { id: true },
+      });
+
+    ids.barberia = (await nueva('principal', CAL_ESCRITURA)).id;
+    // El piloto hasta C22: la columna en null, que es lo que hace que el job
+    // tenga que ser un no-op y no un fallo.
+    ids.sinCalendario = (await nueva('sin-calendario', null)).id;
+
+    ids.cliente = (
+      await prisma.cliente.create({
+        data: { barberiaId: ids.barberia, telefono: '+5493415550001', nombre: 'Mateo' },
+        select: { id: true },
+      })
+    ).id;
+
+    const servicio = (barberiaId: string) =>
+      prisma.servicio.create({
+        data: {
+          barberiaId,
+          nombre: 'Corte de pelo',
+          nombreCorto: 'Corte',
+          categoria: 'Cortes de pelo',
+          precio: 12000,
+          duracionMin: 50,
+          bloques: 2,
+        },
+        select: { id: true },
+      });
+
+    ids.servicio = (await servicio(ids.barberia)).id;
+    ids.servicioSin = (await servicio(ids.sinCalendario)).id;
+  });
+
+  beforeEach(async () => {
+    if (!hayBase) return;
+    await prisma.turno.deleteMany({
+      where: { barberiaId: { in: [ids.barberia, ids.sinCalendario] } },
+    });
+  });
+
+  afterAll(async () => {
+    if (hayBase) {
+      await borrarBarberias([ids.barberia, ids.sinCalendario].filter((id) => id !== ''));
+    }
+    await prisma.$disconnect().catch(() => undefined);
+  });
+
+  function pruebaConBase(nombre: string, fn: () => Promise<void>) {
+    it(nombre, async (ctx) => {
+      if (!hayBase) ctx.skip('no hay base: levantala con `docker compose up -d`');
+      await fn();
+    });
+  }
+
+  pruebaConBase('escribe el evento y guarda el id en el turno (RF-2.1)', async () => {
+    const turnoId = await nuevoTurno();
+    const calendario = calendarioFalso();
+
+    const resultado = await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+    expect(resultado).toEqual({ escrito: 'nuevo', eventId: EVENTO_NUEVO });
+    expect(calendario.crearEvento).toHaveBeenCalledTimes(1);
+    expect(calendario.crearEvento.mock.calls[0][0].calendarId).toBe(CAL_ESCRITURA);
+    expect(await guardado(turnoId)).toBe(EVENTO_NUEVO);
+  });
+
+  pruebaConBase(
+    'el cuerpo sale completo: el select trae el teléfono y el nombre del servicio (RF-2.2)',
+    async () => {
+      const turnoId = await nuevoTurno();
+      const calendario = calendarioFalso();
+
+      await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      const evento = calendario.crearEvento.mock.calls[0][0].evento;
+
+      expect(evento.summary).toBe('Corte de pelo — Mateo');
+      expect(evento.description).toContain('+5493415550001');
+      expect(evento.start?.dateTime).toBe(INICIO.toISOString());
+      expect(evento.end?.dateTime).toBe(FIN.toISOString());
+      expect(evento.extendedProperties?.private?.[CLAVE_DE_LA_MARCA_PROPIA]).toBe(turnoId);
+    },
+  );
+
+  pruebaConBase('el nombre del tercero llega hasta el título', async () => {
+    const turnoId = await nuevoTurno({ nombreTercero: 'Juan' });
+    const calendario = calendarioFalso();
+
+    await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+    const evento = calendario.crearEvento.mock.calls[0][0].evento;
+
+    expect(evento.summary).toBe('Corte de pelo — Juan');
+  });
+
+  pruebaConBase('un turno que ya tiene su evento no vuelve a llamar a Google', async () => {
+    const turnoId = await nuevoTurno({ googleEventId: 'evt-de-antes' });
+    const calendario = calendarioFalso();
+
+    const resultado = await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+    expect(resultado).toEqual({ escrito: 'no', motivo: 'ya-tenia-el-id' });
+    expect(calendario.listarEventos).not.toHaveBeenCalled();
+    expect(calendario.crearEvento).not.toHaveBeenCalled();
+    expect(await guardado(turnoId)).toBe('evt-de-antes');
+  });
+
+  pruebaConBase('un turno cancelado no deja un evento fantasma', async () => {
+    const turnoId = await nuevoTurno({ estado: 'cancelado' });
+    const calendario = calendarioFalso();
+
+    const resultado = await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+    expect(resultado).toEqual({ escrito: 'no', motivo: 'turno-no-confirmado' });
+    expect(calendario.crearEvento).not.toHaveBeenCalled();
+    expect(await guardado(turnoId)).toBeNull();
+  });
+
+  pruebaConBase('sin calendario de escritura es un no-op y no toca la base (C22)', async () => {
+    const turnoId = await nuevoTurno({
+      barberiaId: ids.sinCalendario,
+      servicioId: ids.servicioSin,
+    });
+    const calendario = calendarioFalso();
+
+    const resultado = await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+    expect(resultado).toEqual({ escrito: 'no', motivo: 'sin-calendario-de-escritura' });
+    expect(calendario.listarEventos).not.toHaveBeenCalled();
+    expect(calendario.crearEvento).not.toHaveBeenCalled();
+    expect(await guardado(turnoId)).toBeNull();
+  });
+
+  pruebaConBase('el evento que ya estaba se adopta, no se duplica', async () => {
+    const turnoId = await nuevoTurno();
+    const calendario = calendarioFalso();
+    calendario.listarEventos.mockResolvedValue([
+      eventoConMarca(turnoId, 'evt-de-la-vuelta-pasada'),
+    ]);
+
+    const resultado = await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+    expect(resultado).toEqual({ escrito: 'ya-estaba', eventId: 'evt-de-la-vuelta-pasada' });
+    expect(calendario.crearEvento).not.toHaveBeenCalled();
+    expect(await guardado(turnoId)).toBe('evt-de-la-vuelta-pasada');
+  });
+
+  pruebaConBase('la búsqueda va por la marca del turno y con margen de un día', async () => {
+    const turnoId = await nuevoTurno();
+    const calendario = calendarioFalso();
+
+    await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+    const pedido = calendario.listarEventos.mock.calls[0][0];
+
+    expect(pedido.calendarId).toBe(CAL_ESCRITURA);
+    expect(pedido.propiedadPrivada).toBe(`${CLAVE_DE_LA_MARCA_PROPIA}=${turnoId}`);
+    expect(MARGEN_DE_BUSQUEDA_DIAS).toBe(1);
+    expect(pedido.desde.getTime()).toBe(INICIO.getTime() - DIA_MS);
+    expect(pedido.hasta.getTime()).toBe(FIN.getTime() + DIA_MS);
+  });
+
+  pruebaConBase('un evento sin id no se puede adoptar, así que escribe de nuevo', async () => {
+    const turnoId = await nuevoTurno();
+    const calendario = calendarioFalso({ encontrados: [eventoConMarca(turnoId, null)] });
+
+    const resultado = await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+    expect(resultado).toEqual({ escrito: 'nuevo', eventId: EVENTO_NUEVO });
+    expect(await guardado(turnoId)).toBe(EVENTO_NUEVO);
+  });
+
+  pruebaConBase('un turno que ya no existe tira, y el job queda en los fallidos', async () => {
+    const calendario = calendarioFalso();
+
+    await expect(
+      crearEventoDelTurno({ db: prisma, calendario }, { turnoId: 'no-existe' }),
+    ).rejects.toThrow();
+    expect(calendario.crearEvento).not.toHaveBeenCalled();
+  });
+
+  pruebaConBase('lo que tira Google se propaga y la columna queda en null (RF-2.6)', async () => {
+    const turnoId = await nuevoTurno();
+    const calendario = calendarioFalso({
+      alCrear: async () => {
+        throw new ErrorDeGoogleCalendar('no se pudo crear el evento [503]: Service Unavailable');
+      },
+    });
+
+    await expect(
+      crearEventoDelTurno({ db: prisma, calendario }, { turnoId }),
+    ).rejects.toBeInstanceOf(ErrorDeGoogleCalendar);
+    expect(await guardado(turnoId)).toBeNull();
+  });
+});

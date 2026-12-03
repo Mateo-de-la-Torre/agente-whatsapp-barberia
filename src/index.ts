@@ -2,8 +2,9 @@ import express from 'express';
 import { crearAgenteDeClaude, crearClienteDelSdk } from './agent/claude.client';
 import { leerDatosDeLaBarberia } from './agent/datos';
 import { crearEjecutor } from './agent/executors';
-import { cerrarColaCalendario, registrarRepetibles } from './calendar/cola';
+import { cerrarColaCalendario, encolarCreacion, registrarRepetibles } from './calendar/cola';
 import { crearClienteDeCalendario, crearEventosDeGoogle } from './calendar/google.client';
+import { crearEventoDelTurno } from './calendar/escribir';
 import { sincronizarCalendario } from './calendar/sincronizar';
 import { cerrarWorkerCalendario, crearWorkerCalendario } from './calendar/worker';
 import { env } from './config/env';
@@ -112,7 +113,7 @@ async function correrCiclo(
     {
       db: prisma,
       agente,
-      ejecutar: crearEjecutor(prisma),
+      ejecutar: crearEjecutor(prisma, { espejo: { encolarCreacion } }),
       // Ya no hay maniquíes: la respuesta sale por la Cloud API (T44). Se arma
       // por ciclo y no una sola vez como el agente, porque el número desde el
       // que se manda es el de **esta** barbería; es un closure sobre `fetch`, no
@@ -163,6 +164,7 @@ crearWorkerCalendario({
   // necesita además la base y el cliente de Google. El worker recibe una
   // función y no sabe de ninguna de las dos cosas.
   sincronizar: (args) => sincronizarCalendario({ db: prisma, calendario }, args),
+  crearEvento: (args) => crearEventoDelTurno({ db: prisma, calendario }, args),
 });
 
 /**

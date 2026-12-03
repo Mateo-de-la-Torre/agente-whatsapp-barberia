@@ -26,6 +26,15 @@ export const NOMBRE_COLA_CALENDARIO = 'calendario';
 export const NOMBRE_JOB_SINCRONIZAR = 'sincronizar';
 
 /**
+ * El job del espejo: "escribí el evento de este turno" (C17, RF-2.1).
+ *
+ * El primero de los tres de la escritura; `actualizar` y `borrar` son C18 y
+ * C19. Que la cola lleve varios nombres es justamente para lo que BullMQ los
+ * tiene.
+ */
+export const NOMBRE_JOB_CREAR = 'crear';
+
+/**
  * Lo que viaja en el job: **de qué barbería** hay que releer el calendario, y
  * nada más.
  *
@@ -42,6 +51,69 @@ export const NOMBRE_JOB_SINCRONIZAR = 'sincronizar';
  */
 export interface JobDeSincronizacion {
   barberiaId: string;
+}
+
+/**
+ * Lo que viaja en el job de creación: **de qué turno**, y nada más.
+ *
+ * No viaja el cuerpo del evento. Se arma cuando el job corre, leyendo la fila:
+ * un cuerpo copiado en Redis sería un título viejo el día que el nombre del
+ * cliente llegue (C18) y un dato que se puede contradecir con la base. Tampoco
+ * viaja el calendario de escritura, que sale de la barbería (RNF-3).
+ */
+export interface JobDeCreacion {
+  turnoId: string;
+}
+
+/**
+ * Todo lo que esta cola sabe llevar. Es el único lugar donde los nombres de job
+ * se juntan, así que abrirlo es lo que obliga a decidir, en el worker, qué hacer
+ * con cada uno.
+ */
+export type JobDelCalendario = JobDeSincronizacion | JobDeCreacion;
+
+/**
+ * El nombre del job dice qué forma tiene su `data`, y estos dos lo verifican
+ * antes de usarlo.
+ *
+ * Hace falta porque el `data` viene de Redis: un job escrito por una versión
+ * vieja, o a mano, puede traer otra cosa. Sin esto, un `turnoId` ausente se
+ * colaría como `undefined` hasta la consulta —`findUniqueOrThrow` con `id:
+ * undefined` no falla donde se entiende— y el job quedaría fallando por un
+ * motivo que no es el real.
+ */
+function campoDeTexto(datos: JobDelCalendario, campo: string): string | undefined {
+  // El `data` de un job es JSON parseado: su tipo es una promesa nuestra, no un
+  // hecho, así que acá se lo trata como lo que es antes de confiar en él.
+  const valor = (datos as unknown as Record<string, unknown> | null | undefined)?.[campo];
+
+  return typeof valor === 'string' && valor !== '' ? valor : undefined;
+}
+
+export function datosDeCreacion(datos: JobDelCalendario): JobDeCreacion {
+  const turnoId = campoDeTexto(datos, 'turnoId');
+
+  if (turnoId === undefined) {
+    throw new Error(
+      `Un job \`${NOMBRE_JOB_CREAR}\` sin turnoId: ${JSON.stringify(datos)}. ` +
+        'El job queda en los fallidos.',
+    );
+  }
+
+  return { turnoId };
+}
+
+export function datosDeSincronizacion(datos: JobDelCalendario): JobDeSincronizacion {
+  const barberiaId = campoDeTexto(datos, 'barberiaId');
+
+  if (barberiaId === undefined) {
+    throw new Error(
+      `Un job \`${NOMBRE_JOB_SINCRONIZAR}\` sin barberiaId: ${JSON.stringify(datos)}. ` +
+        'El job queda en los fallidos.',
+    );
+  }
+
+  return { barberiaId };
 }
 
 /**
@@ -89,14 +161,14 @@ const RETENCION: JobsOptions = {
  * que importar este archivo conecte a Redis. Es la lección medida de
  * `inbox.queue.ts`.
  */
-let abierta: { cola: Queue<JobDeSincronizacion>; conexion: Redis } | undefined;
+let abierta: { cola: Queue<JobDelCalendario>; conexion: Redis } | undefined;
 
-export function colaCalendario(): Queue<JobDeSincronizacion> {
+export function colaCalendario(): Queue<JobDelCalendario> {
   if (abierta === undefined) {
     const conexion = conexionParaCola();
     abierta = {
       conexion,
-      cola: new Queue<JobDeSincronizacion>(NOMBRE_COLA_CALENDARIO, {
+      cola: new Queue<JobDelCalendario>(NOMBRE_COLA_CALENDARIO, {
         connection: conexion,
         defaultJobOptions: { ...REINTENTOS, ...RETENCION },
       }),
@@ -115,6 +187,22 @@ export function colaCalendario(): Queue<JobDeSincronizacion> {
  */
 export async function encolarSincronizacion(barberiaId: string): Promise<void> {
   await colaCalendario().add(NOMBRE_JOB_SINCRONIZAR, { barberiaId });
+}
+
+/**
+ * Pide que se escriba el evento de este turno (RF-2.1).
+ *
+ * Lo llama `confirmar-turno.ts` cuando el turno quedó agendado, **afuera de la
+ * transacción y afuera del camino del mensaje** (D10): el cliente recibe su
+ * confirmación sin esperar a Google, y el reintento de la cola es lo que hace
+ * que RF-2.6 no haya que escribirlo.
+ *
+ * Sin `delay`: el criterio de la spec es que el evento aparezca en menos de un
+ * minuto, y un job de éstos corre en milisegundos. La cola está para que el
+ * reintento exista, no para demorar.
+ */
+export async function encolarCreacion(turnoId: string): Promise<void> {
+  await colaCalendario().add(NOMBRE_JOB_CREAR, { turnoId });
 }
 
 /**

@@ -5,12 +5,14 @@ import {
   NOMBRE_JOB_SINCRONIZAR,
   cerrarColaCalendario,
   colaCalendario,
+  encolarCreacion,
   encolarSincronizacion,
   registrarRepetibles,
 } from '../../src/calendar/cola';
 import {
   cerrarWorkerCalendario,
   crearWorkerCalendario,
+  manejarCreacion,
   manejarSincronizacion,
   type PuertosDelCalendario,
 } from '../../src/calendar/worker';
@@ -30,6 +32,8 @@ import { redis } from '../../src/db/redis';
 let hayRedis = false;
 
 const BARBERIA = 'c14w-brb';
+const TURNO = 'c17w-trn-0001';
+const EVENTO = 'evt-escrito';
 const DIEZ_MINUTOS_MS = 10 * 60 * 1000;
 
 function resumen(cuentas: Partial<ResultadoDeSincronizacion> = {}): ResultadoDeSincronizacion {
@@ -48,14 +52,23 @@ function resumen(cuentas: Partial<ResultadoDeSincronizacion> = {}): ResultadoDeS
 }
 
 type Sincronizar = PuertosDelCalendario['sincronizar'];
+type CrearEvento = PuertosDelCalendario['crearEvento'];
 
 /** El doble, con el tipo del mock conservado: hay tests que miran sus llamadas. */
 function sincronizacionFalsa() {
   return vi.fn<Sincronizar>(async () => resumen());
 }
 
-function puertos(sincronizar: Sincronizar = sincronizacionFalsa()): PuertosDelCalendario {
-  return { sincronizar };
+/** El otro doble: la escritura del espejo, que tampoco es asunto de este archivo. */
+function creacionFalsa() {
+  return vi.fn<CrearEvento>(async () => ({ escrito: 'nuevo', eventId: EVENTO }));
+}
+
+function puertos(
+  sincronizar: Sincronizar = sincronizacionFalsa(),
+  crearEvento: CrearEvento = creacionFalsa(),
+): PuertosDelCalendario {
+  return { sincronizar, crearEvento };
 }
 
 /** El instante con el que se llamó al ciclo, que es lo que varios tests afirman. */
@@ -218,11 +231,12 @@ describe('worker.ts', () => {
     pruebaConRedis(
       'un nombre de job que el worker no conoce falla, y el mensaje lo nombra',
       async () => {
-        // En esta cola van a vivir `crear`, `actualizar` y `borrar` (C17-C19). Un
-        // worker que ignorara en silencio el nombre que no conoce haría que esos
-        // jobs no corran nunca y nada lo diría: tirar los deja en los fallidos.
+        // Quedan `actualizar` y `borrar` (C18 y C19). Un worker que ignorara en
+        // silencio el nombre que no conoce haría que esos jobs no corran nunca y
+        // nada lo diría: tirar los deja en los fallidos.
         const sincronizar = sincronizacionFalsa();
-        const worker = crearWorkerCalendario(puertos(sincronizar));
+        const crearEvento = creacionFalsa();
+        const worker = crearWorkerCalendario(puertos(sincronizar, crearEvento));
         // Se esperan los **dos** desenlaces y no solo el fallo: un worker que
         // ignore el nombre desconocido termina el job bien, y así este test se
         // cae enseguida en vez de agotar su tiempo.
@@ -233,15 +247,18 @@ describe('worker.ts', () => {
           worker.on('completed', () => resolver({ estado: 'listo', mensaje: '' }));
         });
 
-        // El job va con los datos del de sincronización porque la cola está
-        // tipada con ellos: lo que se prueba es el **nombre**, y que el día que
-        // C17 agregue el suyo el tipo del job tenga que abrirse es correcto.
-        await colaCalendario().add('crear', { barberiaId: BARBERIA });
+        // El nombre tiene que ser uno que **de verdad** no exista: hasta C17 acá
+        // decía `crear`, y el día que `crear` se implementó este test pasó a
+        // ejercitar esa rama con el `data` equivocado en vez del nombre
+        // desconocido. Lo cambió el mutante del lector, que lo tiró abajo. Ahora
+        // va `actualizar`, que es de C18.
+        await colaCalendario().add('actualizar', { turnoId: TURNO });
 
         const { estado, mensaje } = await desenlace;
         expect(estado).toBe('fallo');
-        expect(mensaje).toMatch(/crear/);
+        expect(mensaje).toMatch(/actualizar/);
         expect(sincronizar).not.toHaveBeenCalled();
+        expect(crearEvento).not.toHaveBeenCalled();
       },
       20_000,
     );
@@ -325,5 +342,69 @@ describe('worker.ts', () => {
 
       await expect(cerrarWorkerCalendario()).resolves.toBeUndefined();
     });
+  });
+
+  describe('un evento del espejo (C17)', () => {
+    it('escribe el evento del turno del job', async () => {
+      const crearEvento = creacionFalsa();
+
+      await manejarCreacion(TURNO, puertos(sincronizacionFalsa(), crearEvento));
+
+      expect(crearEvento).toHaveBeenCalledTimes(1);
+      expect(crearEvento).toHaveBeenCalledWith({ turnoId: TURNO });
+    });
+
+    it('registra lo que pasó: es lo único que dice si el espejo funciona', async () => {
+      const registro = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await manejarCreacion(TURNO, puertos());
+
+      expect(registro).toHaveBeenCalledTimes(1);
+      const linea = String(registro.mock.calls[0]?.[0]);
+      expect(linea).toContain(TURNO);
+      expect(linea).toContain(EVENTO);
+    });
+
+    it('y también cuando no escribió nada, con el motivo adentro', async () => {
+      // El piloto hasta C22: sin calendario de escritura el job es un no-op, y
+      // un no-op callado sería indistinguible de un espejo que funciona.
+      const registro = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const crearEvento = vi.fn<CrearEvento>(async () => ({
+        escrito: 'no',
+        motivo: 'sin-calendario-de-escritura',
+      }));
+
+      await manejarCreacion(TURNO, puertos(sincronizacionFalsa(), crearEvento));
+
+      const linea = String(registro.mock.calls[0]?.[0]);
+      expect(linea).toContain('sin-calendario-de-escritura');
+    });
+
+    it('lo que tira la escritura se propaga: el job tiene que quedar en los fallidos', async () => {
+      const crearEvento = vi.fn<CrearEvento>(async () => {
+        throw new Error('Google no contesta');
+      });
+
+      await expect(
+        manejarCreacion(TURNO, puertos(sincronizacionFalsa(), crearEvento)),
+      ).rejects.toThrow('Google no contesta');
+    });
+
+    pruebaConRedis(
+      'el circuito completo: encolarCreacion lo hace correr (RF-2.1)',
+      async () => {
+        const crearEvento = creacionFalsa();
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        crearWorkerCalendario(puertos(sincronizacionFalsa(), crearEvento));
+
+        await encolarCreacion(TURNO);
+
+        await vi.waitFor(() => expect(crearEvento).toHaveBeenCalledWith({ turnoId: TURNO }), {
+          timeout: 10_000,
+          interval: 50,
+        });
+      },
+      20_000,
+    );
   });
 });

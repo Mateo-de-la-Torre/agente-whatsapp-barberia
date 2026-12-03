@@ -1,7 +1,15 @@
 import { Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { conexionParaCola } from '../db/redis';
-import { NOMBRE_COLA_CALENDARIO, NOMBRE_JOB_SINCRONIZAR, type JobDeSincronizacion } from './cola';
+import {
+  NOMBRE_COLA_CALENDARIO,
+  NOMBRE_JOB_CREAR,
+  NOMBRE_JOB_SINCRONIZAR,
+  datosDeCreacion,
+  datosDeSincronizacion,
+  type JobDelCalendario,
+} from './cola';
+import type { ResultadoDeCreacion } from './escribir';
 import type { ResultadoDeSincronizacion } from './sincronizar';
 
 /**
@@ -22,6 +30,8 @@ import type { ResultadoDeSincronizacion } from './sincronizar';
 export interface PuertosDelCalendario {
   /** Un ciclo de relectura (C11) para esta barbería. */
   sincronizar: (args: { barberiaId: string; ahora: Date }) => Promise<ResultadoDeSincronizacion>;
+  /** El evento del espejo para este turno (C17). */
+  crearEvento: (args: { turnoId: string }) => Promise<ResultadoDeCreacion>;
 }
 
 /**
@@ -61,30 +71,62 @@ export async function manejarSincronizacion(
 }
 
 /**
+ * Escribe el evento de un turno y **registra lo que pasó**.
+ *
+ * El renglón es lo mismo que el del ciclo y por el mismo motivo: es lo único que
+ * dice si el espejo está funcionando. Y se registra también cuando **no** se
+ * escribió nada, con el motivo: hasta C22 el piloto no tiene calendario de
+ * escritura y el job es un no-op, que callado sería indistinguible de un espejo
+ * que anda.
+ *
+ * Nada se atrapa: lo que tira queda en los fallidos y BullMQ lo reintenta, que
+ * es RF-2.6.
+ */
+export async function manejarCreacion(
+  turnoId: string,
+  puertos: PuertosDelCalendario,
+): Promise<void> {
+  const resultado = await puertos.crearEvento({ turnoId });
+
+  const detalle =
+    resultado.escrito === 'no'
+      ? `no se escribió nada (${resultado.motivo})`
+      : resultado.escrito === 'ya-estaba'
+        ? `el evento ya estaba: ${resultado.eventId}`
+        : `evento escrito: ${resultado.eventId}`;
+
+  console.log(`[calendario] crear ${turnoId}: ${detalle}`);
+}
+
+/**
  * El worker vive mientras vive el proceso, pero se crea **cuando alguien lo
  * pide** y no al importar el módulo: `new Worker()` abre el socket en el
  * constructor y se pone a esperar trabajo sobre la cola, igual que `Queue`
  * (medido en T26). A nivel de módulo, importar este archivo sería ponerse a
  * consumir.
  */
-let abierto: { worker: Worker<JobDeSincronizacion>; conexion: Redis } | undefined;
+let abierto: { worker: Worker<JobDelCalendario>; conexion: Redis } | undefined;
 
-export function crearWorkerCalendario(puertos: PuertosDelCalendario): Worker<JobDeSincronizacion> {
+export function crearWorkerCalendario(puertos: PuertosDelCalendario): Worker<JobDelCalendario> {
   if (abierto === undefined) {
     const conexion = conexionParaCola();
     abierto = {
       conexion,
-      worker: new Worker<JobDeSincronizacion>(
+      worker: new Worker<JobDelCalendario>(
         NOMBRE_COLA_CALENDARIO,
         async (job) => {
           if (job.name === NOMBRE_JOB_SINCRONIZAR) {
-            return manejarSincronizacion(job.data.barberiaId, puertos);
+            return manejarSincronizacion(datosDeSincronizacion(job.data).barberiaId, puertos);
           }
 
-          // En esta cola van a vivir `crear`, `actualizar` y `borrar` (C17 a
-          // C19). Ignorar en silencio el nombre que no se conoce haría que esos
-          // jobs no corran nunca y que nada lo diga: tirar los deja en los
-          // fallidos, con el nombre adentro del mensaje.
+          if (job.name === NOMBRE_JOB_CREAR) {
+            return manejarCreacion(datosDeCreacion(job.data).turnoId, puertos);
+          }
+
+          // Faltan `actualizar` y `borrar` (C18 y C19). Ignorar en silencio el
+          // nombre que no se conoce haría que esos jobs no corran nunca y que
+          // nada lo diga: tirar los deja en los fallidos, con el nombre adentro
+          // del mensaje.
           throw new Error(
             `El worker del calendario no sabe hacer \`${job.name}\`: el job queda en los fallidos.`,
           );

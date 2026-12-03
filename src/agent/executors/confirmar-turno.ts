@@ -52,6 +52,20 @@ import {
 
 export type BaseDeConfirmacion = BaseDePreparacion & Pick<PrismaClient, '$transaction'>;
 
+/**
+ * El puerto del espejo (C17, D10).
+ *
+ * Es **obligatorio y no opcional** a propósito: un puerto que se puede olvidar
+ * es un espejo que deja de funcionar en silencio, y lo que se perdería es que el
+ * barbero vea el turno en la única pantalla que abre.
+ *
+ * Lo que entra es la **cola**, no Google: la escritura nunca corre adentro de la
+ * transacción del turno ni en el camino del mensaje (D10, RNF-5, RNF-1).
+ */
+export interface PuertosDelEspejo {
+  encolarCreacion: (turnoId: string) => Promise<void>;
+}
+
 /** El turno agendado, con todo lo que va en la confirmación (RF-3.2, RF-3.3). */
 export interface TurnoConfirmado {
   id: string;
@@ -121,6 +135,7 @@ export interface ContextoConfirmarTurno {
 export async function confirmarTurno(
   db: BaseDeConfirmacion,
   contexto: ContextoConfirmarTurno,
+  puertos: PuertosDelEspejo,
 ): Promise<SalidaConfirmarTurno> {
   const propuesta = contexto.propuesta;
   if (propuesta === null) {
@@ -244,6 +259,17 @@ export async function confirmarTurno(
   // El turno existe: la propuesta ya no es una propuesta. Si quedara, un "dale"
   // posterior intentaría confirmar lo mismo de nuevo.
   await olvidarPropuesta(db, contexto.conversacionId);
+
+  // El espejo del calendario (RF-2.1) va por la cola y **después** de que la
+  // transacción cerró: D10. Y el error se registra en vez de propagarse, porque
+  // el turno **ya está agendado**: contestarle "no se pudo" a un cliente que
+  // tiene su turno es el peor de los dos errores —vuelve a sacar otro—. Lo que
+  // se pierde es el evento de este turno, y hoy nada lo reconcilia después.
+  try {
+    await puertos.encolarCreacion(creado.turno.id);
+  } catch (error) {
+    console.error(`[calendario] no se pudo encolar el evento del turno ${creado.turno.id}:`, error);
+  }
 
   return {
     resultado: 'ok',

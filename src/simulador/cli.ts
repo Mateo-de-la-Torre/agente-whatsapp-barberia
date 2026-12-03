@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { agenteFalso } from '../agent/agente.falso';
 import { crearAgenteDeClaude, crearClienteDelSdk } from '../agent/claude.client';
 import { crearEjecutor } from '../agent/executors';
+import { encolarCreacion } from '../calendar/cola';
 import { leerDatosDeLaBarberia } from '../agent/datos';
 import { leerEnvClaude } from '../config/env.claude';
 import type { Agente } from '../conversation/orchestrator';
@@ -146,7 +147,11 @@ async function conversar(): Promise<void> {
         // y `/lista srv:<id>` tienen que hacer acá lo mismo que en el
         // teléfono, o el simulador mentiría (D16).
         agente: crearAgenteConAtajos(agente),
-        ejecutar: crearEjecutor(prisma),
+        // Encola de verdad: el simulador escribe en la base de verdad, así que
+        // a un turno real le corresponde su evento. Sin un worker arriba el job
+        // espera en la cola, que es lo mismo que le pasa a un turno confirmado
+        // mientras el servidor está reiniciando.
+        ejecutar: crearEjecutor(prisma, { espejo: { encolarCreacion } }),
         enviar: async (destino, mensaje) => {
           console.log(formatearEnviado(destino, mensaje));
         },
