@@ -9,8 +9,11 @@ import { CLAVE_DE_LA_MARCA_PROPIA } from './evento';
  * teléfono y sin servicio: el barbero abre el calendario y no sabe quién viene
  * ni a qué. Acá se escribe lo contrario (RF-2.1, RF-2.2).
  *
- * **Función pura, sin red ni base.** La escriben los tres jobs del espejo
- * —`crear`, `actualizar` y `borrar`, C17 a C19— y lo único que hace es traducir.
+ * **Sin red ni base.** La escriben los tres jobs del espejo —`crear`,
+ * `actualizar` y `borrar`, C17 a C19— y lo único que hace es traducir. Lo único
+ * que hace afuera es un `console.warn` cuando el color cargado no es uno de los
+ * que Google acepta: un color descartado en silencio es justo el silencio que
+ * esta spec aprendió a no dejar pasar.
  *
  * Lo que este cuerpo **no** manda, y es a propósito:
  *
@@ -26,8 +29,9 @@ import { CLAVE_DE_LA_MARCA_PROPIA } from './evento';
  * - **`timeZone`** en `start` y `end`: `toISOString()` ya es RFC3339 con
  *   desplazamiento, que es lo que escribió la medición de D3 y volvió bien. Para
  *   un evento único el campo es opcional y solo cambia algo en las repeticiones.
- * - **`colorId`** (RF-2.8): es C20, junto con elegir qué color va con qué
- *   servicio, que lo decide el barbero.
+ * - **`colorId`** cuando el servicio no tiene ninguno (RF-2.8): un campo
+ *   ausente deja el color por omisión del calendario, que es exactamente lo que
+ *   pasa hoy. Mandarlo en `null` explícito sería otra cosa.
  */
 
 /** Lo único que hace falta de un turno para escribir su evento. */
@@ -37,8 +41,34 @@ export interface TurnoDelEspejo {
   fin: Date;
   nombreTercero: string | null;
   cliente: { nombre: string | null; telefono: string };
-  servicio: { nombre: string };
+  servicio: { nombre: string; colorId: string | null };
 }
+
+/**
+ * Los once colores que `events.insert` acepta en `colorId`, con
+ * `eventLabelVersion: 0` fijado en el cliente (RF-2.8). Con la versión
+ * equivocada el color **se ignora en silencio**: el evento sale sin color y no
+ * hay error.
+ *
+ * Son once ids numéricos en texto —relevados el 2026-11-02, no medidos por
+ * nosotros contra el endpoint `colors`— y entran justo para los ocho servicios
+ * del piloto. Viven acá y no en la base porque no son una regla del negocio
+ * sino el catálogo de Google; **qué color va con qué servicio sí es un dato de
+ * barbería** y vive en `Servicio.colorId` (RNF-3, principio 5).
+ */
+export const COLORES_DE_EVENTO: readonly string[] = [
+  '1',
+  '2',
+  '3',
+  '4',
+  '5',
+  '6',
+  '7',
+  '8',
+  '9',
+  '10',
+  '11',
+];
 
 export const SEPARADOR_DEL_TITULO = ' — ';
 
@@ -112,12 +142,41 @@ export function descripcionDelEvento(turno: TurnoDelEspejo): string {
  * caracteres no falla, desaparece—, así que la clave vive en `evento.ts` con su
  * test de largo y acá se importa.
  */
+/**
+ * El color del servicio, si es uno que Google acepta.
+ *
+ * `Servicio.colorId` es una columna de texto libre, así que puede tener
+ * cargado cualquier cosa. Y un valor que Google no acepta **no es un color que
+ * se pierde**: el `insert` devuelve 400, el job se reintenta tres veces y ese
+ * turno se queda **sin evento**, que es justo lo que el barbero necesita ver. Así
+ * que se descarta el color y el evento se escribe igual, con un aviso que
+ * nombra el servicio y el valor para poder arreglar la fila.
+ *
+ * Vacío o en blanco no avisa: eso no es un valor mal cargado, es la ausencia.
+ */
+function colorUsable(servicio: { nombre: string; colorId: string | null }): string | undefined {
+  const limpio = (servicio.colorId ?? '').trim();
+
+  if (limpio === '') return undefined;
+  if (COLORES_DE_EVENTO.includes(limpio)) return limpio;
+
+  console.warn(
+    `[calendario] el servicio "${servicio.nombre}" tiene cargado un colorId que Google no ` +
+      `acepta: "${limpio}". El evento se escribe sin color (RF-2.8).`,
+  );
+
+  return undefined;
+}
+
 export function cuerpoDelEvento(turno: TurnoDelEspejo): calendar_v3.Schema$Event {
+  const color = colorUsable(turno.servicio);
+
   return {
     summary: tituloDelEvento(turno),
     description: descripcionDelEvento(turno),
     start: { dateTime: turno.inicio.toISOString() },
     end: { dateTime: turno.fin.toISOString() },
     extendedProperties: { private: { [CLAVE_DE_LA_MARCA_PROPIA]: turno.id } },
+    ...(color === undefined ? {} : { colorId: color }),
   };
 }

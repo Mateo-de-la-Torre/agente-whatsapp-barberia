@@ -1,6 +1,6 @@
 # Preguntas abiertas para el barbero
 
-Última actualización: 2026-11-25. Lo ya respondido no vive acá: está aplicado en `datos-barberia.md`, `restricciones-whatsapp.md` y las specs. Las conversaciones con el barbero las maneja el builder (brief: la relación humana queda bajo su control).
+Última actualización: 2026-12-04. Lo ya respondido no vive acá: está aplicado en `datos-barberia.md`, `restricciones-whatsapp.md` y las specs. Las conversaciones con el barbero las maneja el builder (brief: la relación humana queda bajo su control).
 
 ## Abiertas
 
@@ -22,9 +22,38 @@ Salió probando por WhatsApp el 2026-11-19: el builder quiso sacar una tintura *
 **Q7. ¿Sabe que lo que escribe en un evento del calendario lo pueden leer sus clientes?** *(No bloquea el código; decide un requisito de la spec 003.)*
 Estaba resuelto que si un evento bloqueado tiene motivo escrito, el agente se lo comunica al cliente que pida turno ese día. La spec 003 lo **apagó por omisión** (RF-4.2) y pide reconfirmarlo, por dos cosas que cambiaron después: con el two-way de Fresha prendido el calendario se llena de títulos *"Ocupado"* y *"Cita de Fresha"* —que no son un motivo que valga transmitir, y no hay forma confiable de distinguirlos de los que sí lo son—, y ese calendario es también su calendario personal, así que la regla tal como está escrita le manda *"Dentista"* por WhatsApp a un cliente. Lo que hay que preguntarle: si quiere que el motivo salga, y si está dispuesto a escribir esos eventos sabiendo quién los lee. El caso que la regla quería cubrir —*"cerrado por vacaciones"*— sigue siendo bueno y se puede cubrir aparte.
 
+**Q8. ¿Qué color va con qué servicio?** *(No bloquea nada; es el único dato que le falta a RF-2.8, ya implementada.)*
+El color por servicio ya está escrito en el código (C20 de la spec 003): el agente pinta cada evento con el color que tenga cargado el servicio, y **mientras no haya ninguno el evento sale con el color por omisión del calendario, que es exactamente lo que pasa hoy**. Lo que falta es suyo y no nuestro: el mapa servicio → color es un dato de barbería (principio 5), y es lo único de la pantalla de Fresha que todavía no iguala.
+
+Google acepta **once colores** por evento. Los ids son los que van en la base; los nombres son los de la interfaz de Google —no medidos por nosotros contra el endpoint `colors`—:
+
+| id | nombre | id | nombre |
+| --: | :-- | --: | :-- |
+| 1 | Lavanda | 7 | Pavo real (celeste) |
+| 2 | Salvia (verde claro) | 8 | Grafito (gris) |
+| 3 | Uva (violeta) | 9 | Arándano (azul) |
+| 4 | Flamenco (rosa) | 10 | Albahaca (verde) |
+| 5 | Banana (amarillo) | 11 | Tomate (rojo) |
+| 6 | Mandarina (naranja) | | |
+
+Son once para ocho servicios, así que entra uno por servicio y sobran tres. **Propuesta para que diga "dale" o cambie lo que quiera** —agrupada por categoría, y con los dos guiños obvios: las mechas blancas/grises en gris y las rubias en amarillo—:
+
+| Servicio | Color propuesto | id |
+| :-- | :-- | --: |
+| Corte de pelo | Pavo real (celeste) | 7 |
+| Corte de pelo a tijera | Arándano (azul) | 9 |
+| Corte de pelo + barba | Lavanda | 1 |
+| Perfilado y arreglo de barba | Albahaca (verde) | 10 |
+| Afeitado de barba | Salvia (verde claro) | 2 |
+| Global | Tomate (rojo) | 11 |
+| Mechas blancas/grises | Grafito (gris) | 8 |
+| Mechas rubias | Banana (amarillo) | 5 |
+
+Cuando conteste, son ocho `UPDATE` sobre `Servicio.colorId` y nada más: no hace falta tocar código ni volver a desplegar. Y si carga un valor que Google no acepta, el evento se escribe **igual** y sin color, con un aviso en el log: un color mal cargado no puede costarle el evento.
+
 ## Borrador de mensaje
 
-> Che [nombre], me quedaron seis cosas:
+> Che [nombre], me quedaron siete cosas:
 >
 > 1. Cuando alguien te cancela sobre la hora, ¿le cobrás el 50 % en serio o lo dejás pasar? Te lo pregunto porque el bot se lo va a avisar a cada cliente cuando saque turno, y si en la práctica no lo cobrás mejor no decirlo.
 > 2. ¿Cuántos turnos hacés por día más o menos? ¿Y cuál es el peor momento de la semana?
@@ -32,6 +61,7 @@ Estaba resuelto que si un evento bloqueado tiene motivo escrito, el agente se lo
 > 4. ¿Se puede hacer corte y tintura en la misma visita, uno atrás del otro? Son como dos horas en total. Te lo pregunto porque si se puede, el bot lo tiene que poder ofrecer, y si no se puede tiene que saber decirlo —hoy no hace ninguna de las dos—.
 > 5. Para el número nuevo del negocio necesito que compres un chip prepago —de los comunes, no un número por internet, que Meta los rechaza— y que puedas recibir un mensaje con un código una sola vez. Lo pongo a tu nombre y no al mío a propósito: ese número va a quedar agendado en el teléfono de todos tus clientes, así que tiene que ser tuyo pase lo que pase conmigo. ¿La barbería la tenés a tu nombre o por monotributo? Es para saber con qué datos la doy de alta.
 > 6. Una cosa del calendario: cuando bloqueás un día y le ponés un motivo —"vacaciones", "feriado"—, ¿querés que el bot se lo diga al cliente que pida turno ese día? Te lo pregunto porque es el mismo calendario donde tenés tus cosas personales, y si lo prendo, lo que escribas ahí lo va a leer el que pida turno. Por ahora lo dejé apagado: el bot dice que ese día no atendés y nada más.
+> 7. El color por servicio en el Google Calendar ya está hecho, me falta que elijas los colores. Google te da once y tenés ocho servicios, así que entra uno por servicio. Te tiro una propuesta y cambiás lo que quieras: corte celeste, corte a tijera azul, corte+barba lila, perfilado verde, afeitado verde claro, tintura global rojo, mechas blancas gris y mechas rubias amarillo. Si te va, lo cargo y listo; si no, decime cuál querés para cada uno.
 
 ## Ya resueltas
 
@@ -61,4 +91,4 @@ Quedan anotadas para no volver a preguntarlas. El detalle está en los documento
 | Marcar los asistidos | Es lo que más le molesta de Fresha: uno por uno, todas las noches. El agente invierte el valor por omisión (RF-2.5 de la 001b) | spec 001b |
 | Qué cuenta a fin de mes | Turnos realizados por servicio, ganancia por servicio y cantidad de clientes nuevos | `datos-barberia.md` |
 | Por qué no usa el reporte de Fresha | No confía en los asistidos, porque la mayoría de las veces se olvida de marcarlos | `datos-barberia.md` |
-| Color por servicio en el calendario | Va, un color por servicio (decisión del builder, 2026-11-02) | `datos-barberia.md`, spec 003 |
+| Color por servicio en el calendario | Va, un color por servicio (decisión del builder, 2026-11-02). El **código** quedó hecho el 2026-12-04 (C20); **qué color va con qué servicio sigue abierto y es Q8** | `datos-barberia.md`, spec 003 |

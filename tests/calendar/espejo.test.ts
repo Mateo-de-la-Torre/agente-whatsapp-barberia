@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type TurnoDelEspejo,
+  COLORES_DE_EVENTO,
   SEPARADOR_DEL_TITULO,
   cuerpoDelEvento,
   tituloDelEvento,
@@ -27,7 +28,7 @@ function turno(cambios: Partial<TurnoDelEspejo> = {}): TurnoDelEspejo {
     fin: FIN,
     nombreTercero: null,
     cliente: { nombre: 'Mateo', telefono: TELEFONO },
-    servicio: { nombre: 'Corte de pelo' },
+    servicio: { nombre: 'Corte de pelo', colorId: null },
     ...cambios,
   };
 }
@@ -78,7 +79,7 @@ describe('tituloDelEvento — lo que Fresha no escribe', () => {
     const largo = 'Perfilado y arreglo de barba';
 
     expect(largo.length).toBeGreaterThan(24);
-    expect(tituloDelEvento(turno({ servicio: { nombre: largo } }))).toBe(
+    expect(tituloDelEvento(turno({ servicio: { nombre: largo, colorId: null } }))).toBe(
       'Perfilado y arreglo de barba — Mateo',
     );
   });
@@ -166,5 +167,90 @@ describe('cuerpoDelEvento — el turno traducido a evento', () => {
 
     expect(cuerpoDelEvento(original)).toEqual(cuerpoDelEvento(original));
     expect(original).toEqual(copia);
+  });
+});
+
+describe('el color por servicio (RF-2.8)', () => {
+  const conColor = (colorId: string | null) =>
+    cuerpoDelEvento(turno({ servicio: { nombre: 'Corte de pelo', colorId } }));
+
+  it('el color del servicio va en el cuerpo', () => {
+    expect(conColor('4').colorId).toBe('4');
+  });
+
+  it('sin color el campo no existe, en vez de ir en null', () => {
+    // Un `colorId: null` explícito es otra cosa que un campo ausente, y lo que
+    // queremos es que el evento salga con el color por omisión del calendario,
+    // que es exactamente lo que pasa hoy.
+    const cuerpo = conColor(null);
+
+    expect('colorId' in cuerpo).toBe(false);
+    expect(Object.keys(cuerpo)).not.toContain('colorId');
+  });
+
+  it('una cadena vacía o de espacios vale lo mismo que no tener color', () => {
+    const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    expect('colorId' in conColor('')).toBe(false);
+    expect('colorId' in conColor('   ')).toBe(false);
+    // Y no avisa: vacío no es un valor mal cargado, es la ausencia.
+    expect(avisos).not.toHaveBeenCalled();
+    avisos.mockRestore();
+  });
+
+  it('los espacios al borde no cuentan: el color sigue valiendo', () => {
+    expect(conColor(' 7 ').colorId).toBe('7');
+  });
+
+  it('los once colores de la paleta valen todos', () => {
+    expect(COLORES_DE_EVENTO).toHaveLength(11);
+
+    for (const color of COLORES_DE_EVENTO) {
+      expect(conColor(color).colorId).toBe(color);
+    }
+  });
+
+  it('un color que Google no acepta se descarta, y el evento se escribe igual', () => {
+    // Si fuera, el `insert` devolvería 400, el job fallaría tres veces y **ese
+    // turno se quedaría sin evento**: un color mal cargado no puede costar el
+    // evento, que es lo que el barbero necesita ver.
+    const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const cuerpo = conColor('99');
+
+    expect('colorId' in cuerpo).toBe(false);
+    expect(cuerpo.summary).toBe('Corte de pelo — Mateo');
+    expect(avisos).toHaveBeenCalledTimes(1);
+    avisos.mockRestore();
+  });
+
+  it('el aviso dice qué servicio y qué valor, para poder arreglar la fila', () => {
+    const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    conColor('rojo');
+
+    const linea = String(avisos.mock.calls[0]?.[0]);
+    expect(linea).toContain('Corte de pelo');
+    expect(linea).toContain('rojo');
+    avisos.mockRestore();
+  });
+
+  it('los bordes de la paleta: el 0 y el 12 no existen', () => {
+    const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    expect('colorId' in conColor('0')).toBe(false);
+    expect('colorId' in conColor('12')).toBe(false);
+    expect(avisos).toHaveBeenCalledTimes(2);
+    avisos.mockRestore();
+  });
+
+  it('el color no cambia el título ni la descripción', () => {
+    // Importa porque C18 reescribe **solo** esos dos campos: si el color se
+    // colara ahí, un cambio de nombre repintaría eventos sin que nadie lo pida.
+    const conUno = conColor('4');
+    const sinNinguno = conColor(null);
+
+    expect(conUno.summary).toBe(sinNinguno.summary);
+    expect(conUno.description).toBe(sinNinguno.description);
   });
 });

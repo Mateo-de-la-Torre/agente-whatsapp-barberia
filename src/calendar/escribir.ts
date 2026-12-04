@@ -87,7 +87,7 @@ async function leerElTurno(db: BaseDeEscritura, turnoId: string) {
       estado: true,
       googleEventId: true,
       cliente: { select: { nombre: true, telefono: true } },
-      servicio: { select: { nombre: true } },
+      servicio: { select: { nombre: true, colorId: true } },
       barberia: { select: { googleCalendarEscritura: true } },
     },
   });

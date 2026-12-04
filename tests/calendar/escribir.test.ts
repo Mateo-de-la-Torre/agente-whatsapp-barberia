@@ -41,7 +41,17 @@ const EVENTO_NUEVO = 'evt-recien-creado';
 
 const PREFIJO = 'test-escribir-';
 const marca = `${PREFIJO}${Date.now()}`;
-const ids = { barberia: '', sinCalendario: '', cliente: '', servicio: '', servicioSin: '' };
+const ids = {
+  barberia: '',
+  sinCalendario: '',
+  cliente: '',
+  servicio: '',
+  servicioSin: '',
+  servicioConColor: '',
+};
+
+/** Uno de los once de la paleta de eventos de Google. */
+const COLOR = '4';
 
 type Listar = ClienteDeCalendario['listarEventos'];
 type Crear = ClienteDeCalendario['crearEvento'];
@@ -167,22 +177,27 @@ describe('crearEventoDelTurno', () => {
       })
     ).id;
 
-    const servicio = (barberiaId: string) =>
+    const servicio = (barberiaId: string, sobre: { nombre?: string; colorId?: string } = {}) =>
       prisma.servicio.create({
         data: {
           barberiaId,
-          nombre: 'Corte de pelo',
+          nombre: sobre.nombre ?? 'Corte de pelo',
           nombreCorto: 'Corte',
           categoria: 'Cortes de pelo',
           precio: 12000,
           duracionMin: 50,
           bloques: 2,
+          colorId: sobre.colorId ?? null,
         },
         select: { id: true },
       });
 
     ids.servicio = (await servicio(ids.barberia)).id;
     ids.servicioSin = (await servicio(ids.sinCalendario)).id;
+    // El mismo servicio pero con color: así se ve si el `select` lo trae.
+    ids.servicioConColor = (
+      await servicio(ids.barberia, { nombre: 'Corte de pelo con color', colorId: COLOR })
+    ).id;
   });
 
   beforeEach(async () => {
@@ -235,6 +250,27 @@ describe('crearEventoDelTurno', () => {
       expect(evento.extendedProperties?.private?.[CLAVE_DE_LA_MARCA_PROPIA]).toBe(turnoId);
     },
   );
+
+  pruebaConBase('el select trae el colorId y el cuerpo lo lleva (RF-2.8)', async () => {
+    // El cuerpo se arma de la fila, así que un `select` sin la columna dejaría
+    // el evento sin color y sin que nada falle.
+    const turnoId = await nuevoTurno({ servicioId: ids.servicioConColor });
+    const calendario = calendarioFalso();
+
+    await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+    expect(calendario.crearEvento.mock.calls[0][0].evento.colorId).toBe(COLOR);
+  });
+
+  pruebaConBase('un servicio sin color no manda el campo', async () => {
+    const turnoId = await nuevoTurno();
+    const calendario = calendarioFalso();
+
+    await crearEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+    const evento = calendario.crearEvento.mock.calls[0][0].evento;
+    expect('colorId' in evento).toBe(false);
+  });
 
   pruebaConBase('el nombre del tercero llega hasta el título', async () => {
     const turnoId = await nuevoTurno({ nombreTercero: 'Juan' });
@@ -368,6 +404,21 @@ describe('crearEventoDelTurno', () => {
       // la hora de la base y le desharía el cambio al barbero que lo corrió a
       // mano. Dos campos cambian dos campos.
       const turnoId = await nuevoTurno({ googleEventId: 'evt-1' });
+      const calendario = calendarioFalso();
+
+      await actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      const cambios = calendario.actualizarEvento.mock.calls[0][0].cambios;
+      expect(Object.keys(cambios).sort()).toEqual(['description', 'summary']);
+    });
+
+    pruebaConBase('ni el color, aunque el servicio tenga uno (C20)', async () => {
+      // El color se escribe al crear y nada más: que un cambio de nombre
+      // repintara el evento sería un efecto de costado que nadie pidió.
+      const turnoId = await nuevoTurno({
+        servicioId: ids.servicioConColor,
+        googleEventId: 'evt-1',
+      });
       const calendario = calendarioFalso();
 
       await actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId });
