@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { agenteFalso } from '../agent/agente.falso';
 import { crearAgenteDeClaude, crearClienteDelSdk } from '../agent/claude.client';
 import { crearEjecutor } from '../agent/executors';
-import { encolarCreacion } from '../calendar/cola';
+import { encolarActualizacion, encolarCreacion } from '../calendar/cola';
 import { leerDatosDeLaBarberia } from '../agent/datos';
 import { leerEnvClaude } from '../config/env.claude';
 import type { Agente } from '../conversation/orchestrator';
@@ -151,7 +151,7 @@ async function conversar(): Promise<void> {
         // a un turno real le corresponde su evento. Sin un worker arriba el job
         // espera en la cola, que es lo mismo que le pasa a un turno confirmado
         // mientras el servidor está reiniciando.
-        ejecutar: crearEjecutor(prisma, { espejo: { encolarCreacion } }),
+        ejecutar: crearEjecutor(prisma, { espejo: { encolarCreacion, encolarActualizacion } }),
         enviar: async (destino, mensaje) => {
           console.log(formatearEnviado(destino, mensaje));
         },

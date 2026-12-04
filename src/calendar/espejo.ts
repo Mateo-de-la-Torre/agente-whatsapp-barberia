@@ -86,7 +86,7 @@ export function tituloDelEvento(turno: TurnoDelEspejo): string {
  * lo dice— y solo si dio su nombre: repetir el teléfono abajo del teléfono no le
  * sirve a nadie.
  */
-function descripcionDelEvento(turno: TurnoDelEspejo): string {
+export function descripcionDelEvento(turno: TurnoDelEspejo): string {
   const renglones = [`Tel: ${turno.cliente.telefono}`];
   const titular = nombreUsable(turno.cliente.nombre);
 

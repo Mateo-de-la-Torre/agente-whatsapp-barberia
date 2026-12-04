@@ -4,8 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import {
   confirmarTurno,
   type BaseDeConfirmacion,
-  type PuertosDelEspejo,
 } from '../../../src/agent/executors/confirmar-turno';
+import type { PuertosDelEspejo } from '../../../src/agent/executors/espejo';
 import { prepararTurno } from '../../../src/agent/executors/preparar-turno';
 import type { PropuestaPendiente } from '../../../src/conversation/state';
 import { aUtc } from '../../../src/domain/time';
@@ -246,6 +246,7 @@ function espejoFalso(alEncolar?: (turnoId: string) => Promise<void>) {
       encolados.push(turnoId);
       if (alEncolar !== undefined) await alEncolar(turnoId);
     },
+    encolarActualizacion: async () => undefined,
   };
 
   return { encolados, puertos };

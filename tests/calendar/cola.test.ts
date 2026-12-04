@@ -4,13 +4,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { conexionParaCola, redis } from '../../src/db/redis';
 import {
   NOMBRE_COLA_CALENDARIO,
+  NOMBRE_JOB_ACTUALIZAR,
   NOMBRE_JOB_CREAR,
   NOMBRE_JOB_SINCRONIZAR,
   PREFIJO_REPETIBLE,
   cerrarColaCalendario,
   colaCalendario,
+  datosDeActualizacion,
   datosDeCreacion,
   datosDeSincronizacion,
+  encolarActualizacion,
   encolarCreacion,
   encolarSincronizacion,
   registrarRepetibles,
@@ -504,6 +507,41 @@ describe('cola.ts', () => {
 
     it('y tiran también con un turnoId vacío, que no es un id', () => {
       expect(() => datosDeCreacion({ turnoId: '' })).toThrow(/crear/);
+    });
+  });
+
+  describe('el job `actualizar` (C18)', () => {
+    pruebaConRedis('queda visible en Redis con el turno adentro', async () => {
+      await encolarActualizacion(TURNO);
+
+      const [job, ...resto] = await enLaCola();
+      expect(resto).toEqual([]);
+      expect(job.name).toBe('actualizar');
+      expect(NOMBRE_JOB_ACTUALIZAR).toBe('actualizar');
+      expect(job.data).toEqual({ turnoId: TURNO });
+      expect(Object.keys(job.data)).toEqual(['turnoId']);
+    });
+
+    pruebaConRedis('hereda los tres intentos y el backoff de la cola (RF-2.6)', async () => {
+      await encolarActualizacion(TURNO);
+
+      const [job] = await enLaCola();
+      expect(job.opts.attempts).toBe(3);
+      expect(job.opts.backoff).toEqual({ type: 'exponential', delay: 2000 });
+    });
+
+    pruebaConRedis('los tres nombres conviven en la misma cola', async () => {
+      await encolarSincronizacion(BARBERIA);
+      await encolarCreacion(TURNO);
+      await encolarActualizacion(TURNO);
+
+      const nombres = (await enLaCola()).map((job) => job.name).sort();
+      expect(nombres).toEqual(['actualizar', 'crear', 'sincronizar']);
+    });
+
+    it('su lector tira si el job no trae turnoId, y nombra el job', () => {
+      expect(() => datosDeActualizacion({ barberiaId: BARBERIA })).toThrow(/actualizar/);
+      expect(datosDeActualizacion({ turnoId: TURNO })).toEqual({ turnoId: TURNO });
     });
   });
 });

@@ -6,7 +6,8 @@ import { listarServicios, type BaseDeServicios } from './listar-servicios';
 import { registrarNombre, type BaseDeClientes } from './registrar-nombre';
 import { buscarDisponibilidad, type BaseDeDisponibilidad } from './buscar-disponibilidad';
 import { prepararTurno, type BaseDePreparacion } from './preparar-turno';
-import { confirmarTurno, type BaseDeConfirmacion, type PuertosDelEspejo } from './confirmar-turno';
+import { confirmarTurno, type BaseDeConfirmacion } from './confirmar-turno';
+import type { PuertosDelEspejo } from './espejo';
 import { consultarTurno, type BaseDeTurnoDelCliente } from './consultar-turno';
 import { cancelarTurnoDelCliente, type BaseDeCancelacion } from './cancelar-turno';
 import { derivarAHumano, type BaseDeDerivacion } from './derivar';
@@ -105,7 +106,13 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         );
         if (!leido.success) return invalidos();
 
-        return componer(await registrarNombre(db, donde, leido.data), paraElTexto);
+        return componer(
+          // `sobreSuTurno` y no `donde`: además del cliente hace falta el
+          // instante, porque los eventos que se reescriben son los de sus turnos
+          // **por delante** (C18).
+          await registrarNombre(db, sobreSuTurno, leido.data, puertos.espejo),
+          paraElTexto,
+        );
       }
 
       case 'listar_servicios': {

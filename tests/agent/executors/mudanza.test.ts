@@ -236,7 +236,7 @@ describe('la mudanza, de punta a punta (T52f)', () => {
         clienteNombre: 'Mateo',
         propuesta: (await elEstado()).propuesta,
       },
-      { encolarCreacion: async () => undefined },
+      { encolarCreacion: async () => undefined, encolarActualizacion: async () => undefined },
     );
     expect(confirmado.resultado).toBe('ok');
     expect(await turnosActivos()).toBe(1);

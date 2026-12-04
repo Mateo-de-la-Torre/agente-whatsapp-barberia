@@ -3,7 +3,11 @@ import { PrismaClient } from '@prisma/client';
 import type { calendar_v3 } from 'googleapis';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { CLAVE_DE_LA_MARCA_PROPIA } from '../../src/calendar/evento';
-import { MARGEN_DE_BUSQUEDA_DIAS, crearEventoDelTurno } from '../../src/calendar/escribir';
+import {
+  MARGEN_DE_BUSQUEDA_DIAS,
+  actualizarEventoDelTurno,
+  crearEventoDelTurno,
+} from '../../src/calendar/escribir';
 import { ErrorDeGoogleCalendar, type ClienteDeCalendario } from '../../src/calendar/google.client';
 
 /**
@@ -40,20 +44,26 @@ const ids = { barberia: '', sinCalendario: '', cliente: '', servicio: '', servic
 
 type Listar = ClienteDeCalendario['listarEventos'];
 type Crear = ClienteDeCalendario['crearEvento'];
+type Actualizar = ClienteDeCalendario['actualizarEvento'];
 
 /** El doble, con el tipo de cada mock conservado: hay tests que miran sus llamadas. */
 interface CalendarioFalso extends ClienteDeCalendario {
   listarEventos: Mock<Listar>;
   crearEvento: Mock<Crear>;
+  actualizarEvento: Mock<Actualizar>;
 }
 
 function calendarioFalso(
-  opciones: { encontrados?: calendar_v3.Schema$Event[]; alCrear?: Crear } = {},
+  opciones: {
+    encontrados?: calendar_v3.Schema$Event[];
+    alCrear?: Crear;
+    alActualizar?: Actualizar;
+  } = {},
 ): CalendarioFalso {
   return {
     listarEventos: vi.fn<Listar>(async () => opciones.encontrados ?? []),
     crearEvento: vi.fn<Crear>(opciones.alCrear ?? (async () => EVENTO_NUEVO)),
-    actualizarEvento: async () => undefined,
+    actualizarEvento: vi.fn<Actualizar>(opciones.alActualizar ?? (async () => undefined)),
     borrarEvento: async () => undefined,
   };
 }
@@ -331,5 +341,118 @@ describe('crearEventoDelTurno', () => {
       crearEventoDelTurno({ db: prisma, calendario }, { turnoId }),
     ).rejects.toBeInstanceOf(ErrorDeGoogleCalendar);
     expect(await guardado(turnoId)).toBeNull();
+  });
+
+  describe('actualizarEventoDelTurno', () => {
+    pruebaConBase('reescribe el título y la descripción del evento (RF-2.3)', async () => {
+      const turnoId = await nuevoTurno({ googleEventId: 'evt-1' });
+      const calendario = calendarioFalso();
+
+      const resultado = await actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ actualizado: true, eventId: 'evt-1' });
+
+      const pedido = calendario.actualizarEvento.mock.calls[0][0];
+      expect(pedido.calendarId).toBe(CAL_ESCRITURA);
+      expect(pedido.eventId).toBe('evt-1');
+      expect(pedido.cambios.summary).toBe('Corte de pelo — Mateo');
+      expect(pedido.cambios.description).toContain('+5493415550001');
+    });
+
+    pruebaConBase('el patch no manda start ni end: el barbero pudo moverlo', async () => {
+      // `patch` mezcla, así que mandar el cuerpo entero le devolvería el evento a
+      // la hora de la base y le desharía el cambio al barbero que lo corrió a
+      // mano. Dos campos cambian dos campos.
+      const turnoId = await nuevoTurno({ googleEventId: 'evt-1' });
+      const calendario = calendarioFalso();
+
+      await actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      const cambios = calendario.actualizarEvento.mock.calls[0][0].cambios;
+      expect(Object.keys(cambios).sort()).toEqual(['description', 'summary']);
+    });
+
+    pruebaConBase('con un tercero el título no cambia, pero la descripción sí', async () => {
+      // El título ya nombraba al que se sienta. Lo que aparece recién ahora es
+      // quién reservó, que por C16 sale solo si hay tercero **y** el titular dio
+      // su nombre.
+      const turnoId = await nuevoTurno({ googleEventId: 'evt-1', nombreTercero: 'Juan' });
+      const calendario = calendarioFalso();
+
+      await actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      const cambios = calendario.actualizarEvento.mock.calls[0][0].cambios;
+      expect(cambios.summary).toBe('Corte de pelo — Juan');
+      expect(cambios.description).toContain('Reservó: Mateo');
+    });
+
+    pruebaConBase('sin calendario de escritura es un no-op (C22)', async () => {
+      const turnoId = await nuevoTurno({
+        barberiaId: ids.sinCalendario,
+        servicioId: ids.servicioSin,
+        googleEventId: 'evt-1',
+      });
+      const calendario = calendarioFalso();
+
+      const resultado = await actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ actualizado: false, motivo: 'sin-calendario-de-escritura' });
+      expect(calendario.actualizarEvento).not.toHaveBeenCalled();
+    });
+
+    pruebaConBase('un turno cancelado no se actualiza: el borrado se lo va a llevar', async () => {
+      const turnoId = await nuevoTurno({ googleEventId: 'evt-1', estado: 'cancelado' });
+      const calendario = calendarioFalso();
+
+      const resultado = await actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ actualizado: false, motivo: 'turno-no-confirmado' });
+      expect(calendario.actualizarEvento).not.toHaveBeenCalled();
+    });
+
+    pruebaConBase('sin id guardado, adopta el evento por la marca y lo patchea', async () => {
+      const turnoId = await nuevoTurno();
+      const calendario = calendarioFalso();
+      calendario.listarEventos.mockResolvedValue([eventoConMarca(turnoId, 'evt-hallado')]);
+
+      const resultado = await actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ actualizado: true, eventId: 'evt-hallado' });
+      expect(await guardado(turnoId)).toBe('evt-hallado');
+      expect(calendario.actualizarEvento.mock.calls[0][0].eventId).toBe('evt-hallado');
+    });
+
+    pruebaConBase('sin id y sin evento tira, para que el job reintente', async () => {
+      // El `crear` puede estar todavía en la cola: dos segundos después el id
+      // está, y el título se escribe igual.
+      const turnoId = await nuevoTurno();
+      const calendario = calendarioFalso();
+
+      await expect(
+        actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId }),
+      ).rejects.toThrow(new RegExp(turnoId));
+      expect(calendario.actualizarEvento).not.toHaveBeenCalled();
+    });
+
+    pruebaConBase('un turno que ya no existe tira', async () => {
+      const calendario = calendarioFalso();
+
+      await expect(
+        actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId: 'no-existe' }),
+      ).rejects.toThrow();
+    });
+
+    pruebaConBase('lo que tira Google se propaga (RF-2.6)', async () => {
+      const turnoId = await nuevoTurno({ googleEventId: 'evt-1' });
+      const calendario = calendarioFalso({
+        alActualizar: async () => {
+          throw new ErrorDeGoogleCalendar('no se pudo actualizar el evento [503]');
+        },
+      });
+
+      await expect(
+        actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId }),
+      ).rejects.toBeInstanceOf(ErrorDeGoogleCalendar);
+    });
   });
 });

@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
-import { cuerpoDelEvento } from './espejo';
+import { cuerpoDelEvento, descripcionDelEvento, tituloDelEvento } from './espejo';
 import { CLAVE_DE_LA_MARCA_PROPIA } from './evento';
 import type { ClienteDeCalendario } from './google.client';
 
@@ -34,6 +34,34 @@ export type ResultadoDeCreacion =
   | { escrito: 'nuevo' | 'ya-estaba'; eventId: string }
   | { escrito: 'no'; motivo: MotivoDeNoEscribir };
 
+export type ResultadoDeActualizacion =
+  | { actualizado: true; eventId: string }
+  | { actualizado: false; motivo: 'turno-no-confirmado' | 'sin-calendario-de-escritura' };
+
+/**
+ * Todo lo que hace falta del turno para escribir o reescribir su evento: lo que
+ * pide `TurnoDelEspejo` más las tres columnas de las puertas de salida.
+ *
+ * El cuerpo se arma acá y no viaja en el job, así que la fuente de verdad es la
+ * fila (RNF-3).
+ */
+async function leerElTurno(db: BaseDeEscritura, turnoId: string) {
+  return db.turno.findUniqueOrThrow({
+    where: { id: turnoId },
+    select: {
+      id: true,
+      inicio: true,
+      fin: true,
+      nombreTercero: true,
+      estado: true,
+      googleEventId: true,
+      cliente: { select: { nombre: true, telefono: true } },
+      servicio: { select: { nombre: true } },
+      barberia: { select: { googleCalendarEscritura: true } },
+    },
+  });
+}
+
 /**
  * Escribe el evento de un turno confirmado y guarda su id en la fila (RF-2.1).
  *
@@ -64,23 +92,7 @@ export async function crearEventoDelTurno(
   const { db, calendario } = puertos;
   const { turnoId } = args;
 
-  // El `select` es exactamente lo que `cuerpoDelEvento` necesita, más las tres
-  // columnas de las puertas de salida: el cuerpo se arma acá y no viaja en el
-  // job, así que la fuente de verdad es la fila (RNF-3).
-  const turno = await db.turno.findUniqueOrThrow({
-    where: { id: turnoId },
-    select: {
-      id: true,
-      inicio: true,
-      fin: true,
-      nombreTercero: true,
-      estado: true,
-      googleEventId: true,
-      cliente: { select: { nombre: true, telefono: true } },
-      servicio: { select: { nombre: true } },
-      barberia: { select: { googleCalendarEscritura: true } },
-    },
-  });
+  const turno = await leerElTurno(db, turnoId);
 
   if (turno.googleEventId !== null) return { escrito: 'no', motivo: 'ya-tenia-el-id' };
   if (turno.estado !== 'confirmado') return { escrito: 'no', motivo: 'turno-no-confirmado' };
@@ -135,6 +147,76 @@ async function buscarElPropio(
   const conId = eventos.find((evento) => typeof evento.id === 'string' && evento.id !== '');
 
   return conId?.id ?? undefined;
+}
+
+/**
+ * Reescribe el título y la descripción del evento cuando el nombre del cliente
+ * llega (RF-2.3).
+ *
+ * Es el caso **normal** y no el raro: el nombre se pide después de confirmar
+ * (RF-1.2 de la 001), así que el evento que escribió el job `crear` dice casi
+ * siempre el servicio y un teléfono. También entra por acá el cliente que
+ * cambia su nombre más tarde (RF-1.5).
+ *
+ * **Manda `summary` y `description`, y nada más.** `patch` mezcla, así que dos
+ * campos cambian dos campos: mandar el cuerpo entero le devolvería el evento a
+ * la hora que tiene la base y le **desharía el cambio al barbero que lo movió a
+ * mano**. Y la descripción va junto con el título porque también depende del
+ * nombre: en un turno para un tercero el título ya nombraba al que se sienta, y
+ * lo que aparece recién ahora es el renglón de quién reservó.
+ */
+export async function actualizarEventoDelTurno(
+  puertos: PuertosDeEscritura,
+  args: { turnoId: string },
+): Promise<ResultadoDeActualizacion> {
+  const { db, calendario } = puertos;
+  const turno = await leerElTurno(db, args.turnoId);
+
+  // Si se canceló, el job `borrar` se va a llevar el evento: reescribirle el
+  // título a algo que está por desaparecer es cuota tirada y una carrera al pedo.
+  if (turno.estado !== 'confirmado') return { actualizado: false, motivo: 'turno-no-confirmado' };
+
+  const calendarId = turno.barberia.googleCalendarEscritura;
+  if (calendarId === null) return { actualizado: false, motivo: 'sin-calendario-de-escritura' };
+
+  const eventId = turno.googleEventId ?? (await adoptarElPropio(puertos, calendarId, turno));
+
+  await calendario.actualizarEvento({
+    calendarId,
+    eventId,
+    cambios: { summary: tituloDelEvento(turno), description: descripcionDelEvento(turno) },
+  });
+
+  return { actualizado: true, eventId };
+}
+
+/**
+ * El evento de un turno al que todavía no se le guardó el id.
+ *
+ * Pasa en dos casos. El común: el job `crear` está todavía en la cola porque el
+ * cliente contestó su nombre muy rápido, y ahí no hay nada que buscar y lo que
+ * corresponde es **tirar para que el reintento lo encuentre** dos segundos
+ * después. El otro: el evento existe pero la columna quedó en `null`, y ahí la
+ * marca lo recupera, que es el mismo criterio con el que `crear` evita escribir
+ * dos veces.
+ */
+async function adoptarElPropio(
+  puertos: PuertosDeEscritura,
+  calendarId: string,
+  turno: { id: string; inicio: Date; fin: Date },
+): Promise<string> {
+  const hallado = await buscarElPropio(puertos.calendario, calendarId, turno);
+
+  if (hallado === undefined) {
+    throw new Error(
+      `El turno ${turno.id} todavía no tiene su evento en el calendario: el job ` +
+        '`crear` puede estar en la cola. El reintento lo encuentra.',
+    );
+  }
+
+  await guardarElId(puertos.db, turno.id, hallado);
+
+  return hallado;
 }
 
 async function guardarElId(

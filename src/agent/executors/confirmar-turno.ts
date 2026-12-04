@@ -3,6 +3,7 @@ import { revisarInicio } from '../../domain/availability';
 import { crearTurno } from '../../domain/booking';
 import type { Politica } from '../../domain/policy';
 import { aLocal, type Fecha, type Hora } from '../../domain/time';
+import type { PuertosDelEspejo } from './espejo';
 import type { PropuestaPendiente } from '../../conversation/state';
 import type { HorarioOfrecido } from './buscar-disponibilidad';
 import { turnoQueViene, type TurnoActivo } from './consultar-turno';
@@ -51,20 +52,6 @@ import {
  */
 
 export type BaseDeConfirmacion = BaseDePreparacion & Pick<PrismaClient, '$transaction'>;
-
-/**
- * El puerto del espejo (C17, D10).
- *
- * Es **obligatorio y no opcional** a propósito: un puerto que se puede olvidar
- * es un espejo que deja de funcionar en silencio, y lo que se perdería es que el
- * barbero vea el turno en la única pantalla que abre.
- *
- * Lo que entra es la **cola**, no Google: la escritura nunca corre adentro de la
- * transacción del turno ni en el camino del mensaje (D10, RNF-5, RNF-1).
- */
-export interface PuertosDelEspejo {
-  encolarCreacion: (turnoId: string) => Promise<void>;
-}
 
 /** El turno agendado, con todo lo que va en la confirmación (RF-3.2, RF-3.3). */
 export interface TurnoConfirmado {

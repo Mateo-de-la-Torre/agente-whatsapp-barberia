@@ -35,6 +35,13 @@ export const NOMBRE_JOB_SINCRONIZAR = 'sincronizar';
 export const NOMBRE_JOB_CREAR = 'crear';
 
 /**
+ * El job que reescribe el evento cuando el nombre del cliente llega (C18,
+ * RF-2.3). El nombre se pide después de confirmar, así que éste es el caso
+ * normal y no el raro.
+ */
+export const NOMBRE_JOB_ACTUALIZAR = 'actualizar';
+
+/**
  * Lo que viaja en el job: **de qué barbería** hay que releer el calendario, y
  * nada más.
  *
@@ -65,12 +72,17 @@ export interface JobDeCreacion {
   turnoId: string;
 }
 
+/** Lo mismo que el de creación: de qué turno hay que reescribir el evento. */
+export interface JobDeActualizacion {
+  turnoId: string;
+}
+
 /**
  * Todo lo que esta cola sabe llevar. Es el único lugar donde los nombres de job
  * se juntan, así que abrirlo es lo que obliga a decidir, en el worker, qué hacer
  * con cada uno.
  */
-export type JobDelCalendario = JobDeSincronizacion | JobDeCreacion;
+export type JobDelCalendario = JobDeSincronizacion | JobDeCreacion | JobDeActualizacion;
 
 /**
  * El nombre del job dice qué forma tiene su `data`, y estos dos lo verifican
@@ -90,17 +102,26 @@ function campoDeTexto(datos: JobDelCalendario, campo: string): string | undefine
   return typeof valor === 'string' && valor !== '' ? valor : undefined;
 }
 
-export function datosDeCreacion(datos: JobDelCalendario): JobDeCreacion {
+/** El turno del job, con el nombre adentro del mensaje para que se sepa cuál falló. */
+function turnoDelJob(datos: JobDelCalendario, nombreDelJob: string): { turnoId: string } {
   const turnoId = campoDeTexto(datos, 'turnoId');
 
   if (turnoId === undefined) {
     throw new Error(
-      `Un job \`${NOMBRE_JOB_CREAR}\` sin turnoId: ${JSON.stringify(datos)}. ` +
+      `Un job \`${nombreDelJob}\` sin turnoId: ${JSON.stringify(datos)}. ` +
         'El job queda en los fallidos.',
     );
   }
 
   return { turnoId };
+}
+
+export function datosDeCreacion(datos: JobDelCalendario): JobDeCreacion {
+  return turnoDelJob(datos, NOMBRE_JOB_CREAR);
+}
+
+export function datosDeActualizacion(datos: JobDelCalendario): JobDeActualizacion {
+  return turnoDelJob(datos, NOMBRE_JOB_ACTUALIZAR);
 }
 
 export function datosDeSincronizacion(datos: JobDelCalendario): JobDeSincronizacion {
@@ -203,6 +224,17 @@ export async function encolarSincronizacion(barberiaId: string): Promise<void> {
  */
 export async function encolarCreacion(turnoId: string): Promise<void> {
   await colaCalendario().add(NOMBRE_JOB_CREAR, { turnoId });
+}
+
+/**
+ * Pide que se reescriba el evento de este turno (RF-2.3).
+ *
+ * Lo llama `registrar-nombre.ts` cuando el cliente dice cómo se llama, que por
+ * RF-1.2 de la 001 pasa **después** de confirmar: hasta ese momento el evento
+ * del barbero dice el servicio y un teléfono.
+ */
+export async function encolarActualizacion(turnoId: string): Promise<void> {
+  await colaCalendario().add(NOMBRE_JOB_ACTUALIZAR, { turnoId });
 }
 
 /**

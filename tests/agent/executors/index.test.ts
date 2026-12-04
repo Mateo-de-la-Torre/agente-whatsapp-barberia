@@ -152,10 +152,12 @@ async function despachar(
   const decision = pedido(funcion, argumentos);
   if (decision.tipo !== 'funcion') throw new Error('imposible');
 
-  return crearEjecutor(prisma, { espejo: { encolarCreacion: async () => undefined } })(
-    decision,
-    contexto(sobre),
-  );
+  return crearEjecutor(prisma, {
+    espejo: {
+      encolarCreacion: async () => undefined,
+      encolarActualizacion: async () => undefined,
+    },
+  })(decision, contexto(sobre));
 }
 
 async function nombreDelCliente(): Promise<string | null> {

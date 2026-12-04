@@ -3,13 +3,15 @@ import type { Redis } from 'ioredis';
 import { conexionParaCola } from '../db/redis';
 import {
   NOMBRE_COLA_CALENDARIO,
+  NOMBRE_JOB_ACTUALIZAR,
   NOMBRE_JOB_CREAR,
   NOMBRE_JOB_SINCRONIZAR,
+  datosDeActualizacion,
   datosDeCreacion,
   datosDeSincronizacion,
   type JobDelCalendario,
 } from './cola';
-import type { ResultadoDeCreacion } from './escribir';
+import type { ResultadoDeActualizacion, ResultadoDeCreacion } from './escribir';
 import type { ResultadoDeSincronizacion } from './sincronizar';
 
 /**
@@ -32,6 +34,8 @@ export interface PuertosDelCalendario {
   sincronizar: (args: { barberiaId: string; ahora: Date }) => Promise<ResultadoDeSincronizacion>;
   /** El evento del espejo para este turno (C17). */
   crearEvento: (args: { turnoId: string }) => Promise<ResultadoDeCreacion>;
+  /** El título y la descripción del evento, cuando el nombre llega (C18). */
+  actualizarEvento: (args: { turnoId: string }) => Promise<ResultadoDeActualizacion>;
 }
 
 /**
@@ -99,6 +103,25 @@ export async function manejarCreacion(
 }
 
 /**
+ * Reescribe el evento de un turno y registra lo que pasó.
+ *
+ * Mismo renglón y mismo motivo que el de la creación, incluido el caso en que no
+ * se actualizó nada: un no-op callado sería indistinguible de un espejo que anda.
+ */
+export async function manejarActualizacion(
+  turnoId: string,
+  puertos: PuertosDelCalendario,
+): Promise<void> {
+  const resultado = await puertos.actualizarEvento({ turnoId });
+
+  const detalle = resultado.actualizado
+    ? `título reescrito en ${resultado.eventId}`
+    : `no se actualizó nada (${resultado.motivo})`;
+
+  console.log(`[calendario] actualizar ${turnoId}: ${detalle}`);
+}
+
+/**
  * El worker vive mientras vive el proceso, pero se crea **cuando alguien lo
  * pide** y no al importar el módulo: `new Worker()` abre el socket en el
  * constructor y se pone a esperar trabajo sobre la cola, igual que `Queue`
@@ -123,10 +146,13 @@ export function crearWorkerCalendario(puertos: PuertosDelCalendario): Worker<Job
             return manejarCreacion(datosDeCreacion(job.data).turnoId, puertos);
           }
 
-          // Faltan `actualizar` y `borrar` (C18 y C19). Ignorar en silencio el
-          // nombre que no se conoce haría que esos jobs no corran nunca y que
-          // nada lo diga: tirar los deja en los fallidos, con el nombre adentro
-          // del mensaje.
+          if (job.name === NOMBRE_JOB_ACTUALIZAR) {
+            return manejarActualizacion(datosDeActualizacion(job.data).turnoId, puertos);
+          }
+
+          // Falta `borrar` (C19). Ignorar en silencio el nombre que no se conoce
+          // haría que ese job no corra nunca y que nada lo diga: tirar lo deja en
+          // los fallidos, con el nombre adentro del mensaje.
           throw new Error(
             `El worker del calendario no sabe hacer \`${job.name}\`: el job queda en los fallidos.`,
           );

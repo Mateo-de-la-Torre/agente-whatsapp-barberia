@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import type { PuertosDelEspejo } from './espejo';
 
 /**
  * Guardar cómo se llama el cliente (RF-1.4) y cambiarlo cuando lo pide
@@ -11,8 +12,11 @@ import type { PrismaClient } from '@prisma/client';
  * para que el barbero no lea un número de teléfono en el Calendar.
  */
 
-/** Lo único que este ejecutor necesita de Prisma. */
-export type BaseDeClientes = Pick<PrismaClient, 'cliente'>;
+/**
+ * Lo que este ejecutor necesita de Prisma: la fila del cliente, que es lo que
+ * escribe, y sus turnos, para saber **qué eventos** hay que reescribir.
+ */
+export type BaseDeClientes = Pick<PrismaClient, 'cliente' | 'turno'>;
 
 /**
  * Partículas que van en minúscula adentro de un nombre: "Juan de la Torre".
@@ -58,8 +62,9 @@ export type SalidaRegistrarNombre =
 
 export async function registrarNombre(
   db: BaseDeClientes,
-  contexto: { barberiaId: string; clienteId: string },
+  contexto: { barberiaId: string; clienteId: string; ahora: Date },
   argumentos: { nombre: string },
+  puertos: PuertosDelEspejo,
 ): Promise<SalidaRegistrarNombre> {
   // Normaliza acá y no solo en el esquema de T32, aunque por el camino de
   // Claude ya venga recortado: este ejecutor también lo van a llamar los atajos
@@ -90,5 +95,47 @@ export async function registrarNombre(
     );
   }
 
+  await reescribirSusEventos(db, contexto, puertos);
+
   return { resultado: 'ok', nombre };
+}
+
+/**
+ * Pide que se reescriba el evento de cada turno que el cliente tiene por delante
+ * (RF-2.3). Hasta acá esos eventos decían el servicio y un teléfono.
+ *
+ * **Todos los futuros confirmados y no solo el próximo** (decisión del builder,
+ * 2026-12-03). En el caso normal es lo mismo —una fila, un job—, pero así no
+ * depende de que RF-3.5 se cumpla: la base permite dos turnos activos, y el
+ * segundo se quedaría con el teléfono en el título para siempre.
+ *
+ * Nada de esto puede voltear la respuesta: el nombre **ya está escrito**, así
+ * que un Redis caído no puede hacer que el cliente reciba un error por algo que
+ * sí se guardó. Es el mismo criterio de D10 que usa `confirmar-turno.ts`.
+ */
+async function reescribirSusEventos(
+  db: BaseDeClientes,
+  contexto: { barberiaId: string; clienteId: string; ahora: Date },
+  puertos: PuertosDelEspejo,
+): Promise<void> {
+  try {
+    const turnos = await db.turno.findMany({
+      where: {
+        barberiaId: contexto.barberiaId,
+        clienteId: contexto.clienteId,
+        estado: 'confirmado',
+        inicio: { gte: contexto.ahora },
+      },
+      select: { id: true },
+    });
+
+    for (const turno of turnos) {
+      await puertos.encolarActualizacion(turno.id);
+    }
+  } catch (error) {
+    console.error(
+      `[calendario] no se pudieron encolar los eventos del cliente ${contexto.clienteId}:`,
+      error,
+    );
+  }
 }

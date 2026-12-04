@@ -5,6 +5,7 @@ import {
   NOMBRE_JOB_SINCRONIZAR,
   cerrarColaCalendario,
   colaCalendario,
+  encolarActualizacion,
   encolarCreacion,
   encolarSincronizacion,
   registrarRepetibles,
@@ -12,6 +13,7 @@ import {
 import {
   cerrarWorkerCalendario,
   crearWorkerCalendario,
+  manejarActualizacion,
   manejarCreacion,
   manejarSincronizacion,
   type PuertosDelCalendario,
@@ -53,6 +55,7 @@ function resumen(cuentas: Partial<ResultadoDeSincronizacion> = {}): ResultadoDeS
 
 type Sincronizar = PuertosDelCalendario['sincronizar'];
 type CrearEvento = PuertosDelCalendario['crearEvento'];
+type ActualizarEvento = PuertosDelCalendario['actualizarEvento'];
 
 /** El doble, con el tipo del mock conservado: hay tests que miran sus llamadas. */
 function sincronizacionFalsa() {
@@ -64,11 +67,16 @@ function creacionFalsa() {
   return vi.fn<CrearEvento>(async () => ({ escrito: 'nuevo', eventId: EVENTO }));
 }
 
+function actualizacionFalsa() {
+  return vi.fn<ActualizarEvento>(async () => ({ actualizado: true, eventId: EVENTO }));
+}
+
 function puertos(
   sincronizar: Sincronizar = sincronizacionFalsa(),
   crearEvento: CrearEvento = creacionFalsa(),
+  actualizarEvento: ActualizarEvento = actualizacionFalsa(),
 ): PuertosDelCalendario {
-  return { sincronizar, crearEvento };
+  return { sincronizar, crearEvento, actualizarEvento };
 }
 
 /** El instante con el que se llamó al ciclo, que es lo que varios tests afirman. */
@@ -236,7 +244,8 @@ describe('worker.ts', () => {
         // nada lo diría: tirar los deja en los fallidos.
         const sincronizar = sincronizacionFalsa();
         const crearEvento = creacionFalsa();
-        const worker = crearWorkerCalendario(puertos(sincronizar, crearEvento));
+        const actualizarEvento = actualizacionFalsa();
+        const worker = crearWorkerCalendario(puertos(sincronizar, crearEvento, actualizarEvento));
         // Se esperan los **dos** desenlaces y no solo el fallo: un worker que
         // ignore el nombre desconocido termina el job bien, y así este test se
         // cae enseguida en vez de agotar su tiempo.
@@ -247,18 +256,20 @@ describe('worker.ts', () => {
           worker.on('completed', () => resolver({ estado: 'listo', mensaje: '' }));
         });
 
-        // El nombre tiene que ser uno que **de verdad** no exista: hasta C17 acá
-        // decía `crear`, y el día que `crear` se implementó este test pasó a
-        // ejercitar esa rama con el `data` equivocado en vez del nombre
-        // desconocido. Lo cambió el mutante del lector, que lo tiró abajo. Ahora
-        // va `actualizar`, que es de C18.
-        await colaCalendario().add('actualizar', { turnoId: TURNO });
+        // El nombre tiene que ser uno que **de verdad** no exista, y ya es la
+        // tercera vez que hay que cambiarlo: decía `crear` hasta C17 y
+        // `actualizar` hasta C18, y cada vez que ese job se implementa el test
+        // pasa a ejercitar la rama nueva con el `data` equivocado en vez del
+        // nombre desconocido. Ahora va `borrar`, que es C19 -- y ahí se acaban
+        // los nombres de la cola, así que esa tarea tiene que repensar el test.
+        await colaCalendario().add('borrar', { turnoId: TURNO });
 
         const { estado, mensaje } = await desenlace;
         expect(estado).toBe('fallo');
-        expect(mensaje).toMatch(/actualizar/);
+        expect(mensaje).toMatch(/borrar/);
         expect(sincronizar).not.toHaveBeenCalled();
         expect(crearEvento).not.toHaveBeenCalled();
+        expect(actualizarEvento).not.toHaveBeenCalled();
       },
       20_000,
     );
@@ -400,6 +411,63 @@ describe('worker.ts', () => {
         await encolarCreacion(TURNO);
 
         await vi.waitFor(() => expect(crearEvento).toHaveBeenCalledWith({ turnoId: TURNO }), {
+          timeout: 10_000,
+          interval: 50,
+        });
+      },
+      20_000,
+    );
+  });
+
+  describe('el título que se reescribe (C18)', () => {
+    it('actualiza el evento del turno del job', async () => {
+      const actualizarEvento = actualizacionFalsa();
+
+      await manejarActualizacion(
+        TURNO,
+        puertos(sincronizacionFalsa(), creacionFalsa(), actualizarEvento),
+      );
+
+      expect(actualizarEvento).toHaveBeenCalledTimes(1);
+      expect(actualizarEvento).toHaveBeenCalledWith({ turnoId: TURNO });
+    });
+
+    it('registra lo que pasó, con el evento adentro', async () => {
+      const registro = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await manejarActualizacion(TURNO, puertos());
+
+      expect(registro).toHaveBeenCalledTimes(1);
+      const linea = String(registro.mock.calls[0]?.[0]);
+      expect(linea).toContain(TURNO);
+      expect(linea).toContain(EVENTO);
+    });
+
+    it('y también cuando no actualizó nada, con el motivo', async () => {
+      const registro = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const actualizarEvento = vi.fn<ActualizarEvento>(async () => ({
+        actualizado: false,
+        motivo: 'turno-no-confirmado',
+      }));
+
+      await manejarActualizacion(
+        TURNO,
+        puertos(sincronizacionFalsa(), creacionFalsa(), actualizarEvento),
+      );
+
+      expect(String(registro.mock.calls[0]?.[0])).toContain('turno-no-confirmado');
+    });
+
+    pruebaConRedis(
+      'el circuito completo: encolarActualizacion lo hace correr (RF-2.3)',
+      async () => {
+        const actualizarEvento = actualizacionFalsa();
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        crearWorkerCalendario(puertos(sincronizacionFalsa(), creacionFalsa(), actualizarEvento));
+
+        await encolarActualizacion(TURNO);
+
+        await vi.waitFor(() => expect(actualizarEvento).toHaveBeenCalledWith({ turnoId: TURNO }), {
           timeout: 10_000,
           interval: 50,
         });

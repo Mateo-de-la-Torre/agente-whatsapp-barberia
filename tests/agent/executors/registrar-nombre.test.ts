@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PuertosDelEspejo } from '../../../src/agent/executors/espejo';
 import { capitalizar, registrarNombre } from '../../../src/agent/executors/registrar-nombre';
 
 /**
@@ -17,11 +18,46 @@ let hayBase = false;
 
 const PREFIJO = 'test-nombre-';
 const marca = `${PREFIJO}${Date.now()}`;
-const ids = { barberia: '', otra: '', sinNombre: '', conNombre: '', deLaOtra: '' };
+const ids = {
+  barberia: '',
+  otra: '',
+  sinNombre: '',
+  conNombre: '',
+  deLaOtra: '',
+  servicio: '',
+};
+
+/** Un martes de 2027, lejos de cualquier dato real. */
+const AHORA = new Date('2027-05-04T13:00:00.000Z');
+const DIA_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * El puerto del espejo (C18), que anota lo que se encoló.
+ *
+ * Qué hace el job no es asunto de este archivo: acá importa **cuáles** turnos se
+ * encolan, y que un encolado que falla no voltee el nombre que ya se guardó.
+ */
+function espejoFalso(alEncolar?: (turnoId: string) => Promise<void>) {
+  const encolados: string[] = [];
+
+  const puertos: PuertosDelEspejo = {
+    encolarCreacion: async () => undefined,
+    encolarActualizacion: async (turnoId) => {
+      encolados.push(turnoId);
+      if (alEncolar !== undefined) await alEncolar(turnoId);
+    },
+  };
+
+  return { encolados, puertos };
+}
 
 async function borrarBarberias(barberias: string[]) {
   if (barberias.length === 0) return;
-  await prisma.cliente.deleteMany({ where: { barberiaId: { in: barberias } } });
+  const where = { barberiaId: { in: barberias } };
+  await prisma.bloqueOcupado.deleteMany({ where });
+  await prisma.turno.deleteMany({ where });
+  await prisma.cliente.deleteMany({ where });
+  await prisma.servicio.deleteMany({ where });
   await prisma.barberia.deleteMany({ where: { id: { in: barberias } } });
 }
 
@@ -81,7 +117,51 @@ beforeAll(async () => {
       data: { barberiaId: ids.otra, telefono: '543415550003', nombre: 'Intocable' },
     })
   ).id;
+
+  ids.servicio = (
+    await prisma.servicio.create({
+      data: {
+        barberiaId: ids.barberia,
+        nombre: 'Corte de pelo',
+        nombreCorto: 'Corte',
+        categoria: 'Cortes de pelo',
+        precio: 12000,
+        duracionMin: 50,
+        bloques: 2,
+      },
+      select: { id: true },
+    })
+  ).id;
 }, 30000);
+
+beforeEach(async () => {
+  if (!hayBase) return;
+  await prisma.turno.deleteMany({ where: { barberiaId: { in: [ids.barberia, ids.otra] } } });
+});
+
+/** Un turno de este cliente, corrido respecto de AHORA. */
+async function nuevoTurno(
+  clienteId: string,
+  desplazamientoMs: number,
+  estado: 'confirmado' | 'cancelado' = 'confirmado',
+): Promise<string> {
+  const inicio = new Date(AHORA.getTime() + desplazamientoMs);
+
+  const turno = await prisma.turno.create({
+    data: {
+      barberiaId: ids.barberia,
+      clienteId,
+      servicioId: ids.servicio,
+      inicio,
+      fin: new Date(inicio.getTime() + 50 * 60 * 1000),
+      precio: 12000,
+      estado,
+    },
+    select: { id: true },
+  });
+
+  return turno.id;
+}
 
 afterAll(async () => {
   if (hayBase) await borrarBarberias([ids.barberia, ids.otra]);
@@ -142,8 +222,9 @@ describe('guardar el nombre (RF-1.4)', () => {
   prueba('lo deja en la fila del cliente', async () => {
     const salida = await registrarNombre(
       prisma,
-      { barberiaId: ids.barberia, clienteId: ids.sinNombre },
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
       { nombre: 'Mateo' },
+      espejoFalso().puertos,
     );
 
     expect(salida).toEqual({ resultado: 'ok', nombre: 'Mateo' });
@@ -153,8 +234,9 @@ describe('guardar el nombre (RF-1.4)', () => {
   prueba('se guarda capitalizado, no como vino del teclado', async () => {
     const salida = await registrarNombre(
       prisma,
-      { barberiaId: ids.barberia, clienteId: ids.sinNombre },
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
       { nombre: 'juan' },
+      espejoFalso().puertos,
     );
 
     expect(salida).toEqual({ resultado: 'ok', nombre: 'Juan' });
@@ -166,8 +248,9 @@ describe('guardar el nombre (RF-1.4)', () => {
     // cliente leería su nombre escrito distinto a como quedó registrado.
     const salida = await registrarNombre(
       prisma,
-      { barberiaId: ids.barberia, clienteId: ids.sinNombre },
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
       { nombre: '  Ana   María  ' },
+      espejoFalso().puertos,
     );
 
     if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
@@ -179,8 +262,9 @@ describe('guardar el nombre (RF-1.4)', () => {
     // cual se lee mal en el saludo y en la agenda del barbero.
     await registrarNombre(
       prisma,
-      { barberiaId: ids.barberia, clienteId: ids.sinNombre },
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
       { nombre: '  Ana   María  ' },
+      espejoFalso().puertos,
     );
 
     expect(await nombreDe(ids.sinNombre)).toBe('Ana María');
@@ -195,14 +279,16 @@ describe('lo que no es un nombre', () => {
     // identificar en la agenda.
     await registrarNombre(
       prisma,
-      { barberiaId: ids.barberia, clienteId: ids.sinNombre },
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
       { nombre: 'Valido' },
+      espejoFalso().puertos,
     );
 
     const salida = await registrarNombre(
       prisma,
-      { barberiaId: ids.barberia, clienteId: ids.sinNombre },
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
       { nombre: '   ' },
+      espejoFalso().puertos,
     );
 
     expect(salida.resultado).toBe('NOMBRE_INVALIDO');
@@ -214,8 +300,9 @@ describe('cambiar el nombre (RF-1.5)', () => {
   prueba('pisa el que ya estaba, sin pedir ningún otro dato', async () => {
     const salida = await registrarNombre(
       prisma,
-      { barberiaId: ids.barberia, clienteId: ids.conNombre },
+      { barberiaId: ids.barberia, clienteId: ids.conNombre, ahora: AHORA },
       { nombre: 'Juan Carlos' },
+      espejoFalso().puertos,
     );
 
     expect(salida.resultado).toBe('ok');
@@ -232,8 +319,9 @@ describe('el aislamiento entre barberías', () => {
     await expect(
       registrarNombre(
         prisma,
-        { barberiaId: ids.barberia, clienteId: ids.deLaOtra },
+        { barberiaId: ids.barberia, clienteId: ids.deLaOtra, ahora: AHORA },
         { nombre: 'Pisado' },
+        espejoFalso().puertos,
       ),
     ).rejects.toThrow();
 
@@ -244,9 +332,99 @@ describe('el aislamiento entre barberías', () => {
     await expect(
       registrarNombre(
         prisma,
-        { barberiaId: ids.barberia, clienteId: 'no-existe' },
+        { barberiaId: ids.barberia, clienteId: 'no-existe', ahora: AHORA },
         { nombre: 'Nadie' },
+        espejoFalso().puertos,
       ),
     ).rejects.toThrow();
+  });
+});
+
+describe('el espejo del calendario (C18, RF-2.3)', () => {
+  prueba('encola un job por cada turno futuro confirmado', async () => {
+    // Decisión del builder: todos y no solo el próximo. RF-3.5 dice que hay uno,
+    // pero la base permite dos, y el segundo se quedaría con el teléfono en vez
+    // del nombre para siempre.
+    const primero = await nuevoTurno(ids.sinNombre, DIA_MS);
+    const segundo = await nuevoTurno(ids.sinNombre, 2 * DIA_MS);
+    const espejo = espejoFalso();
+
+    await registrarNombre(
+      prisma,
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
+      { nombre: 'Mateo' },
+      espejo.puertos,
+    );
+
+    expect([...espejo.encolados].sort()).toEqual([primero, segundo].sort());
+  });
+
+  prueba('no encola los pasados, ni los cancelados, ni los de otro cliente', async () => {
+    await nuevoTurno(ids.sinNombre, -DIA_MS);
+    await nuevoTurno(ids.sinNombre, DIA_MS, 'cancelado');
+    await nuevoTurno(ids.conNombre, DIA_MS);
+    const suyo = await nuevoTurno(ids.sinNombre, DIA_MS);
+    const espejo = espejoFalso();
+
+    await registrarNombre(
+      prisma,
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
+      { nombre: 'Mateo' },
+      espejo.puertos,
+    );
+
+    expect(espejo.encolados).toEqual([suyo]);
+  });
+
+  prueba('sin turnos por delante no encola nada', async () => {
+    const espejo = espejoFalso();
+
+    const salida = await registrarNombre(
+      prisma,
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
+      { nombre: 'Mateo' },
+      espejo.puertos,
+    );
+
+    expect(salida.resultado).toBe('ok');
+    expect(espejo.encolados).toEqual([]);
+  });
+
+  prueba('un nombre que no es un nombre no encola nada', async () => {
+    await nuevoTurno(ids.sinNombre, DIA_MS);
+    const espejo = espejoFalso();
+
+    const salida = await registrarNombre(
+      prisma,
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
+      { nombre: '   ' },
+      espejo.puertos,
+    );
+
+    expect(salida.resultado).toBe('NOMBRE_INVALIDO');
+    expect(espejo.encolados).toEqual([]);
+  });
+
+  prueba('si el encolado falla, el nombre sigue guardado y la salida sigue ok (D10)', async () => {
+    // El nombre **ya se escribió**. Un Redis caído no puede hacer que el cliente
+    // reciba un error por algo que sí quedó guardado.
+    await nuevoTurno(ids.sinNombre, DIA_MS);
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const espejo = espejoFalso(async () => {
+      throw new Error('Redis no contesta');
+    });
+
+    const salida = await registrarNombre(
+      prisma,
+      { barberiaId: ids.barberia, clienteId: ids.sinNombre, ahora: AHORA },
+      { nombre: 'Mateo' },
+      espejo.puertos,
+    );
+
+    expect(salida.resultado).toBe('ok');
+    expect(await nombreDe(ids.sinNombre)).toBe('Mateo');
+    expect(registro).toHaveBeenCalledTimes(1);
+    expect(String(registro.mock.calls[0]?.[0])).toContain('[calendario]');
+    registro.mockRestore();
   });
 });

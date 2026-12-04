@@ -48,7 +48,12 @@ import { redis } from '../../src/db/redis';
 const prisma = new PrismaClient();
 
 /** El espejo del calendario (C17) no es asunto de este archivo: solo tiene que existir. */
-const ESPEJO_FALSO = { espejo: { encolarCreacion: async () => undefined } };
+const ESPEJO_FALSO = {
+  espejo: {
+    encolarCreacion: async () => undefined,
+    encolarActualizacion: async () => undefined,
+  },
+};
 let hayBase = false;
 let hayRedis = false;
 
