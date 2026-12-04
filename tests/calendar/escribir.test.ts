@@ -6,6 +6,7 @@ import { CLAVE_DE_LA_MARCA_PROPIA } from '../../src/calendar/evento';
 import {
   MARGEN_DE_BUSQUEDA_DIAS,
   actualizarEventoDelTurno,
+  borrarEventoDelTurno,
   crearEventoDelTurno,
 } from '../../src/calendar/escribir';
 import { ErrorDeGoogleCalendar, type ClienteDeCalendario } from '../../src/calendar/google.client';
@@ -45,12 +46,14 @@ const ids = { barberia: '', sinCalendario: '', cliente: '', servicio: '', servic
 type Listar = ClienteDeCalendario['listarEventos'];
 type Crear = ClienteDeCalendario['crearEvento'];
 type Actualizar = ClienteDeCalendario['actualizarEvento'];
+type Borrar = ClienteDeCalendario['borrarEvento'];
 
 /** El doble, con el tipo de cada mock conservado: hay tests que miran sus llamadas. */
 interface CalendarioFalso extends ClienteDeCalendario {
   listarEventos: Mock<Listar>;
   crearEvento: Mock<Crear>;
   actualizarEvento: Mock<Actualizar>;
+  borrarEvento: Mock<Borrar>;
 }
 
 function calendarioFalso(
@@ -58,13 +61,14 @@ function calendarioFalso(
     encontrados?: calendar_v3.Schema$Event[];
     alCrear?: Crear;
     alActualizar?: Actualizar;
+    alBorrar?: Borrar;
   } = {},
 ): CalendarioFalso {
   return {
     listarEventos: vi.fn<Listar>(async () => opciones.encontrados ?? []),
     crearEvento: vi.fn<Crear>(opciones.alCrear ?? (async () => EVENTO_NUEVO)),
     actualizarEvento: vi.fn<Actualizar>(opciones.alActualizar ?? (async () => undefined)),
-    borrarEvento: async () => undefined,
+    borrarEvento: vi.fn<Borrar>(opciones.alBorrar ?? (async () => undefined)),
   };
 }
 
@@ -453,6 +457,159 @@ describe('crearEventoDelTurno', () => {
       await expect(
         actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId }),
       ).rejects.toBeInstanceOf(ErrorDeGoogleCalendar);
+    });
+
+    pruebaConBase('pero un 404 no: el barbero ya lo borró a mano', async () => {
+      // El plan lo pide para los dos jobs y C18 lo dejó propagándose: así, cada
+      // cambio de nombre de ese cliente dejaba un job rojo. La columna **no** se
+      // limpia acá, al revés que en el borrado: limpiarla haría que el próximo
+      // `registrar_nombre` caiga en el camino de la adopción, no encuentre nada
+      // y falle con un mensaje que miente.
+      const turnoId = await nuevoTurno({ googleEventId: 'evt-1' });
+      const calendario = calendarioFalso({
+        alActualizar: async () => {
+          throw new ErrorDeGoogleCalendar('no se pudo actualizar el evento [404]', { codigo: 404 });
+        },
+      });
+
+      const resultado = await actualizarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ actualizado: false, motivo: 'el-evento-ya-no-esta' });
+      expect(await guardado(turnoId)).toBe('evt-1');
+    });
+  });
+
+  describe('borrarEventoDelTurno', () => {
+    pruebaConBase('borra el evento y deja la columna en null (RF-2.4)', async () => {
+      const turnoId = await nuevoTurno({ estado: 'cancelado', googleEventId: 'evt-1' });
+      const calendario = calendarioFalso();
+
+      const resultado = await borrarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ borrado: 'si', eventId: 'evt-1' });
+      expect(calendario.borrarEvento).toHaveBeenCalledWith({
+        calendarId: CAL_ESCRITURA,
+        eventId: 'evt-1',
+      });
+      // La columna significa "hay un evento allá con este id": después de
+      // borrarlo es mentira, y el día que exista el barrido de reconciliación
+      // este turno le aparecería como trabajo pendiente.
+      expect(await guardado(turnoId)).toBeNull();
+    });
+
+    pruebaConBase('un turno confirmado no se toca, y el motivo lo dice', async () => {
+      // Es el único de los tres jobs que, equivocado, **le saca al barbero un
+      // turno de verdad** de la pantalla que abre. Un `borrar` sobre un turno
+      // confirmado es un job viejo o un bug nuestro, y la respuesta es no tocar
+      // Google.
+      const turnoId = await nuevoTurno({ googleEventId: 'evt-1' });
+      const calendario = calendarioFalso();
+
+      const resultado = await borrarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ borrado: 'no', motivo: 'turno-no-cancelado' });
+      expect(calendario.borrarEvento).not.toHaveBeenCalled();
+      expect(calendario.listarEventos).not.toHaveBeenCalled();
+      expect(await guardado(turnoId)).toBe('evt-1');
+    });
+
+    pruebaConBase('sin calendario de escritura es un no-op (C22)', async () => {
+      const turnoId = await nuevoTurno({
+        barberiaId: ids.sinCalendario,
+        servicioId: ids.servicioSin,
+        estado: 'cancelado',
+        googleEventId: 'evt-1',
+      });
+      const calendario = calendarioFalso();
+
+      const resultado = await borrarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ borrado: 'no', motivo: 'sin-calendario-de-escritura' });
+      expect(calendario.borrarEvento).not.toHaveBeenCalled();
+    });
+
+    pruebaConBase('sin id guardado, lo encuentra por la marca y lo borra', async () => {
+      // El evento existe pero la columna quedó en null: el mismo caso que
+      // `crear` cura antes de escribir dos veces.
+      const turnoId = await nuevoTurno({ estado: 'cancelado' });
+      const calendario = calendarioFalso();
+      calendario.listarEventos.mockResolvedValue([eventoConMarca(turnoId, 'evt-hallado')]);
+
+      const resultado = await borrarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ borrado: 'si', eventId: 'evt-hallado' });
+      expect(calendario.borrarEvento.mock.calls[0][0].eventId).toBe('evt-hallado');
+      expect(await guardado(turnoId)).toBeNull();
+    });
+
+    pruebaConBase('sin id y sin evento se da por hecho, sin tirar', async () => {
+      // Nunca hubo evento: el `crear` no corrió todavía o falló. No hay nada que
+      // borrar, y tirar serían tres reintentos por cada cancelación temprana. Es
+      // seguro por el guardia de C17: un `crear` que corra después ve el turno
+      // cancelado y no escribe nada.
+      const turnoId = await nuevoTurno({ estado: 'cancelado' });
+      const calendario = calendarioFalso();
+
+      const resultado = await borrarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ borrado: 'no', motivo: 'nunca-hubo-evento' });
+      expect(calendario.listarEventos).toHaveBeenCalledTimes(1);
+      expect(calendario.borrarEvento).not.toHaveBeenCalled();
+    });
+
+    pruebaConBase('un 404 es el evento que el barbero borró a mano: cumplido', async () => {
+      const turnoId = await nuevoTurno({ estado: 'cancelado', googleEventId: 'evt-1' });
+      const calendario = calendarioFalso({
+        alBorrar: async () => {
+          throw new ErrorDeGoogleCalendar('no se pudo borrar el evento [404]', { codigo: 404 });
+        },
+      });
+
+      const resultado = await borrarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ borrado: 'ya-no-estaba', eventId: 'evt-1' });
+      expect(await guardado(turnoId)).toBeNull();
+    });
+
+    pruebaConBase('y un 410 cuenta igual: el evento ya estaba borrado', async () => {
+      // No está medido —D3 midió un borrado, no dos—: se maneja a propósito,
+      // porque para nosotros 404 y 410 dicen lo mismo.
+      const turnoId = await nuevoTurno({ estado: 'cancelado', googleEventId: 'evt-1' });
+      const calendario = calendarioFalso({
+        alBorrar: async () => {
+          throw new ErrorDeGoogleCalendar('no se pudo borrar el evento [410]', { codigo: 410 });
+        },
+      });
+
+      const resultado = await borrarEventoDelTurno({ db: prisma, calendario }, { turnoId });
+
+      expect(resultado).toEqual({ borrado: 'ya-no-estaba', eventId: 'evt-1' });
+      expect(await guardado(turnoId)).toBeNull();
+    });
+
+    pruebaConBase('un 403 propaga: la autorización revocada no es un evento borrado', async () => {
+      // RF-1.4: un 403 sobre el calendario es la cara de la autorización que el
+      // barbero sacó, y tiene que quedar en los fallidos con el turno adentro.
+      const turnoId = await nuevoTurno({ estado: 'cancelado', googleEventId: 'evt-1' });
+      const calendario = calendarioFalso({
+        alBorrar: async () => {
+          throw new ErrorDeGoogleCalendar('no se pudo borrar el evento [403]', { codigo: 403 });
+        },
+      });
+
+      await expect(
+        borrarEventoDelTurno({ db: prisma, calendario }, { turnoId }),
+      ).rejects.toBeInstanceOf(ErrorDeGoogleCalendar);
+      // No se limpia la columna: el evento sigue allá.
+      expect(await guardado(turnoId)).toBe('evt-1');
+    });
+
+    pruebaConBase('un turno que ya no existe tira', async () => {
+      const calendario = calendarioFalso();
+
+      await expect(
+        borrarEventoDelTurno({ db: prisma, calendario }, { turnoId: 'no-existe' }),
+      ).rejects.toThrow();
     });
   });
 });

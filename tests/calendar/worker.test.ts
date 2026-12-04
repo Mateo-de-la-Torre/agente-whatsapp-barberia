@@ -2,10 +2,14 @@ import 'dotenv/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ResultadoDeSincronizacion } from '../../src/calendar/sincronizar';
 import {
+  NOMBRE_JOB_ACTUALIZAR,
+  NOMBRE_JOB_BORRAR,
+  NOMBRE_JOB_CREAR,
   NOMBRE_JOB_SINCRONIZAR,
   cerrarColaCalendario,
   colaCalendario,
   encolarActualizacion,
+  encolarBorrado,
   encolarCreacion,
   encolarSincronizacion,
   registrarRepetibles,
@@ -14,6 +18,7 @@ import {
   cerrarWorkerCalendario,
   crearWorkerCalendario,
   manejarActualizacion,
+  manejarBorrado,
   manejarCreacion,
   manejarSincronizacion,
   type PuertosDelCalendario,
@@ -38,6 +43,19 @@ const TURNO = 'c17w-trn-0001';
 const EVENTO = 'evt-escrito';
 const DIEZ_MINUTOS_MS = 10 * 60 * 1000;
 
+/**
+ * El nombre que esta cola **no** tiene.
+ *
+ * Antes acá iba el nombre del próximo job sin implementar —`crear` hasta C17,
+ * `actualizar` hasta C18, `borrar` hasta C19— y cada vez que ese job se
+ * implementaba el test pasaba a ejercitar la rama nueva con el `data`
+ * equivocado, verde por otro motivo. Con los cuatro nombres puestos ya no
+ * quedaba ninguno, así que va uno inventado **y la afirmación que lo mantiene
+ * inventado**: el día que alguien implemente un job con este nombre, el test
+ * falla en el momento en vez de seguir pasando por otra cosa.
+ */
+const NOMBRE_QUE_NO_EXISTE = 'un-nombre-que-esta-cola-no-tiene';
+
 function resumen(cuentas: Partial<ResultadoDeSincronizacion> = {}): ResultadoDeSincronizacion {
   return {
     desde: new Date('2027-01-01T00:00:00.000Z'),
@@ -56,6 +74,7 @@ function resumen(cuentas: Partial<ResultadoDeSincronizacion> = {}): ResultadoDeS
 type Sincronizar = PuertosDelCalendario['sincronizar'];
 type CrearEvento = PuertosDelCalendario['crearEvento'];
 type ActualizarEvento = PuertosDelCalendario['actualizarEvento'];
+type BorrarEvento = PuertosDelCalendario['borrarEvento'];
 
 /** El doble, con el tipo del mock conservado: hay tests que miran sus llamadas. */
 function sincronizacionFalsa() {
@@ -71,12 +90,17 @@ function actualizacionFalsa() {
   return vi.fn<ActualizarEvento>(async () => ({ actualizado: true, eventId: EVENTO }));
 }
 
+function borradoFalso() {
+  return vi.fn<BorrarEvento>(async () => ({ borrado: 'si', eventId: EVENTO }));
+}
+
 function puertos(
   sincronizar: Sincronizar = sincronizacionFalsa(),
   crearEvento: CrearEvento = creacionFalsa(),
   actualizarEvento: ActualizarEvento = actualizacionFalsa(),
+  borrarEvento: BorrarEvento = borradoFalso(),
 ): PuertosDelCalendario {
-  return { sincronizar, crearEvento, actualizarEvento };
+  return { sincronizar, crearEvento, actualizarEvento, borrarEvento };
 }
 
 /** El instante con el que se llamó al ciclo, que es lo que varios tests afirman. */
@@ -245,7 +269,10 @@ describe('worker.ts', () => {
         const sincronizar = sincronizacionFalsa();
         const crearEvento = creacionFalsa();
         const actualizarEvento = actualizacionFalsa();
-        const worker = crearWorkerCalendario(puertos(sincronizar, crearEvento, actualizarEvento));
+        const borrarEvento = borradoFalso();
+        const worker = crearWorkerCalendario(
+          puertos(sincronizar, crearEvento, actualizarEvento, borrarEvento),
+        );
         // Se esperan los **dos** desenlaces y no solo el fallo: un worker que
         // ignore el nombre desconocido termina el job bien, y así este test se
         // cae enseguida en vez de agotar su tiempo.
@@ -256,20 +283,25 @@ describe('worker.ts', () => {
           worker.on('completed', () => resolver({ estado: 'listo', mensaje: '' }));
         });
 
-        // El nombre tiene que ser uno que **de verdad** no exista, y ya es la
-        // tercera vez que hay que cambiarlo: decía `crear` hasta C17 y
-        // `actualizar` hasta C18, y cada vez que ese job se implementa el test
-        // pasa a ejercitar la rama nueva con el `data` equivocado en vez del
-        // nombre desconocido. Ahora va `borrar`, que es C19 -- y ahí se acaban
-        // los nombres de la cola, así que esa tarea tiene que repensar el test.
-        await colaCalendario().add('borrar', { turnoId: TURNO });
+        // El nombre inventado, y la afirmación que lo mantiene inventado: los
+        // cuatro nombres de la cola están implementados, así que ya no se puede
+        // tomar prestado el del próximo job (ver NOMBRE_QUE_NO_EXISTE).
+        expect([
+          NOMBRE_JOB_SINCRONIZAR,
+          NOMBRE_JOB_CREAR,
+          NOMBRE_JOB_ACTUALIZAR,
+          NOMBRE_JOB_BORRAR,
+        ]).not.toContain(NOMBRE_QUE_NO_EXISTE);
+
+        await colaCalendario().add(NOMBRE_QUE_NO_EXISTE, { turnoId: TURNO });
 
         const { estado, mensaje } = await desenlace;
         expect(estado).toBe('fallo');
-        expect(mensaje).toMatch(/borrar/);
+        expect(mensaje).toContain(NOMBRE_QUE_NO_EXISTE);
         expect(sincronizar).not.toHaveBeenCalled();
         expect(crearEvento).not.toHaveBeenCalled();
         expect(actualizarEvento).not.toHaveBeenCalled();
+        expect(borrarEvento).not.toHaveBeenCalled();
       },
       20_000,
     );
@@ -468,6 +500,78 @@ describe('worker.ts', () => {
         await encolarActualizacion(TURNO);
 
         await vi.waitFor(() => expect(actualizarEvento).toHaveBeenCalledWith({ turnoId: TURNO }), {
+          timeout: 10_000,
+          interval: 50,
+        });
+      },
+      20_000,
+    );
+  });
+
+  describe('el evento que desaparece (C19)', () => {
+    it('borra el evento del turno del job', async () => {
+      const borrarEvento = borradoFalso();
+
+      await manejarBorrado(
+        TURNO,
+        puertos(sincronizacionFalsa(), creacionFalsa(), actualizacionFalsa(), borrarEvento),
+      );
+
+      expect(borrarEvento).toHaveBeenCalledTimes(1);
+      expect(borrarEvento).toHaveBeenCalledWith({ turnoId: TURNO });
+    });
+
+    it('registra lo que pasó, con el evento adentro', async () => {
+      const registro = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await manejarBorrado(TURNO, puertos());
+
+      expect(registro).toHaveBeenCalledTimes(1);
+      const linea = String(registro.mock.calls[0]?.[0]);
+      expect(linea).toContain(TURNO);
+      expect(linea).toContain(EVENTO);
+    });
+
+    it('y también cuando no borró nada, con el motivo', async () => {
+      const registro = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const borrarEvento = vi.fn<BorrarEvento>(async () => ({
+        borrado: 'no',
+        motivo: 'nunca-hubo-evento',
+      }));
+
+      await manejarBorrado(
+        TURNO,
+        puertos(sincronizacionFalsa(), creacionFalsa(), actualizacionFalsa(), borrarEvento),
+      );
+
+      expect(String(registro.mock.calls[0]?.[0])).toContain('nunca-hubo-evento');
+    });
+
+    it('lo que tira el borrado se propaga: el job queda en los fallidos', async () => {
+      const borrarEvento = vi.fn<BorrarEvento>(async () => {
+        throw new Error('Google no contesta');
+      });
+
+      await expect(
+        manejarBorrado(
+          TURNO,
+          puertos(sincronizacionFalsa(), creacionFalsa(), actualizacionFalsa(), borrarEvento),
+        ),
+      ).rejects.toThrow('Google no contesta');
+    });
+
+    pruebaConRedis(
+      'el circuito completo: encolarBorrado lo hace correr (RF-2.4)',
+      async () => {
+        const borrarEvento = borradoFalso();
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        crearWorkerCalendario(
+          puertos(sincronizacionFalsa(), creacionFalsa(), actualizacionFalsa(), borrarEvento),
+        );
+
+        await encolarBorrado(TURNO);
+
+        await vi.waitFor(() => expect(borrarEvento).toHaveBeenCalledWith({ turnoId: TURNO }), {
           timeout: 10_000,
           interval: 50,
         });

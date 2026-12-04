@@ -39,6 +39,16 @@ const PRECIO = 17000;
 
 const ids = { barberia: '', cliente: '', conversacion: '', corte: '' };
 
+/**
+ * El espejo del calendario: acá solo tiene que existir. Lo que esta secuencia
+ * mira es qué turnos le quedan al cliente, y los jobs los prueban sus archivos.
+ */
+const ESPEJO_FALSO = {
+  encolarCreacion: async () => undefined,
+  encolarActualizacion: async () => undefined,
+  encolarBorrado: async () => undefined,
+};
+
 function enFunes(fecha: string, hora: string): Date {
   return aUtc(fecha, hora, FUNES);
 }
@@ -203,12 +213,22 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     expect((await elEstado()).mudanza?.turnoId).toBe(viejo.id);
 
     // (2) El aviso del cargo no escribe nada: el turno sigue en pie.
-    const aviso = await cancelarTurnoDelCliente(prisma, contexto(), { confirmado: false });
+    const aviso = await cancelarTurnoDelCliente(
+      prisma,
+      contexto(),
+      { confirmado: false },
+      ESPEJO_FALSO,
+    );
     expect(aviso.resultado).toBe('AVISO_DE_CANCELACION');
     expect(await turnosActivos()).toBe(1);
 
     // (3) La cancelación. **Acá es donde el 2026-11-14 se terminó todo.**
-    const cancelado = await cancelarTurnoDelCliente(prisma, contexto(), { confirmado: true });
+    const cancelado = await cancelarTurnoDelCliente(
+      prisma,
+      contexto(),
+      { confirmado: true },
+      ESPEJO_FALSO,
+    );
     expect(cancelado.resultado).toBe('CANCELADO');
     expect(await turnosActivos()).toBe(0);
 
@@ -236,7 +256,7 @@ describe('la mudanza, de punta a punta (T52f)', () => {
         clienteNombre: 'Mateo',
         propuesta: (await elEstado()).propuesta,
       },
-      { encolarCreacion: async () => undefined, encolarActualizacion: async () => undefined },
+      ESPEJO_FALSO,
     );
     expect(confirmado.resultado).toBe('ok');
     expect(await turnosActivos()).toBe(1);
@@ -253,7 +273,12 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     // oferta de un turno que nunca pidió mover.
     await darleElDelMartes();
 
-    const cancelado = await cancelarTurnoDelCliente(prisma, contexto(), { confirmado: true });
+    const cancelado = await cancelarTurnoDelCliente(
+      prisma,
+      contexto(),
+      { confirmado: true },
+      ESPEJO_FALSO,
+    );
 
     expect(cancelado.resultado).toBe('CANCELADO');
     expect(await textoDe(cancelado)).not.toMatch(/¿Te preparo/);

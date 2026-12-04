@@ -44,7 +44,8 @@ export const RESULTADO_ARGUMENTOS_INVALIDOS = 'ARGUMENTOS_INVALIDOS';
 
 /**
  * Los puertos que el despachador baja a los ejecutores: hoy solo el espejo del
- * calendario (C17), que es lo único que un ejecutor hace afuera de Postgres.
+ * calendario (C17 a C19), que es lo único que un ejecutor hace afuera de
+ * Postgres.
  */
 export interface PuertosDeLosEjecutores {
   espejo: PuertosDelEspejo;
@@ -207,7 +208,10 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         );
         if (!leido.success) return invalidos();
 
-        return componer(await cancelarTurnoDelCliente(db, sobreSuTurno, leido.data), paraElTexto);
+        return componer(
+          await cancelarTurnoDelCliente(db, sobreSuTurno, leido.data, puertos.espejo),
+          paraElTexto,
+        );
       }
 
       case 'derivar_a_humano': {

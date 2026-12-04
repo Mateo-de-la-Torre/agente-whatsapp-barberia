@@ -4,14 +4,16 @@ import { conexionParaCola } from '../db/redis';
 import {
   NOMBRE_COLA_CALENDARIO,
   NOMBRE_JOB_ACTUALIZAR,
+  NOMBRE_JOB_BORRAR,
   NOMBRE_JOB_CREAR,
   NOMBRE_JOB_SINCRONIZAR,
   datosDeActualizacion,
+  datosDeBorrado,
   datosDeCreacion,
   datosDeSincronizacion,
   type JobDelCalendario,
 } from './cola';
-import type { ResultadoDeActualizacion, ResultadoDeCreacion } from './escribir';
+import type { ResultadoDeActualizacion, ResultadoDeBorrado, ResultadoDeCreacion } from './escribir';
 import type { ResultadoDeSincronizacion } from './sincronizar';
 
 /**
@@ -36,6 +38,8 @@ export interface PuertosDelCalendario {
   crearEvento: (args: { turnoId: string }) => Promise<ResultadoDeCreacion>;
   /** El título y la descripción del evento, cuando el nombre llega (C18). */
   actualizarEvento: (args: { turnoId: string }) => Promise<ResultadoDeActualizacion>;
+  /** El evento que se va del calendario cuando el turno se cancela (C19). */
+  borrarEvento: (args: { turnoId: string }) => Promise<ResultadoDeBorrado>;
 }
 
 /**
@@ -122,6 +126,30 @@ export async function manejarActualizacion(
 }
 
 /**
+ * Saca el evento del calendario y registra lo que pasó.
+ *
+ * Mismo renglón y mismo motivo que los otros dos. El caso del medio —`ya no
+ * estaba`— es el que conviene poder leer: es el evento que el barbero borró a
+ * mano, y verlo en el log es la diferencia entre un borde conocido y una
+ * sorpresa.
+ */
+export async function manejarBorrado(
+  turnoId: string,
+  puertos: PuertosDelCalendario,
+): Promise<void> {
+  const resultado = await puertos.borrarEvento({ turnoId });
+
+  const detalle =
+    resultado.borrado === 'no'
+      ? `no se borró nada (${resultado.motivo})`
+      : resultado.borrado === 'ya-no-estaba'
+        ? `el evento ya no estaba: ${resultado.eventId}`
+        : `evento borrado: ${resultado.eventId}`;
+
+  console.log(`[calendario] borrar ${turnoId}: ${detalle}`);
+}
+
+/**
  * El worker vive mientras vive el proceso, pero se crea **cuando alguien lo
  * pide** y no al importar el módulo: `new Worker()` abre el socket en el
  * constructor y se pone a esperar trabajo sobre la cola, igual que `Queue`
@@ -150,9 +178,14 @@ export function crearWorkerCalendario(puertos: PuertosDelCalendario): Worker<Job
             return manejarActualizacion(datosDeActualizacion(job.data).turnoId, puertos);
           }
 
-          // Falta `borrar` (C19). Ignorar en silencio el nombre que no se conoce
-          // haría que ese job no corra nunca y que nada lo diga: tirar lo deja en
-          // los fallidos, con el nombre adentro del mensaje.
+          if (job.name === NOMBRE_JOB_BORRAR) {
+            return manejarBorrado(datosDeBorrado(job.data).turnoId, puertos);
+          }
+
+          // Los cuatro nombres de la cola están implementados, así que llegar
+          // acá es un job de una versión vieja o escrito a mano. Ignorarlo en
+          // silencio haría que no corra nunca y que nada lo diga: tirar lo deja
+          // en los fallidos, con el nombre adentro del mensaje.
           throw new Error(
             `El worker del calendario no sabe hacer \`${job.name}\`: el job queda en los fallidos.`,
           );

@@ -156,6 +156,7 @@ async function despachar(
     espejo: {
       encolarCreacion: async () => undefined,
       encolarActualizacion: async () => undefined,
+      encolarBorrado: async () => undefined,
     },
   })(decision, contexto(sobre));
 }

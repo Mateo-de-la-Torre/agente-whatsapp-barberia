@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { cancelarTurno } from '../../domain/booking';
 import { calcularPenalidad, type Penalidad } from '../../domain/policy';
+import type { PuertosDelEspejo } from './espejo';
 import {
   turnoQueViene,
   type BaseDeTurnoDelCliente,
@@ -64,6 +65,7 @@ export async function cancelarTurnoDelCliente(
   db: BaseDeCancelacion,
   contexto: ContextoConsultarTurno,
   argumentos: ArgumentosCancelarTurno,
+  puertos: PuertosDelEspejo,
 ): Promise<SalidaCancelarTurno> {
   const leido = await turnoQueViene(db, contexto);
   if (leido === null) {
@@ -99,6 +101,17 @@ export async function cancelarTurnoDelCliente(
 
   if (!cancelado.ok) {
     return { resultado: cancelado.error };
+  }
+
+  // El espejo del calendario (RF-2.4) va por la cola y **después** de que la
+  // transacción cerró: D10. Y el error se registra en vez de propagarse, porque
+  // el turno **ya está cancelado**: contestarle "no se pudo" a un cliente que ya
+  // perdió su turno es el peor de los dos errores. Lo que se pierde es que el
+  // evento se quede en pie, ocupando un horario que volvió a estar en venta.
+  try {
+    await puertos.encolarBorrado(turno.id);
+  } catch (error) {
+    console.error(`[calendario] no se pudo encolar el borrado del turno ${turno.id}:`, error);
   }
 
   // La penalidad es la que aplicó la transacción, no la que se avisó: si el

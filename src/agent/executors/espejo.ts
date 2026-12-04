@@ -2,10 +2,10 @@
  * El puerto del espejo del calendario: lo único que un ejecutor hace afuera de
  * Postgres.
  *
- * Vive en su propio módulo porque lo necesitan **dos** ejecutores —
- * `confirmar_turno` cuando el turno queda agendado (C17) y `registrar_nombre`
- * cuando el nombre llega (C18)—, y va a sumar un tercero con `cancelar_turno`
- * (C19). Que uno importara el tipo del otro sería un acoplamiento que no
+ * Vive en su propio módulo porque lo necesitan **tres** ejecutores —
+ * `confirmar_turno` cuando el turno queda agendado (C17), `registrar_nombre`
+ * cuando el nombre llega (C18) y `cancelar_turno` cuando el turno se cae
+ * (C19)—. Que uno importara el tipo del otro sería un acoplamiento que no
  * significa nada.
  *
  * **Es obligatorio y no opcional** en las firmas que lo reciben: un puerto que
@@ -20,4 +20,6 @@ export interface PuertosDelEspejo {
   encolarCreacion: (turnoId: string) => Promise<void>;
   /** El título y la descripción, cuando el nombre del cliente llega (RF-2.3). */
   encolarActualizacion: (turnoId: string) => Promise<void>;
+  /** El evento que se va del calendario cuando el turno se cancela (RF-2.4). */
+  encolarBorrado: (turnoId: string) => Promise<void>;
 }

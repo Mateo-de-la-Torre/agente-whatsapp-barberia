@@ -1,10 +1,11 @@
 import 'dotenv/config';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cancelarTurnoDelCliente,
   type BaseDeCancelacion,
 } from '../../../src/agent/executors/cancelar-turno';
+import type { PuertosDelEspejo } from '../../../src/agent/executors/espejo';
 import { crearTurno } from '../../../src/domain/booking';
 import { aUtc } from '../../../src/domain/time';
 
@@ -201,11 +202,36 @@ async function agendar(
   return creado.turno;
 }
 
-async function cancelar(confirmado: boolean, sobre: Record<string, unknown> = {}) {
+/**
+ * El espejo del calendario (C19), que anota lo que le pidieron encolar.
+ *
+ * Es un doble: qué hace el job `borrar` lo prueba `escribir.test.ts`. Lo que se
+ * verifica acá es **cuándo** se encola, que es la mitad que vive en el ejecutor.
+ */
+function espejoQueAnota(opciones: { alEncolar?: () => Promise<void> } = {}) {
+  const encolados: string[] = [];
+  const puertos: PuertosDelEspejo = {
+    encolarCreacion: async () => undefined,
+    encolarActualizacion: async () => undefined,
+    encolarBorrado: async (turnoId) => {
+      encolados.push(turnoId);
+      if (opciones.alEncolar !== undefined) await opciones.alEncolar();
+    },
+  };
+
+  return { puertos, encolados };
+}
+
+async function cancelar(
+  confirmado: boolean,
+  sobre: Record<string, unknown> = {},
+  puertos: PuertosDelEspejo = espejoQueAnota().puertos,
+) {
   return cancelarTurnoDelCliente(
     prisma,
     { barberiaId: ids.barberia, clienteId: ids.cliente, ahora: AHORA, ...sobre },
     { confirmado },
+    puertos,
   );
 }
 
@@ -409,6 +435,54 @@ describe('la cancelación: con `confirmado: true` (RF-5.1, RF-5.3)', () => {
     expect(salida.penalidad.monto).toBe(PRECIO_CORTE * 0.5);
     expect((await estadoDe(turno.id)).montoPenalidad?.toNumber()).toBe(PRECIO_CORTE * 0.5);
   });
+
+  prueba('encola el borrado del evento del turno que canceló (RF-2.4)', async () => {
+    const turno = await agendar();
+    const espejo = espejoQueAnota();
+
+    const salida = await cancelar(true, {}, espejo.puertos);
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect(espejo.encolados).toEqual([turno.id]);
+  });
+
+  prueba('el aviso no encola nada: todavía no se canceló', async () => {
+    await agendar();
+    const espejo = espejoQueAnota();
+
+    const salida = await cancelar(false, {}, espejo.puertos);
+
+    expect(salida.resultado).toBe('AVISO_DE_CANCELACION');
+    expect(espejo.encolados).toEqual([]);
+  });
+
+  prueba('sin turno tampoco', async () => {
+    const espejo = espejoQueAnota();
+
+    await cancelar(true, {}, espejo.puertos);
+
+    expect(espejo.encolados).toEqual([]);
+  });
+
+  prueba('si el encolado falla, el turno sigue cancelado y la salida no cambia', async () => {
+    // D10, igual que en C17 y C18: el turno **ya está cancelado en la base**, y
+    // contestarle "no se pudo" a un cliente que ya perdió su turno es el peor de
+    // los dos errores. Lo que se pierde es el evento en la pantalla del barbero.
+    const turno = await agendar();
+    const espejo = espejoQueAnota({
+      alEncolar: async () => {
+        throw new Error('Redis no contesta');
+      },
+    });
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const salida = await cancelar(true, {}, espejo.puertos);
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await estadoDe(turno.id)).estado).toBe('cancelado');
+    expect(String(registro.mock.calls[0]?.[0])).toContain(turno.id);
+    registro.mockRestore();
+  });
 });
 
 describe('la carrera contra el reloj', () => {
@@ -456,13 +530,18 @@ describe('la carrera contra el reloj', () => {
     const inicio = enFunes(MARTES, '07:00');
     const turno = await agendar({ inicio });
 
+    const espejo = espejoQueAnota();
+
     const salida = await cancelarTurnoDelCliente(
       conUnTurnoQueYaEmpezo(inicio, turno.id),
       { barberiaId: ids.barberia, clienteId: ids.cliente, ahora: AHORA },
       { confirmado: true },
+      espejo.puertos,
     );
 
     expect(salida.resultado).toBe('TURNO_YA_PASO');
     expect((await estadoDe(turno.id)).estado).toBe('confirmado');
+    // Nada se canceló, así que no hay ningún evento que sacar del calendario.
+    expect(espejo.encolados).toEqual([]);
   });
 });

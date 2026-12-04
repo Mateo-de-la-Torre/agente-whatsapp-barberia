@@ -5,15 +5,18 @@ import { conexionParaCola, redis } from '../../src/db/redis';
 import {
   NOMBRE_COLA_CALENDARIO,
   NOMBRE_JOB_ACTUALIZAR,
+  NOMBRE_JOB_BORRAR,
   NOMBRE_JOB_CREAR,
   NOMBRE_JOB_SINCRONIZAR,
   PREFIJO_REPETIBLE,
   cerrarColaCalendario,
   colaCalendario,
   datosDeActualizacion,
+  datosDeBorrado,
   datosDeCreacion,
   datosDeSincronizacion,
   encolarActualizacion,
+  encolarBorrado,
   encolarCreacion,
   encolarSincronizacion,
   registrarRepetibles,
@@ -542,6 +545,42 @@ describe('cola.ts', () => {
     it('su lector tira si el job no trae turnoId, y nombra el job', () => {
       expect(() => datosDeActualizacion({ barberiaId: BARBERIA })).toThrow(/actualizar/);
       expect(datosDeActualizacion({ turnoId: TURNO })).toEqual({ turnoId: TURNO });
+    });
+  });
+
+  describe('el job `borrar` (C19)', () => {
+    pruebaConRedis('queda visible en Redis con el turno adentro', async () => {
+      await encolarBorrado(TURNO);
+
+      const [job, ...resto] = await enLaCola();
+      expect(resto).toEqual([]);
+      expect(job.name).toBe('borrar');
+      expect(NOMBRE_JOB_BORRAR).toBe('borrar');
+      expect(job.data).toEqual({ turnoId: TURNO });
+      expect(Object.keys(job.data)).toEqual(['turnoId']);
+    });
+
+    pruebaConRedis('hereda los tres intentos y el backoff de la cola (RF-2.6)', async () => {
+      await encolarBorrado(TURNO);
+
+      const [job] = await enLaCola();
+      expect(job.opts.attempts).toBe(3);
+      expect(job.opts.backoff).toEqual({ type: 'exponential', delay: 2000 });
+    });
+
+    pruebaConRedis('los cuatro nombres conviven en la misma cola', async () => {
+      await encolarSincronizacion(BARBERIA);
+      await encolarCreacion(TURNO);
+      await encolarActualizacion(TURNO);
+      await encolarBorrado(TURNO);
+
+      const nombres = (await enLaCola()).map((job) => job.name).sort();
+      expect(nombres).toEqual(['actualizar', 'borrar', 'crear', 'sincronizar']);
+    });
+
+    it('su lector tira si el job no trae turnoId, y nombra el job', () => {
+      expect(() => datosDeBorrado({ barberiaId: BARBERIA })).toThrow(/borrar/);
+      expect(datosDeBorrado({ turnoId: TURNO })).toEqual({ turnoId: TURNO });
     });
   });
 });

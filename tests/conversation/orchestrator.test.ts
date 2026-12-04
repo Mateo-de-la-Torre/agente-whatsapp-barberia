@@ -52,6 +52,7 @@ const ESPEJO_FALSO = {
   espejo: {
     encolarCreacion: async () => undefined,
     encolarActualizacion: async () => undefined,
+    encolarBorrado: async () => undefined,
   },
 };
 let hayBase = false;

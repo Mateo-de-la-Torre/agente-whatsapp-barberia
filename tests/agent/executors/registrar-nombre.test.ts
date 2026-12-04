@@ -46,6 +46,7 @@ function espejoFalso(alEncolar?: (turnoId: string) => Promise<void>) {
       encolados.push(turnoId);
       if (alEncolar !== undefined) await alEncolar(turnoId);
     },
+    encolarBorrado: async () => undefined,
   };
 
   return { encolados, puertos };

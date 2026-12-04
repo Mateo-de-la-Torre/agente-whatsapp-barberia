@@ -1,13 +1,13 @@
 import type { PrismaClient } from '@prisma/client';
 import { cuerpoDelEvento, descripcionDelEvento, tituloDelEvento } from './espejo';
 import { CLAVE_DE_LA_MARCA_PROPIA } from './evento';
-import type { ClienteDeCalendario } from './google.client';
+import { ErrorDeGoogleCalendar, type ClienteDeCalendario } from './google.client';
 
 /**
  * La escritura en el calendario del barbero: el espejo, del lado que escribe.
  *
- * Simétrico de `sincronizar.ts`, que es la lectura completa. Acá entra el job
- * `crear` (C17) y van a entrar `actualizar` y `borrar` (C18 y C19).
+ * Simétrico de `sincronizar.ts`, que es la lectura completa. Acá entran los tres
+ * jobs de la escritura: `crear` (C17), `actualizar` (C18) y `borrar` (C19).
  *
  * **Nunca corre en el camino del mensaje ni dentro de la transacción del turno**
  * (D10): lo llama el worker, desde la cola, después de que la confirmación ya
@@ -34,9 +34,40 @@ export type ResultadoDeCreacion =
   | { escrito: 'nuevo' | 'ya-estaba'; eventId: string }
   | { escrito: 'no'; motivo: MotivoDeNoEscribir };
 
+export type MotivoDeNoActualizar =
+  'turno-no-confirmado' | 'sin-calendario-de-escritura' | 'el-evento-ya-no-esta';
+
 export type ResultadoDeActualizacion =
-  | { actualizado: true; eventId: string }
-  | { actualizado: false; motivo: 'turno-no-confirmado' | 'sin-calendario-de-escritura' };
+  { actualizado: true; eventId: string } | { actualizado: false; motivo: MotivoDeNoActualizar };
+
+export type MotivoDeNoBorrar =
+  'turno-no-cancelado' | 'sin-calendario-de-escritura' | 'nunca-hubo-evento';
+
+export type ResultadoDeBorrado =
+  { borrado: 'si' | 'ya-no-estaba'; eventId: string } | { borrado: 'no'; motivo: MotivoDeNoBorrar };
+
+/**
+ * Los dos códigos que significan "el evento ya no está del otro lado", que **no
+ * es un error**.
+ *
+ * El `404` es el caso que la spec ya resuelve a favor de Postgres: el barbero
+ * borró el evento a mano. El `410` es el mismo hecho dicho por Google cuando el
+ * recurso ya estaba borrado; **no está medido** —D3 midió un borrado, no dos— y
+ * se maneja igual a propósito, porque tratarlo como fallo serían tres reintentos
+ * y un renglón rojo por un evento que no existe.
+ *
+ * Cualquier otro código propaga: un `403` es la autorización revocada (RF-1.4) y
+ * un `5xx` es para lo que está el reintento (RF-2.6).
+ */
+const CODIGOS_DEL_EVENTO_AUSENTE = [404, 410];
+
+function elEventoYaNoEsta(error: unknown): boolean {
+  return (
+    error instanceof ErrorDeGoogleCalendar &&
+    error.codigo !== undefined &&
+    CODIGOS_DEL_EVENTO_AUSENTE.includes(error.codigo)
+  );
+}
 
 /**
  * Todo lo que hace falta del turno para escribir o reescribir su evento: lo que
@@ -181,13 +212,84 @@ export async function actualizarEventoDelTurno(
 
   const eventId = turno.googleEventId ?? (await adoptarElPropio(puertos, calendarId, turno));
 
-  await calendario.actualizarEvento({
-    calendarId,
-    eventId,
-    cambios: { summary: tituloDelEvento(turno), description: descripcionDelEvento(turno) },
-  });
+  try {
+    await calendario.actualizarEvento({
+      calendarId,
+      eventId,
+      cambios: { summary: tituloDelEvento(turno), description: descripcionDelEvento(turno) },
+    });
+  } catch (error) {
+    if (!elEventoYaNoEsta(error)) throw error;
+
+    // La columna **no** se limpia acá, al revés que en el borrado: limpiarla
+    // haría que el próximo `registrar_nombre` de este cliente caiga en el
+    // camino de la adopción, no encuentre nada y falle con un mensaje que
+    // miente. Y un 404 acá significa que el barbero sacó el evento a propósito:
+    // volver a escribírselo sería pelearle.
+    return { actualizado: false, motivo: 'el-evento-ya-no-esta' };
+  }
 
   return { actualizado: true, eventId };
+}
+
+/**
+ * Saca del calendario el evento de un turno cancelado (RF-2.4).
+ *
+ * Un turno cancelado cuyo evento se queda en pie es peor que un evento que
+ * falta: el barbero ve ocupado un horario que el agente ya volvió a poner en
+ * venta, y con el two-way de Fresha (D2) ese evento se lo sigue bloqueando
+ * también a la reserva pública.
+ *
+ * **El guardia que importa es el primero.** De los tres jobs de la escritura
+ * éste es el único que, equivocado, le saca al barbero un turno de verdad de la
+ * pantalla que abre, así que un `borrar` sobre un turno que no está cancelado
+ * —un job viejo, un bug nuestro— no toca Google.
+ *
+ * Sin `googleEventId` busca por la marca, con el mismo criterio de C17, y si no
+ * hay nada **se da por hecho**: no hay evento que borrar porque el `crear` no
+ * corrió todavía o falló. Es seguro porque el `crear` que corra después va a ver
+ * el turno cancelado y no va a escribir nada.
+ *
+ * Y después de borrar, `googleEventId` vuelve a `null` (decisión del builder,
+ * 2026-12-03): la columna significa "hay un evento allá con este id", y después
+ * de borrarlo es mentira.
+ */
+export async function borrarEventoDelTurno(
+  puertos: PuertosDeEscritura,
+  args: { turnoId: string },
+): Promise<ResultadoDeBorrado> {
+  const { db, calendario } = puertos;
+  const turno = await leerElTurno(db, args.turnoId);
+
+  if (turno.estado !== 'cancelado') return { borrado: 'no', motivo: 'turno-no-cancelado' };
+
+  const calendarId = turno.barberia.googleCalendarEscritura;
+  if (calendarId === null) return { borrado: 'no', motivo: 'sin-calendario-de-escritura' };
+
+  const eventId = turno.googleEventId ?? (await buscarElPropio(calendario, calendarId, turno));
+  if (eventId === undefined) return { borrado: 'no', motivo: 'nunca-hubo-evento' };
+
+  const estaba = await borrarDeGoogle(calendario, calendarId, eventId);
+  await olvidarElId(db, turno.id);
+
+  return { borrado: estaba ? 'si' : 'ya-no-estaba', eventId };
+}
+
+/** `false` si el evento ya no estaba, que es un borrado cumplido igual. */
+async function borrarDeGoogle(
+  calendario: ClienteDeCalendario,
+  calendarId: string,
+  eventId: string,
+): Promise<boolean> {
+  try {
+    await calendario.borrarEvento({ calendarId, eventId });
+
+    return true;
+  } catch (error) {
+    if (!elEventoYaNoEsta(error)) throw error;
+
+    return false;
+  }
 }
 
 /**
@@ -225,4 +327,8 @@ async function guardarElId(
   googleEventId: string,
 ): Promise<void> {
   await db.turno.update({ where: { id: turnoId }, data: { googleEventId } });
+}
+
+async function olvidarElId(db: BaseDeEscritura, turnoId: string): Promise<void> {
+  await db.turno.update({ where: { id: turnoId }, data: { googleEventId: null } });
 }

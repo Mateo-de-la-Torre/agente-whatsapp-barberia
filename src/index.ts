@@ -5,11 +5,16 @@ import { crearEjecutor } from './agent/executors';
 import {
   cerrarColaCalendario,
   encolarActualizacion,
+  encolarBorrado,
   encolarCreacion,
   registrarRepetibles,
 } from './calendar/cola';
 import { crearClienteDeCalendario, crearEventosDeGoogle } from './calendar/google.client';
-import { actualizarEventoDelTurno, crearEventoDelTurno } from './calendar/escribir';
+import {
+  actualizarEventoDelTurno,
+  borrarEventoDelTurno,
+  crearEventoDelTurno,
+} from './calendar/escribir';
 import { sincronizarCalendario } from './calendar/sincronizar';
 import { cerrarWorkerCalendario, crearWorkerCalendario } from './calendar/worker';
 import { env } from './config/env';
@@ -118,7 +123,9 @@ async function correrCiclo(
     {
       db: prisma,
       agente,
-      ejecutar: crearEjecutor(prisma, { espejo: { encolarCreacion, encolarActualizacion } }),
+      ejecutar: crearEjecutor(prisma, {
+        espejo: { encolarCreacion, encolarActualizacion, encolarBorrado },
+      }),
       // Ya no hay maniquíes: la respuesta sale por la Cloud API (T44). Se arma
       // por ciclo y no una sola vez como el agente, porque el número desde el
       // que se manda es el de **esta** barbería; es un closure sobre `fetch`, no
@@ -171,6 +178,7 @@ crearWorkerCalendario({
   sincronizar: (args) => sincronizarCalendario({ db: prisma, calendario }, args),
   crearEvento: (args) => crearEventoDelTurno({ db: prisma, calendario }, args),
   actualizarEvento: (args) => actualizarEventoDelTurno({ db: prisma, calendario }, args),
+  borrarEvento: (args) => borrarEventoDelTurno({ db: prisma, calendario }, args),
 });
 
 /**

@@ -9,8 +9,8 @@ import { conexionParaCola } from '../db/redis';
  * por la misma razón de D13 de la 001: una tanda de sincronizaciones no tiene
  * que demorar la respuesta de alguien que está escribiendo en este momento.
  *
- * Acá va a vivir también la escritura del espejo —`crear`, `actualizar` y
- * `borrar`, C17 a C19—, que es el otro motivo por el que la cola existe: la
+ * Acá vive también la escritura del espejo —`crear`, `actualizar` y `borrar`,
+ * C17 a C19—, que es el otro motivo por el que la cola existe: la
  * escritura en Google nunca corre dentro de la transacción del turno ni en el
  * camino del mensaje (D10), y el reintento es lo que una cola ya sabe hacer.
  */
@@ -40,6 +40,12 @@ export const NOMBRE_JOB_CREAR = 'crear';
  * normal y no el raro.
  */
 export const NOMBRE_JOB_ACTUALIZAR = 'actualizar';
+
+/**
+ * El job que saca el evento del calendario cuando el turno se cancela (C19,
+ * RF-2.4). Es el último de los cuatro nombres de esta cola.
+ */
+export const NOMBRE_JOB_BORRAR = 'borrar';
 
 /**
  * Lo que viaja en el job: **de qué barbería** hay que releer el calendario, y
@@ -78,11 +84,22 @@ export interface JobDeActualizacion {
 }
 
 /**
+ * Y lo mismo para el borrado. **No viaja el `googleEventId`**, aunque quien
+ * encola lo tenga a mano: el job lo lee de la fila cuando corre, que es la
+ * fuente de verdad (RNF-3). Un id copiado en Redis sería el de un evento que ya
+ * se borró el día que el job se reintente.
+ */
+export interface JobDeBorrado {
+  turnoId: string;
+}
+
+/**
  * Todo lo que esta cola sabe llevar. Es el único lugar donde los nombres de job
  * se juntan, así que abrirlo es lo que obliga a decidir, en el worker, qué hacer
  * con cada uno.
  */
-export type JobDelCalendario = JobDeSincronizacion | JobDeCreacion | JobDeActualizacion;
+export type JobDelCalendario =
+  JobDeSincronizacion | JobDeCreacion | JobDeActualizacion | JobDeBorrado;
 
 /**
  * El nombre del job dice qué forma tiene su `data`, y estos dos lo verifican
@@ -122,6 +139,10 @@ export function datosDeCreacion(datos: JobDelCalendario): JobDeCreacion {
 
 export function datosDeActualizacion(datos: JobDelCalendario): JobDeActualizacion {
   return turnoDelJob(datos, NOMBRE_JOB_ACTUALIZAR);
+}
+
+export function datosDeBorrado(datos: JobDelCalendario): JobDeBorrado {
+  return turnoDelJob(datos, NOMBRE_JOB_BORRAR);
 }
 
 export function datosDeSincronizacion(datos: JobDelCalendario): JobDeSincronizacion {
@@ -235,6 +256,19 @@ export async function encolarCreacion(turnoId: string): Promise<void> {
  */
 export async function encolarActualizacion(turnoId: string): Promise<void> {
   await colaCalendario().add(NOMBRE_JOB_ACTUALIZAR, { turnoId });
+}
+
+/**
+ * Pide que se saque del calendario el evento de este turno (RF-2.4).
+ *
+ * Lo llama `cancelar-turno.ts` cuando la cancelación ya quedó escrita. Un turno
+ * cancelado cuyo evento se queda en pie es peor que un evento que falta: el
+ * barbero ve ocupado un horario que el agente ya volvió a poner en venta, y con
+ * el two-way de Fresha (D2) ese evento se lo sigue bloqueando también a la
+ * reserva pública.
+ */
+export async function encolarBorrado(turnoId: string): Promise<void> {
+  await colaCalendario().add(NOMBRE_JOB_BORRAR, { turnoId });
 }
 
 /**
