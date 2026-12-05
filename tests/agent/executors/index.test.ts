@@ -158,6 +158,9 @@ async function despachar(
       encolarActualizacion: async () => undefined,
       encolarBorrado: async () => undefined,
     },
+    // La verificación previa (C21) no es asunto de este archivo: que diga
+    // libre es lo que deja llegar a `confirmar_turno` al camino que escribe.
+    verificarEnElCalendario: async () => ({ veredicto: 'libre' }),
   })(decision, contexto(sobre));
 }
 

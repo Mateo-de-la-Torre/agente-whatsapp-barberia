@@ -6,6 +6,7 @@ import {
   type ServicioDeLaGrilla,
   construirGrilla,
   instantesOcupados,
+  sePisan,
 } from '../../src/domain/ocupacion-externa';
 import { aLocal, aUtc } from '../../src/domain/time';
 
@@ -501,5 +502,39 @@ describe('instantesOcupados: lo que no se acepta', () => {
         hasta,
       }),
     ).toThrow(/válida/i);
+  });
+});
+
+describe('sePisan: la regla de solapamiento, que ahora tiene dos usos (C21)', () => {
+  const rato = (desde: string, hasta: string): Intervalo => ({
+    inicio: aUtc(MARTES, desde, FUNES),
+    fin: aUtc(MARTES, hasta, FUNES),
+  });
+
+  it('dos intervalos que se cruzan a medias se pisan', () => {
+    expect(sePisan(rato('14:00', '14:40'), rato('14:30', '15:00'))).toBe(true);
+    expect(sePisan(rato('14:30', '15:00'), rato('14:00', '14:40'))).toBe(true);
+  });
+
+  it('uno adentro del otro se pisa, de los dos lados', () => {
+    expect(sePisan(rato('14:00', '14:40'), rato('14:10', '14:20'))).toBe(true);
+    expect(sePisan(rato('14:10', '14:20'), rato('14:00', '14:40'))).toBe(true);
+  });
+
+  it('pegados no se pisan: el que termina cuando el otro empieza', () => {
+    expect(sePisan(rato('13:20', '14:00'), rato('14:00', '14:40'))).toBe(false);
+    expect(sePisan(rato('14:00', '14:40'), rato('14:40', '15:20'))).toBe(false);
+  });
+
+  it('separados no se pisan', () => {
+    expect(sePisan(rato('09:20', '10:00'), rato('14:00', '14:40'))).toBe(false);
+  });
+
+  // Es la misma salvedad que ya traia `instantesOcupados`: un evento de
+  // duracion cero no ocupa nada, ni siquiera el instante en el que cae.
+  it('un intervalo vacío no pisa nada, ni a sí mismo', () => {
+    expect(sePisan(rato('14:00', '14:00'), rato('14:00', '14:40'))).toBe(false);
+    expect(sePisan(rato('14:00', '14:40'), rato('14:00', '14:00'))).toBe(false);
+    expect(sePisan(rato('14:00', '14:00'), rato('14:00', '14:00'))).toBe(false);
   });
 });

@@ -2,7 +2,11 @@ import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RESULTADO_DERIVADA } from '../../src/agent/executors/derivar';
-import { crearEjecutor, RESULTADO_ARGUMENTOS_INVALIDOS } from '../../src/agent/executors';
+import {
+  crearEjecutor,
+  RESULTADO_ARGUMENTOS_INVALIDOS,
+  type PuertosDeLosEjecutores,
+} from '../../src/agent/executors';
 import {
   FUNCION_MENSAJE_ATRASADO,
   TEXTO_ADMINISTRADOR,
@@ -47,13 +51,14 @@ import { redis } from '../../src/db/redis';
  */
 const prisma = new PrismaClient();
 
-/** El espejo del calendario (C17) no es asunto de este archivo: solo tiene que existir. */
-const ESPEJO_FALSO = {
+/** Los puertos del calendario no son asunto de este archivo: solo tienen que existir. */
+const PUERTOS_FALSOS: PuertosDeLosEjecutores = {
   espejo: {
     encolarCreacion: async () => undefined,
     encolarActualizacion: async () => undefined,
     encolarBorrado: async () => undefined,
   },
+  verificarEnElCalendario: async () => ({ veredicto: 'libre' }),
 };
 let hayBase = false;
 let hayRedis = false;
@@ -1459,7 +1464,7 @@ describe('el mismo texto, dos veces seguidas (T52m)', () => {
     };
 
     const { resultado } = correr(
-      { agente: consultando, ejecutar: crearEjecutor(prisma, ESPEJO_FALSO), enviar },
+      { agente: consultando, ejecutar: crearEjecutor(prisma, PUERTOS_FALSOS), enviar },
       { sesionNueva: false },
     );
     await resultado;

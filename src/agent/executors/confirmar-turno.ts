@@ -44,6 +44,16 @@ import {
  * decidió al preparar, y volver a frenarlo acá después de haberle mostrado el
  * resumen sería cambiarle la respuesta a mitad de camino.
  *
+ * **Y antes de escribir pregunta al calendario** (RF-6.2, C21): es la única
+ * llamada sincrónica a Google de todo el sistema, y está acá porque es el único
+ * momento donde el atraso de la sincronización cuesta un cliente sentado en la
+ * silla. Si el calendario dice que el horario está ocupado, no se confirma y el
+ * cliente recibe el mismo texto de horario ocupado que ya existía. Si no se
+ * pudo preguntar —Google caído, la autorización vencida, la consulta tardando
+ * más que el timeout, o un bug nuestro del lado del puerto— **se confirma
+ * igual** (RF-6.3): negarle el turno a un cliente porque Google no contesta es
+ * el peor de los dos errores.
+ *
  * **La doble reserva no la evita esta revalidación**, la evita el índice único
  * de `BloqueOcupado` adentro de la transacción de `crearTurno` (D1): dos
  * confirmaciones simultáneas pasan las dos la revisión y una sola escribe. La
@@ -52,6 +62,28 @@ import {
  */
 
 export type BaseDeConfirmacion = BaseDePreparacion & Pick<PrismaClient, '$transaction'>;
+
+/** Lo único que el ejecutor necesita del calendario (RF-6.2). */
+export type VeredictoDelCalendario = 'libre' | 'ocupado' | 'no-se-pudo';
+
+/**
+ * El puerto de la verificación previa.
+ *
+ * Es **obligatorio**, por lo mismo que el espejo: un puerto que se puede
+ * olvidar es una verificación que deja de hacerse en silencio. Y es una función
+ * suelta y no un objeto porque es una sola operación; quién la implementa
+ * —`src/calendar/verificacion-previa.ts`— no lo sabe este archivo, que no
+ * importa Google ni la base del calendario.
+ *
+ * Lo que vuelve es un veredicto y no una lista de eventos: qué cuenta como
+ * ocupado es asunto del calendario, no del ejecutor.
+ */
+export type VerificarEnElCalendario = (args: {
+  barberiaId: string;
+  inicio: Date;
+  bloques: number;
+  bloqueMinutos: number;
+}) => Promise<{ veredicto: VeredictoDelCalendario }>;
 
 /** El turno agendado, con todo lo que va en la confirmación (RF-3.2, RF-3.3). */
 export interface TurnoConfirmado {
@@ -123,6 +155,7 @@ export async function confirmarTurno(
   db: BaseDeConfirmacion,
   contexto: ContextoConfirmarTurno,
   puertos: PuertosDelEspejo,
+  verificarEnElCalendario: VerificarEnElCalendario,
 ): Promise<SalidaConfirmarTurno> {
   const propuesta = contexto.propuesta;
   if (propuesta === null) {
@@ -210,6 +243,35 @@ export async function confirmarTurno(
     };
   }
 
+  // RF-6.2: la última pregunta antes de escribir, y la única que sale de
+  // Postgres. Va **después** de la revalidación local y no antes: lo que ya no
+  // se va a confirmar no paga una llamada de red en el camino del mensaje.
+  const enElCalendario = await veredictoDelCalendario(verificarEnElCalendario, {
+    barberiaId: contexto.barberiaId,
+    inicio: propuesta.inicio,
+    // Los bloques de la grilla y no la duración real del servicio: lo que se
+    // pregunta es si ese horario se puede seguir vendiendo, y eso lo decide el
+    // mismo recorte con el que la relectura cierra los bloques.
+    bloques: datos.agenda.bloques,
+    bloqueMinutos: datos.bloqueMinutos,
+  });
+
+  if (enElCalendario === 'ocupado') {
+    await olvidarPropuesta(db, contexto.conversacionId);
+
+    // Las alternativas se calculan **después** de la verificación y no antes, y
+    // de eso depende que no ofrezcan el mismo horario que se acaba de negar: el
+    // que verifica ya dejó esos bloques escritos como ocupación externa.
+    return {
+      resultado: 'SLOT_OCUPADO',
+      servicio: datos.servicio,
+      horarios: await alternativasA(db, contexto, datos.servicio.id, {
+        fecha_preferida: local.fecha,
+        hora_preferida: local.hora,
+      }),
+    };
+  }
+
   // Acá se escribe. El turno es de quien escribe aunque sea para otro (RF-3.7),
   // y la duración y los bloques van por parámetro porque quien los leyó de la
   // base fue `leerAgendaDelServicio`: el dominio no vuelve a consultar nada.
@@ -272,4 +334,29 @@ export async function confirmarTurno(
     },
     pedirNombre: contexto.clienteNombre === null,
   };
+}
+
+/**
+ * El veredicto, y nunca una excepción.
+ *
+ * RF-6.3 hasta el final: lo que no se pudo verificar no frena un turno, y un
+ * bug nuestro adentro de la verificación tampoco. Es el mismo criterio que el
+ * encolado del espejo (D10), con el mismo motivo —el cliente queda sin turno
+ * por algo que no tiene nada que ver con su turno— y un renglón para poder
+ * enterarse.
+ */
+async function veredictoDelCalendario(
+  verificar: VerificarEnElCalendario,
+  args: Parameters<VerificarEnElCalendario>[0],
+): Promise<VeredictoDelCalendario> {
+  try {
+    return (await verificar(args)).veredicto;
+  } catch (error) {
+    console.error(
+      `[calendario] no se pudo verificar el horario del turno que se está confirmando:`,
+      error,
+    );
+
+    return 'no-se-pudo';
+  }
 }

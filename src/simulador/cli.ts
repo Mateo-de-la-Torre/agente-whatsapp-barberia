@@ -9,6 +9,7 @@ import { agenteFalso } from '../agent/agente.falso';
 import { crearAgenteDeClaude, crearClienteDelSdk } from '../agent/claude.client';
 import { crearEjecutor } from '../agent/executors';
 import { encolarActualizacion, encolarBorrado, encolarCreacion } from '../calendar/cola';
+import { verificacionApagada } from '../calendar/verificacion-previa';
 import { leerDatosDeLaBarberia } from '../agent/datos';
 import { leerEnvClaude } from '../config/env.claude';
 import type { Agente } from '../conversation/orchestrator';
@@ -153,6 +154,10 @@ async function conversar(): Promise<void> {
         // mientras el servidor está reiniciando.
         ejecutar: crearEjecutor(prisma, {
           espejo: { encolarCreacion, encolarActualizacion, encolarBorrado },
+          // Apagada: el simulador necesita Postgres y Redis y nada más (D16),
+          // así que no lleva las credenciales de Google. Confirma por el mismo
+          // camino que un servidor con Google caído, que es RF-6.3.
+          verificarEnElCalendario: verificacionApagada,
         }),
         enviar: async (destino, mensaje) => {
           console.log(formatearEnviado(destino, mensaje));

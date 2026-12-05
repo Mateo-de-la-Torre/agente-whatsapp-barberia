@@ -4,6 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import {
   confirmarTurno,
   type BaseDeConfirmacion,
+  type VeredictoDelCalendario,
+  type VerificarEnElCalendario,
 } from '../../../src/agent/executors/confirmar-turno';
 import type { PuertosDelEspejo } from '../../../src/agent/executors/espejo';
 import { prepararTurno } from '../../../src/agent/executors/preparar-turno';
@@ -253,11 +255,49 @@ function espejoFalso(alEncolar?: (turnoId: string) => Promise<void>) {
   return { encolados, puertos };
 }
 
+/**
+ * El puerto de la verificación previa (C21), que anota con qué se lo llamó.
+ *
+ * `anotandoLosBloques` imita lo único que la implementación de verdad hace
+ * además de leer: cuando el calendario dice que está ocupado, deja los bloques
+ * escritos como ocupación externa. De eso depende que las alternativas que
+ * salen en el mismo mensaje no ofrezcan el horario que se acaba de negar, así
+ * que el doble tiene que hacerlo o el test probaría de menos.
+ */
+function calendarioQueDice(
+  veredicto: VeredictoDelCalendario,
+  opciones: { anotandoLosBloques?: boolean; tirando?: boolean } = {},
+) {
+  const llamadas: Parameters<VerificarEnElCalendario>[0][] = [];
+
+  const verificar: VerificarEnElCalendario = async (args) => {
+    llamadas.push(args);
+
+    if (opciones.tirando === true) throw new Error('Google no contesta');
+
+    if (veredicto === 'ocupado' && opciones.anotandoLosBloques === true) {
+      await prisma.bloqueOcupado.createMany({
+        data: Array.from({ length: args.bloques }, (_, i) => ({
+          barberiaId: args.barberiaId,
+          inicio: new Date(args.inicio.getTime() + i * args.bloqueMinutos * 60 * 1000),
+          origen: 'calendar',
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    return { veredicto };
+  };
+
+  return { llamadas, verificar };
+}
+
 async function confirmar(
   sobre: Record<string, unknown> = {},
   puertos: PuertosDelEspejo = espejoFalso().puertos,
+  verificar: VerificarEnElCalendario = calendarioQueDice('libre').verificar,
 ) {
-  return confirmarTurno(prisma, contexto(sobre), puertos);
+  return confirmarTurno(prisma, contexto(sobre), puertos, verificar);
 }
 
 /**
@@ -409,6 +449,7 @@ describe('sin propuesta pero con turno: YA_CONFIRMADO', () => {
       prisma,
       contexto({ propuesta: null, clienteId: 'otro' }),
       espejoFalso().puertos,
+      calendarioQueDice('libre').verificar,
     );
 
     expect(devuelta.resultado).toBe('SIN_PROPUESTA');
@@ -653,6 +694,7 @@ describe('el horario se ocupó entre el resumen y el sí (RF-3.4)', () => {
       sinVerLaOcupacionUnaVez(),
       contexto({ clienteId: ids.conocido, conversacionId: ids.conversacionConocido }),
       espejoFalso().puertos,
+      calendarioQueDice('libre').verificar,
     );
 
     expect(salida.resultado).toBe('SLOT_OCUPADO');
@@ -670,6 +712,7 @@ describe('el horario se ocupó entre el resumen y el sí (RF-3.4)', () => {
       sinVerLaOcupacionUnaVez(),
       contexto({ clienteId: ids.conocido, conversacionId: ids.conversacionConocido }),
       espejoFalso().puertos,
+      calendarioQueDice('libre').verificar,
     );
 
     if (salida.resultado !== 'SLOT_OCUPADO') throw new Error('se esperaba SLOT_OCUPADO');
@@ -777,5 +820,118 @@ describe('el espejo del calendario (C17, D10)', () => {
     expect(registro).toHaveBeenCalledTimes(1);
     expect(String(registro.mock.calls[0]?.[0])).toContain('[calendario]');
     registro.mockRestore();
+  });
+});
+
+describe('la verificación previa contra el calendario (RF-6.2, RF-6.3, C21)', () => {
+  prueba('se consulta con el horario de la propuesta y los bloques del servicio', async () => {
+    const calendario = calendarioQueDice('libre');
+
+    const salida = await confirmar({}, espejoFalso().puertos, calendario.verificar);
+
+    expect(salida.resultado).toBe('ok');
+    expect(calendario.llamadas).toEqual([
+      {
+        barberiaId: ids.barberia,
+        inicio: enFunes(MARTES, '14:00'),
+        bloques: 1,
+        bloqueMinutos: 40,
+      },
+    ]);
+  });
+
+  prueba('un servicio de dos bloques se consulta por sus dos bloques', async () => {
+    const calendario = calendarioQueDice('libre');
+
+    await confirmar(
+      { propuesta: propuestaDe({ servicioId: ids.tintura }) },
+      espejoFalso().puertos,
+      calendario.verificar,
+    );
+
+    expect(calendario.llamadas[0]?.bloques).toBe(2);
+  });
+
+  prueba('si el calendario dice que está ocupado, no se agenda nada', async () => {
+    const espejo = espejoFalso();
+
+    const salida = await confirmar({}, espejo.puertos, calendarioQueDice('ocupado').verificar);
+
+    // El mismo resultado que cuando se lo ganaron en la base: el cliente lee el
+    // texto de horario ocupado que ya existe, no uno nuevo que hable de Google.
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(0);
+    expect(espejo.encolados).toEqual([]);
+    expect(await propuestaGuardada()).toBeNull();
+  });
+
+  prueba('las alternativas no incluyen el horario que se acaba de negar', async () => {
+    // Sin los bloques escritos, la grilla sigue creyendo que las 14:00 están
+    // libres y la primera alternativa sería el mismo horario que se negó.
+    const salida = await confirmar(
+      {},
+      espejoFalso().puertos,
+      calendarioQueDice('ocupado', { anotandoLosBloques: true }).verificar,
+    );
+
+    if (salida.resultado !== 'SLOT_OCUPADO') throw new Error('se esperaba SLOT_OCUPADO');
+    expect(salida.horarios.length).toBeGreaterThan(0);
+    expect(salida.horarios.map((horario) => horario.hora)).not.toContain('14:00');
+  });
+
+  prueba('no se pudo verificar: el turno se confirma igual', async () => {
+    const salida = await confirmar(
+      {},
+      espejoFalso().puertos,
+      calendarioQueDice('no-se-pudo').verificar,
+    );
+
+    expect(salida.resultado).toBe('ok');
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(1);
+  });
+
+  prueba('si la verificación tira, el turno se confirma igual y queda el renglón', async () => {
+    // Es RF-6.3 hasta el final: negarle el turno a un cliente porque Google no
+    // contesta —o porque un bug nuestro en el camino de la verificación tira—
+    // es el peor de los dos errores.
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const salida = await confirmar(
+      {},
+      espejoFalso().puertos,
+      calendarioQueDice('libre', { tirando: true }).verificar,
+    );
+
+    expect(salida.resultado).toBe('ok');
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(1);
+    expect(registro).toHaveBeenCalledTimes(1);
+    expect(String(registro.mock.calls[0]?.[0])).toContain('[calendario]');
+
+    registro.mockRestore();
+  });
+
+  prueba('lo que no pasa la revalidación local no paga la llamada a Google', async () => {
+    const calendario = calendarioQueDice('libre');
+
+    const salida = await confirmar(
+      { propuesta: propuestaDe({ expiraEn: new Date(AHORA.getTime() - 1000) }) },
+      espejoFalso().puertos,
+      calendario.verificar,
+    );
+
+    expect(salida.resultado).toBe('PROPUESTA_VENCIDA');
+    expect(calendario.llamadas).toEqual([]);
+  });
+
+  prueba('un horario ya ocupado en la base tampoco la paga', async () => {
+    await prisma.bloqueOcupado.create({
+      data: { barberiaId: ids.barberia, inicio: enFunes(MARTES, '14:00') },
+    });
+    const calendario = calendarioQueDice('libre');
+
+    const salida = await confirmar({}, espejoFalso().puertos, calendario.verificar);
+
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+    expect(calendario.llamadas).toEqual([]);
   });
 });

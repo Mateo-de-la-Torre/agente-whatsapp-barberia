@@ -6,7 +6,11 @@ import { listarServicios, type BaseDeServicios } from './listar-servicios';
 import { registrarNombre, type BaseDeClientes } from './registrar-nombre';
 import { buscarDisponibilidad, type BaseDeDisponibilidad } from './buscar-disponibilidad';
 import { prepararTurno, type BaseDePreparacion } from './preparar-turno';
-import { confirmarTurno, type BaseDeConfirmacion } from './confirmar-turno';
+import {
+  confirmarTurno,
+  type BaseDeConfirmacion,
+  type VerificarEnElCalendario,
+} from './confirmar-turno';
 import type { PuertosDelEspejo } from './espejo';
 import { consultarTurno, type BaseDeTurnoDelCliente } from './consultar-turno';
 import { cancelarTurnoDelCliente, type BaseDeCancelacion } from './cancelar-turno';
@@ -43,12 +47,17 @@ export type BaseDeLosEjecutores = BaseDeServicios &
 export const RESULTADO_ARGUMENTOS_INVALIDOS = 'ARGUMENTOS_INVALIDOS';
 
 /**
- * Los puertos que el despachador baja a los ejecutores: hoy solo el espejo del
- * calendario (C17 a C19), que es lo único que un ejecutor hace afuera de
- * Postgres.
+ * Los puertos que el despachador baja a los ejecutores: el calendario, que es
+ * lo único que un ejecutor hace afuera de Postgres.
+ *
+ * Son dos y no uno porque las dos mitades del calendario no se parecen en nada:
+ * el espejo escribe **por la cola** y después de la transacción (C17 a C19,
+ * D10), y la verificación previa pregunta **sincrónicamente** y antes de
+ * escribir (C21, RF-6.2).
  */
 export interface PuertosDeLosEjecutores {
   espejo: PuertosDelEspejo;
+  verificarEnElCalendario: VerificarEnElCalendario;
 }
 
 export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjecutores): Ejecutor {
@@ -186,6 +195,7 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
             db,
             { ...delTurno, propuesta: contexto.estado.propuesta },
             puertos.espejo,
+            puertos.verificarEnElCalendario,
           ),
           paraElTexto,
         );

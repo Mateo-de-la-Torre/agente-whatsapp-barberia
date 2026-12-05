@@ -9,6 +9,30 @@ export interface Intervalo {
   fin: Date;
 }
 
+/**
+ * Si dos ratos se pisan, aunque sea un minuto (RF-3.2).
+ *
+ * **Pegados no se pisan**: el evento que termina a las 14:00 no toca el bloque
+ * que arranca a las 14:00, y un intervalo de duración cero no ocupa nada, ni
+ * siquiera el instante en el que cae.
+ *
+ * Vive acá y no adentro de `instantesOcupados` porque tiene dos usos: la
+ * sincronización, que pregunta por cada bloque de la ventana, y la verificación
+ * previa a confirmar (C21), que pregunta por los bloques de un turno. Si cada
+ * una tuviera su propia comparación, la de un lado podría contar los bordes y la
+ * del otro no, y el agente negaría un turno que la grilla ofrece.
+ */
+export function sePisan(uno: Intervalo, otro: Intervalo): boolean {
+  const unoDesde = uno.inicio.getTime();
+  const unoHasta = uno.fin.getTime();
+  const otroDesde = otro.inicio.getTime();
+  const otroHasta = otro.fin.getTime();
+
+  return (
+    unoDesde < unoHasta && otroDesde < otroHasta && unoDesde < otroHasta && unoHasta > otroDesde
+  );
+}
+
 export interface ServicioDeLaGrilla {
   bloques: number;
   horarios: readonly HorarioDeclarado[];
@@ -69,15 +93,9 @@ export function instantesOcupados(
   const duracion = parametros.bloqueMinutos * MINUTO_MS;
 
   return construirGrilla(args).filter((bloque) => {
-    const inicio = bloque.getTime();
-    const fin = inicio + duracion;
+    const rato: Intervalo = { inicio: bloque, fin: new Date(bloque.getTime() + duracion) };
 
-    return intervalos.some((intervalo) => {
-      const desde = intervalo.inicio.getTime();
-      const hasta = intervalo.fin.getTime();
-
-      return desde < hasta && inicio < hasta && fin > desde;
-    });
+    return intervalos.some((intervalo) => sePisan(rato, intervalo));
   });
 }
 

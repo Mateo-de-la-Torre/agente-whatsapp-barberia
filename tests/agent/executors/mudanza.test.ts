@@ -3,7 +3,10 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { prepararTurno } from '../../../src/agent/executors/preparar-turno';
 import { cancelarTurnoDelCliente } from '../../../src/agent/executors/cancelar-turno';
-import { confirmarTurno } from '../../../src/agent/executors/confirmar-turno';
+import {
+  confirmarTurno,
+  type VerificarEnElCalendario,
+} from '../../../src/agent/executors/confirmar-turno';
 import { componer } from '../../../src/messages/compose';
 import { abrirConversacion } from '../../../src/conversation/state';
 import { crearTurno } from '../../../src/domain/booking';
@@ -48,6 +51,13 @@ const ESPEJO_FALSO = {
   encolarActualizacion: async () => undefined,
   encolarBorrado: async () => undefined,
 };
+
+/**
+ * La verificación previa del calendario (C21): acá dice que está libre, que es
+ * lo que hace falta para que la secuencia llegue hasta el final. Lo que decide
+ * cada veredicto lo prueba `confirmar-turno.test.ts`.
+ */
+const CALENDARIO_LIBRE: VerificarEnElCalendario = async () => ({ veredicto: 'libre' });
 
 function enFunes(fecha: string, hora: string): Date {
   return aUtc(fecha, hora, FUNES);
@@ -257,6 +267,7 @@ describe('la mudanza, de punta a punta (T52f)', () => {
         propuesta: (await elEstado()).propuesta,
       },
       ESPEJO_FALSO,
+      CALENDARIO_LIBRE,
     );
     expect(confirmado.resultado).toBe('ok');
     expect(await turnosActivos()).toBe(1);

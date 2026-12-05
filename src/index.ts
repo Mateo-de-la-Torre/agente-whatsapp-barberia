@@ -10,6 +10,7 @@ import {
   registrarRepetibles,
 } from './calendar/cola';
 import { crearClienteDeCalendario, crearEventosDeGoogle } from './calendar/google.client';
+import { verificarQueSigaLibre } from './calendar/verificacion-previa';
 import {
   actualizarEventoDelTurno,
   borrarEventoDelTurno,
@@ -125,6 +126,10 @@ async function correrCiclo(
       agente,
       ejecutar: crearEjecutor(prisma, {
         espejo: { encolarCreacion, encolarActualizacion, encolarBorrado },
+        // La única llamada sincrónica a Google del sistema (RF-6.2, C21). Las
+        // dos mitades otra vez: el job trae la barbería y el ejecutor necesita
+        // además la base y el cliente de Google.
+        verificarEnElCalendario: (args) => verificarQueSigaLibre({ db: prisma, calendario }, args),
       }),
       // Ya no hay maniquíes: la respuesta sale por la Cloud API (T44). Se arma
       // por ciclo y no una sola vez como el agente, porque el número desde el
