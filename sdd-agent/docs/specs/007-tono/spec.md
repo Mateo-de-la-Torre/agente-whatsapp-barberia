@@ -54,7 +54,7 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
   - Cliente: *"uy me re colgué, no llego hoy"* → *"No pasa nada, tranqui. Ahí me fijo tu turno para cancelarlo o moverlo si querés."*
   - Cliente: *"genial gracias"* → *"¡De nada! Nos vemos el sábado, cualquier cosa chiflame."*
 - RF-1.3 El sistema deberá permitirle al agente **reaccionar brevemente a lo que el cliente trajo** antes de ir al trámite, sin romper lo que ya está fijado: frases cortas (001, RNF-4) y una sola pregunta por mensaje.
-- RF-1.4 El agente deberá poder usar emojis cotidianos de forma moderada, **solo acompañando el saludo o un cierre**. En un mensaje que lleve un monto no va ninguno — y por RF-2.1 ese mensaje no lo escribe el modelo, así que el límite no depende de que el modelo lo respete.
+- RF-1.4 El agente deberá poder usar emojis cotidianos de forma moderada, **solo acompañando el saludo o un cierre**. En un mensaje que informe un cargo no va ninguno. *Al 2026-12-08, con el término del monto anulado (D9), este límite **perdió su apoyo estructural** y vuelve a ser una regla de prompt*: ya no lo garantiza la línea, así que por RF-1.6 no cuenta hasta medirlo. Si además lleva un chequeo determinista queda como duda abierta.
 - RF-1.5 Las preguntas del agente no deberán ser fórmulas fijas: *"¿Qué te querés hacer?"* o *"¿Venís por corte, barba o los dos?"* en vez de *"¿Para qué servicio es el turno?"*.
 - RF-1.6 Si un renglón nuevo del prompt es lo único que sostiene un comportamiento, entonces **no cuenta como hecho hasta medirlo** (RNF-4, heredado de la 002).
 
@@ -62,15 +62,17 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 
 ### RF-2 La línea entre el molde y el modelo es una pregunta, no una lista
 
-- RF-2.1 El sistema deberá redactar con **texto determinista** todo mensaje que lleve **un monto, un botón, una lista interactiva o una tarjeta de contacto**. Todo el resto lo redacta el modelo.
-- RF-2.2 Esa línea **se deberá calcular y verificar con un test**: ningún código de resultado que afirme plata o que lleve forma interactiva puede caer del lado del modelo. No alcanza con una lista de códigos escrita a mano en un archivo, porque es exactamente la clase de lista que envejece sin que nadie se entere.
+- RF-2.1 El sistema deberá redactar con **texto determinista** todo mensaje que lleve **un botón, una lista interactiva o una tarjeta de contacto**, y todo mensaje que **afirme una escritura que ya ocurrió**. Todo el resto lo redacta el modelo.
+
+  *Anulado el 2026-12-08 (builder, D9): el término "lleva un monto" se cae.* Los mensajes que comprometen plata siguen siendo deterministas, pero **por lo que son** —una autorización con botones, o el comprobante de una escritura— y no por mencionar una cifra. Con eso la línea queda sin ningún juicio semántico que haya que reinterpretar en cada código nuevo.
+- RF-2.2 Esa línea **se deberá calcular y verificar con un test**: ningún código de resultado que lleve forma interactiva o que afirme una escritura puede caer del lado del modelo. No alcanza con una lista de códigos escrita a mano en un archivo, porque es exactamente la clase de lista que envejece sin que nadie se entere.
 - RF-2.3 Los textos de `compose.ts` **no se borran**: pasan a ser el **piso**. Dejan de ser lo que el cliente lee por omisión y se vuelven lo que lee cuando la segunda vuelta no está disponible (RF-3.3). Eso contesta la pregunta de la 002 —*"cuáles de los catorce moldes sobreviven como piso y cuáles se van"*—: **sobreviven todos**, y lo que cambia es cuándo salen.
-- RF-2.4 Si el modelo ya falló en la primera vuelta —argumentos inválidos—, entonces la respuesta deberá ser determinista, aunque no lleve ni monto ni botones: es el único caso donde pedirle al modelo que redacte es pedirle que arregle su propio error.
+- RF-2.4 Si el modelo ya falló en la primera vuelta —argumentos inválidos—, entonces la respuesta deberá ser determinista, aunque no lleve botones ni afirme ninguna escritura: es el único caso donde pedirle al modelo que redacte es pedirle que arregle su propio error.
 - RF-2.5 Mientras la barbería no tenga los datos cargados (`NEGOCIO_SIN_CONFIGURAR`), la respuesta deberá ser determinista y derivar: no hay hechos que redactar.
 
 *Lo que cae de cada lado con la línea de RF-2.1, para que la spec se pueda leer sin el código al lado.* Deterministas: el resumen del turno antes de tomarlo (precio, política y los botones Confirmar/Cambiar — la 002, RF-2.3, lo protege explícitamente), el aviso de cancelación con su penalidad (002, RF-2.2, *"no negociable"*), el comprobante del turno confirmado, el catálogo con su lista interactiva, y la derivación con la tarjeta del barbero. Del modelo: los horarios que hay y los que no (`DIA_SIN_ATENCION`, `AGENDA_LLENA`, `FECHA_FUERA_DE_VENTANA`, `SLOT_OCUPADO`, `SLOT_NO_VALIDO`), lo que el cliente ya tiene (`TURNO_ACTIVO`, `SIN_TURNO`, `TURNO_YA_PASO`, `YA_CONFIRMADO`), el nombre, y el atajo del servicio tocado —que es el del Anexo 3—.
 
-*El caso que obliga a que la regla sea una pregunta y no una lista.* `CANCELADO` es un mensaje conversacional cuando no hubo penalidad y lleva un monto cuando sí la hubo. Con una lista de códigos hay que acordarse de partirlo; con la pregunta de RF-2.1 se parte solo.
+*El caso que obliga a que la regla sea una pregunta y no una lista.* `CANCELADO` **afirma una escritura** —el turno dejó de existir en Postgres—, así que cae del lado determinista cualquiera sea la penalidad. Lo que una lista de códigos no puede expresar es el **motivo**: el día que un ejecutor nuevo afirme una escritura, la pregunta de RF-2.1 lo clasifica solo, y la lista lo dejaría del lado del modelo hasta que alguien se acuerde de agregarlo.
 
 ### RF-3 El modelo redacta desde los hechos, y lo que afirma se verifica antes de salir
 
@@ -166,7 +168,7 @@ Todo el valor de esta spec es que **el modelo redacte mirando lo que el cliente 
 - **Los moldes de hoy tienen puntaje del juez** (la línea base de RF-6.5), y la redacción nueva lo supera en naturalidad y concisión **sin perder un solo caso de fidelidad**.
 - **Fidelidad: cero casos** en los que la redacción afirme un dato que no esté en los hechos. Es falla automática y no se promedia.
 - El caso del **Anexo 3** de la 002 —el atajo a *Corte + barba* de $19.000 en medio de una conversación sobre el precio— se contesta **con el precio**.
-- **Ningún mensaje con monto, botón, lista o tarjeta sale del modelo**, y hay un test que lo fija y que falla si alguien mueve un código de lado.
+- **Ningún mensaje con botón, lista, tarjeta o afirmación de una escritura sale del modelo**, y hay un test que lo fija y que falla si alguien mueve un código de lado.
 - Con la segunda vuelta caída, apagada o vencida, el cliente **recibe el molde** y nunca silencio.
 - Un recorrido completo sigue contestando **en menos de 10 segundos** por mensaje, medido sobre el recorrido del anexo de la 002.
 - El **costo por conversación** está medido y escrito, con la línea base de hoy al lado.
@@ -180,14 +182,17 @@ Todo el valor de esta spec es que **el modelo redacte mirando lo que el cliente 
 - **D1 Spec propia y no una tarea de la 002.** El loop de redacción resuelve uno y medio de los siete requisitos de la 002; el recuento está en la sección 7. La 002 es *qué se hace*, esta es *qué se dice*, y la línea la escribió la 002.
 - **D2 Esta spec va antes que lo que queda de la 002.** D6 de la 002 descartó una opción por *"dos textos nuevos"* y RF-7 de la 002 necesita versiones en plural de cuatro moldes: las dos cosas se abaratan o desaparecen si la redacción ya está. El orden global queda **007 → 002 (RF-5 → RF-7 → RF-2)**.
 - **D3 RF-4.3 de la 002 se muda acá como RF-5**, porque es precondición de la redacción y no un requisito más de la conversación.
-- **D4 La línea entre molde y modelo es una pregunta —¿lleva monto, botón, lista o tarjeta?— y no una lista de códigos**, y se verifica con un test. Es el patrón que C24 dejó en la casa: se verifica, no se promete.
+- **D4 La línea entre molde y modelo es una pregunta —¿lleva botón, lista o tarjeta, o afirma una escritura?— y no una lista de códigos**, y se verifica con un test. Es el patrón que C24 dejó en la casa: se verifica, no se promete. *Corregida por D9.*
 - **D5 Los moldes no se borran: quedan como piso.** Es lo que vuelve seguro todo el resto, y contesta la pregunta de la 002 sobre cuáles sobreviven.
 - **D6 El juez va primero, no último.** RNF-3 de la 002 lo obliga: cuatro redacciones del prompt no prendieron, y sin medición esta sería la quinta.
 - **D7 Se mide contra la línea base de los moldes de hoy**, puntuados por el mismo juez.
 - **D8 `claude-haiku-5-5` se queda.** El tono se arregla con el prompt y los hechos, no cambiando de modelo. Si al final no alcanza, eso es un dato y se escribe.
+- **D9 El término *"lleva un monto"* de la línea queda anulado.** La línea pasa a ser **puramente estructural**: forma interactiva, afirmación de una escritura, y los dos fallos de la primera vuelta (RF-2.4 y RF-2.5). Los cinco mensajes que comprometen plata siguen deterministas sin ese término —el resumen y el aviso de cancelación **por sus botones**, el comprobante y `CANCELADO` **por la escritura**, el catálogo **por su lista**—, así que lo que se pierde no es protección: es un juicio semántico que había que reinterpretar en cada código nuevo. Y de paso el caso del Anexo 3, que necesita decir *$19.000*, cae del lado del modelo sin discusión. Lo que **sí** queda descubierto es el monto de la penalidad en un mensaje **sin** botones, que es la primera duda abierta de acá abajo.
 
 **Abiertas**
 
+- **¿El guardia tiene que verificar el monto de la penalidad, y con qué dato?** Es lo que destapó **D9**. Hoy `penalidad` viaja como `{ hayPenalidad, porcentaje, monto }` —números crudos— y el guardia compara cadenas, así que un *"son $8.500"* no se puede verificar. La propuesta es que `penalidad` gane su forma renderizada, como el precio. **Donde muerde es en la 002, RF-1.2:** el aviso de *"no voy a poder ir"* informa la penalidad y sale **sin botones** cuando es el primer mensaje de la conversación, y ahí no hay nada que lo cuide. Ese mensaje todavía no existe, así que el agujero es **futuro y no actual**, pero hay que decidirlo antes de que la 002 llegue ahí.
+- **¿El límite de emojis lleva un chequeo determinista o queda en el prompt?** Ver RF-1.4 y D9: con el término del monto anulado, el límite dejó de estar garantizado por la estructura.
 - **¿Cómo distingue el guardia de RF-3.2 un precio de un *"40 min"*?** Es la duda más técnica y la que puede hacer que el guardia sea inútil o insoportable. Se contesta midiendo la tasa de falsos positivos sobre el corpus, con la tarea en la mano.
 - **¿Cuántos ejemplos en el prompt?** Entre cinco y ocho es la intuición del builder. Cada uno se paga en cada llamada —cacheado o no— y hay un punto donde el modelo imita el ejemplo en vez de usarlo. Se mide.
 - **¿Con qué modelo juzga el juez, y cuánto cuesta una corrida?** La propuesta es uno más grande que el que redacta. El costo por corrida se mide antes de adoptarlo, porque es lo que decide si el juez se corre en cada tarea o una vez por spec.
