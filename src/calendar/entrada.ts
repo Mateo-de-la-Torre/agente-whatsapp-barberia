@@ -10,6 +10,31 @@ export interface OpcionesDeEspionaje {
   dias: number;
 }
 
+/**
+ * Lo que se le carga a una barbería: el calendario donde el agente **escribe**
+ * y la lista de los que **lee**.
+ *
+ * Las dos son opcionales y solo se escribe lo que se nombró: el que viene a
+ * cargar la lista de lectura no quiere perder el de escritura de paso. Que no
+ * venga ninguna es un error y no un no-op, porque el comando escribe en la
+ * base: si no hay nada que cargar, lo que hay es un argumento mal escrito.
+ */
+export interface OpcionesDeIds {
+  /** `null` = la única barbería que haya; con más de una hay que nombrarla. */
+  barberiaId: string | null;
+  escritura?: string;
+  lectura?: string[];
+}
+
+/**
+ * Un id de calendario de Google es una dirección: la de un calendario
+ * secundario (`...@group.calendar.google.com`) o la cuenta que lo tiene. No se
+ * valida más que eso —quién puede escribir en él lo dice Google y lo prueba
+ * `npm run calendario:verificar`—, pero alcanza para atajar lo que se pega por
+ * error: el nombre del calendario, o la URL de la pantalla donde se copió.
+ */
+const FORMATO_DE_CALENDARIO = /^[^\s,]+@[^\s,]+$/;
+
 export type Lectura<T> = { ok: true; opciones: T } | { ok: false; error: string };
 
 export function interpretarArgumentosDeVerificacion(
@@ -82,6 +107,88 @@ export function interpretarArgumentosDeEspionaje(argv: string[]): Lectura<Opcion
   }
 
   return { ok: true, opciones: { calendarId, dias } };
+}
+
+export function interpretarArgumentosDeIds(argv: string[]): Lectura<OpcionesDeIds> {
+  let barberiaId: string | null = null;
+  let escritura: string | undefined;
+  const lectura: string[] = [];
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const opcion = argv[i];
+
+    if (opcion === '--barberia' || opcion === '-b') {
+      const valor = valorDe(argv, i);
+      if (valor === null) return { ok: false, error: faltaElValor(opcion) };
+      barberiaId = valor;
+      i += 1;
+      continue;
+    }
+
+    if (opcion === '--escritura' || opcion === '-e') {
+      const valor = valorDe(argv, i);
+      if (valor === null) return { ok: false, error: faltaElValor(opcion) };
+      if (!FORMATO_DE_CALENDARIO.test(valor)) return { ok: false, error: noEsUnCalendario(valor) };
+      escritura = valor;
+      i += 1;
+      continue;
+    }
+
+    if (opcion === '--lectura' || opcion === '-l') {
+      const valor = valorDe(argv, i);
+      if (valor === null) return { ok: false, error: faltaElValor(opcion) };
+
+      const sueltos = valor
+        .split(',')
+        .map((uno) => uno.trim())
+        .filter((uno) => uno !== '');
+
+      if (sueltos.length === 0) {
+        return {
+          ok: false,
+          error: `A \`${opcion}\` le va al menos un id de calendario, separados por comas.`,
+        };
+      }
+
+      for (const uno of sueltos) {
+        if (!FORMATO_DE_CALENDARIO.test(uno)) return { ok: false, error: noEsUnCalendario(uno) };
+        if (!lectura.includes(uno)) lectura.push(uno);
+      }
+
+      i += 1;
+      continue;
+    }
+
+    return { ok: false, error: `No entiendo el argumento \`${opcion}\`. ${elUsoDeLosIds()}` };
+  }
+
+  if (escritura === undefined && lectura.length === 0) {
+    return { ok: false, error: `No hay nada que cargar. ${elUsoDeLosIds()}` };
+  }
+
+  return {
+    ok: true,
+    opciones: {
+      barberiaId,
+      ...(escritura === undefined ? {} : { escritura }),
+      ...(lectura.length === 0 ? {} : { lectura }),
+    },
+  };
+}
+
+function elUsoDeLosIds(): string {
+  return (
+    'Las opciones son `--escritura <id>` (el calendario donde el agente escribe los turnos), ' +
+    '`--lectura <id,id>` (los que lee para saber qué está ocupado, y se puede repetir) y ' +
+    '`--barberia <id>` (hace falta solo si hay más de una). Se escribe solo lo que se nombra.'
+  );
+}
+
+function noEsUnCalendario(valor: string): string {
+  return (
+    `\`${valor}\` no parece un id de calendario de Google. Va la dirección completa, ` +
+    'como `algo@group.calendar.google.com` o la cuenta que lo tiene.'
+  );
 }
 
 function elUso(): string {

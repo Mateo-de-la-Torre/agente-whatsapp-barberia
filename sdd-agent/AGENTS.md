@@ -26,6 +26,7 @@ Documentos de referencia en `docs/`: `constitution.md` (principios innegociables
 - Ejecutar servidor (dev, con recarga): `npm run dev`
 - Prisma: `npm run prisma:generate` (cliente) · `npm run prisma:migrate` (migración en dev) · `npm run prisma:seed` (datos del piloto)
 - Simulador de conversaciones: `npm run simular` — conversar con el agente desde la consola, sin número de WhatsApp. Opciones: `--telefono <número>` (con quién se escribe; por omisión un número de prueba), `--barberia <id>` (hace falta solo si hay más de una) y `--claude` (hablar con el modelo de verdad en vez del maniquí: **cuesta tokens** y pide `ANTHROPIC_API_KEY`). Adentro, `/ayuda` lista los comandos. Necesita Postgres y Redis, y **escribe en la base de verdad**.
+- Cargar los calendarios de una barbería: `npm run calendario:ids -- --escritura <id> --lectura <id,id>` — escribe `Barberia.googleCalendarEscritura` y `googleCalendariosLectura`, que son la precondición del espejo y de la relectura. Solo escribe lo que se nombra, e imprime cómo estaba la fila y cómo quedó. Con más de una barbería hay que agregar `--barberia <id>`. Necesita Postgres y **escribe en la base de verdad**; no habla con Google: que la cuenta de servicio pueda escribir en ese calendario lo prueba `calendario:verificar`.
 - Worker de recordatorios: `npm run worker` — *spec 006, todavía vacío.*
 
 Los cinco primeros corren sin nada más instalado. `dev`, `start`, los de Prisma y el simulador necesitan configuración: sin ella no arrancan y el error dice exactamente qué falta (ver `src/config/env.ts`).
