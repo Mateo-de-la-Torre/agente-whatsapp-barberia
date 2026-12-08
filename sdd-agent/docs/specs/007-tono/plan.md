@@ -61,6 +61,8 @@ Es la evolución de `DatosDeLaLlamada`, que hoy tiene `nombre`, `servicio`, `ser
 | `duracionTexto` | `string` | *"40 min"*. Mismo motivo, y es lo que vuelve verificable una duración: ver DT-4. | RF-4.2, RF-3.2 |
 | `pedidaEstaLibre` | `boolean` | Si la hora que el cliente nombró está entre las ofrecidas. Es el dato que le permite decir *"sí, tengo mañana a las 16:00"* en vez de la grilla. | RF-3.4 (y RF-3 de la 002, parcial) |
 | `escrituraConfirmada` | `boolean` | `true` cuando el mensaje afirma algo que **ya se escribió** en Postgres. Es un término de la línea, no un adorno: ver sección 3. | RF-2.1 |
+| `penalidad.montoEnPesos` | `string` | *"$8.500"*. Entra por **D10**: sin la forma renderizada el guardia no puede verificar un *"son $8.500"*, y con el término del monto anulado (D9) el guardia es lo único que lo cuida. | RF-3.2, RF-4.2 |
+| `penalidad.porcentajeTexto` | `string` | *"50 %"*. Mismo motivo y misma decisión. | RF-3.2, RF-4.2 |
 | `primeraOfertaDeLaSesion` | `boolean` | Para que la redacción salude en el primer mensaje y no en el quinto. | RF-1.3 |
 
 **Lo que sigue prohibido, sin excepción:** los `id`, el `inicio` en UTC, el `expiraEn`, cualquier teléfono, y el `DERIVADA` entero —que hoy no lleva datos a propósito, porque arrastra el teléfono personal del barbero—. La lista blanca es lo que permite que RF-4.1 invierta la regla del archivo sin abrir la puerta: la presión es para **agregar de a uno y a propósito** (RF-4.3).
@@ -126,7 +128,7 @@ Un objeto por caso evaluado. Es lo que `--json` imprime y lo que se guarda como 
   "concision": 5,
   "veredicto": "acierto",
   "modeloQueRedacto": "claude-haiku-5-5",
-  "modeloQueJuzgo": "configurable; ver seccion 7"
+  "modeloQueJuzgo": "claude-sonnet-5-5"
 }
 ```
 
@@ -195,9 +197,7 @@ afirmaciones(texto) -> conjunto de cadenas normalizadas
 respaldo(hechos) -> conjunto de cadenas normalizadas
     las "hora" de horarios[], turno, alternativa, pedida
     los "precioEnPesos" de servicio, servicios[], turno
-    # el monto de la penalidad NO esta: hoy viaja como numero crudo y el
-    # guardia compara cadenas, asi que no se puede verificar. Si penalidad
-    # gana su forma renderizada es duda abierta de la spec (D9). Ver §12.
+    el "montoEnPesos" y el "porcentajeTexto" de penalidad     # D10
     los "duracionTexto" de los mismos
     los "dia" de los mismos
 
@@ -300,7 +300,7 @@ Hoy la única llamada tiene **8 segundos** de techo y **un reintento**, contra l
 | Invocación | Qué hace |
 | :-- | :-- |
 | `npm run juez` | Corre el corpus completo con el **maniquí**: no toca la red y no gasta un token. Prueba la plomería. |
-| `npm run juez -- --claude` | La medición de verdad. **Gasta tokens**: redacta con el modelo y juzga con el del juez. |
+| `npm run juez -- --claude` | La medición de verdad. **Gasta tokens**: redacta con `claude-haiku-5-5` y juzga con `claude-sonnet-5-5` (D12). |
 | `npm run juez -- --linea-base --claude` | Puntúa **los moldes de hoy** y guarda el resultado. Es RF-6.5 y es lo primero que hay que correr. |
 | `npm run juez -- --comparar --claude` | Molde contra redacción sobre los mismos casos, con la diferencia por criterio. Necesita una línea base guardada. |
 | `npm run juez -- --situacion <nombre>` | Solo los casos de una situación. |
@@ -315,19 +315,22 @@ Hoy la única llamada tiene **8 segundos** de techo y **un reintento**, contra l
 En modo humano, el progreso caso por caso mientras corre —porque sin eso son minutos de consola muda y no se sabe si avanza, que es lo que ya resolvió `lote.ts`— y después el reporte:
 
 ```
-Corriendo 18 casos de a uno contra claude-haiku-5-5, juzgados por <modelo del juez>.
+Corriendo 5 situaciones contra claude-haiku-5-5, juzgadas por claude-sonnet-5-5.
 Esto tarda y gasta tokens.
 
-   1/18  ok   saludo-sin-servicio
-   2/18  ok   precio-puntual
-   3/18  NO   precio-en-medio-de-la-charla      fidelidad: "$17.000" sin respaldo
-   4/18  ··   hora-que-no-existe                no medido: 429
+   1/5  ok   saluda-sin-decir-que-quiere
+   2/5  NO   pregunta-por-el-precio          fidelidad: "$17.000" sin respaldo
+   3/5  ok   avisa-que-no-llega
+   4/5  ··   pide-una-hora-que-no-existe     no medido: 429
+   5/5  ok   toca-un-servicio-en-el-atajo
 
-Fidelidad    17/18 ok, 1 falla          <- es una puerta, no un promedio
+Fidelidad    3/4 ok, 1 falla         <- es una puerta, no un promedio
 Naturalidad  4,1 de 5   (molde: 2,3)
 Concision    4,6 de 5   (molde: 4,8)
 No medidos   1          (1 x 429)
 ```
+
+Las cinco situaciones son las de **D13**; los puntajes son de ejemplo. La fidelidad dice `3/4` y no `4/5` a propósito: se cuenta **sobre lo medido**, y el caso que se cayó con un `429` no entra en ninguna de las dos cubetas.
 
 La fidelidad se reporta **en casos y no en promedio**, a propósito: promediar un criterio que es falla automática lo convierte en un criterio más.
 
@@ -417,7 +420,7 @@ El 5 y el 6 se pueden hacer en cualquier orden; el 7 necesita los dos.
 | RF-1.1 | §1 (`systemPrompt.ts` partido): la persona abre el **bloque estático**, porque no cambia por mensaje |
 | RF-1.2 | §1: los ejemplos del builder van en el bloque estático, y §7 los mide —son lo que la naturalidad de §2.2 puntúa— |
 | RF-1.3 | §2.1 `primeraOfertaDeLaSesion`, que es lo que le dice al modelo si corresponde saludar, y el criterio de **concisión** de §2.2, que lo acota |
-| RF-1.4 | §12: con **D9** el límite **perdió su apoyo estructural** y volvió a ser regla de prompt, medida por naturalidad en §7. Si lleva además un chequeo determinista es duda abierta de la spec |
+| RF-1.4 | Con **D9** el límite perdió su apoyo estructural y **D11** lo deja en el prompt, medido por naturalidad en §7. Fuera del guardia a propósito: el emoji es tono, no fidelidad |
 | RF-1.5 | §1 y §10 paso 8, medidos contra la línea base del paso 2 |
 | RF-1.6 | §7 y §8 enteras: el juez **es** la medición que RF-1.6 exige |
 | RF-2.1 | §3, los cuatro términos del algoritmo, ya **sin** el término del monto (D9) |
@@ -433,7 +436,7 @@ El 5 y el 6 se pueden hacer en cualquier orden; el 7 necesita los dos.
 | RF-5.1 / RF-5.2 | §1 (el archivo se decide después de reproducir), §10 paso 3, DT-11 |
 | RF-5.3 | §1 (`sinRepetir` queda detrás de la línea), §3 |
 | RF-6.1 a RF-6.3 | §2.2, §7, `juez.ts` y su test |
-| RF-6.4 | §4 (el corpus mide los falsos positivos), §7 `--situacion` |
+| RF-6.4 | §4 (el corpus mide los falsos positivos), §7 `--situacion` con las cinco de **D13**, y §12 con los dos huecos que quedan escritos (D13 y **D14**) |
 | RF-6.5 | §7 `--linea-base` y `--comparar`, §10 paso 2 |
 | RF-6.6 | §2.2 (`veredicto` revisable), test del veredicto mal formado |
 | RF-7.1 a RF-7.3 | §6 entera, DT-7, §10 paso 9 |
@@ -452,8 +455,8 @@ Dicho ahora y no al final de la implementación.
 
 - **RF-5 no tiene archivo asignado.** La causa está verificada —el mensaje del cliente se anota cuando llega y la respuesta cuando el ciclo termina— pero **cuál de los dos lados se mueve** no se decide sin reproducirlo (RF-5.2). Este plan nombra los dos candidatos y nada más. Es la única parte sin diseño cerrado, y es a propósito.
 - **El guardia no cubre lo que el sistema no sabe escribir.** Lee horas, precios, duraciones y días en palabras. Una política inventada en prosa —*"podés cancelar hasta dos horas antes"* cuando son cuatro— **no la agarra**, porque no es una cifra con forma reconocible. Queda para el juez, que sí la ve, pero el juez corre **después** y no en el camino del cliente.
-- **El monto de la penalidad quedó sin guardia, y es lo que destapó D9.** Mientras el término del monto existía, cualquier mensaje con una penalidad era determinista por definición. Anulado, los mensajes con penalidad siguen siendo deterministas **por sus botones**, y eso alcanza hoy. Donde no va a alcanzar es en la **002, RF-1.2**: el aviso de *"no voy a poder ir"* informa la penalidad y sale **sin botones** cuando es el primer mensaje de la conversación. Ese mensaje todavía no existe, así que el agujero es **futuro y no actual** — pero la decisión de si `penalidad` gana su forma renderizada hay que tomarla **antes** de que la 002 llegue ahí, y está anotada como duda abierta en la spec.
+- ~~El monto de la penalidad quedó sin guardia.~~ **Cerrado por D10:** `penalidad` gana `montoEnPesos` y `porcentajeTexto`, y el guardia los verifica como cualquier precio (§2.1 y §4). Queda el registro de por qué hizo falta: mientras el término del monto existía, un mensaje con penalidad era determinista por definición; anulado (D9), siguen siendo deterministas **por sus botones**, y eso alcanzaba hoy pero no iba a alcanzar en la **002, RF-1.2**, donde el aviso de *"no voy a poder ir"* informa la penalidad **sin botones** si es el primer mensaje de la conversación.
 - **RF-1 sigue siendo lo más frágil, y el plan no lo cambia.** La spec ya lo dice. El juez lo vuelve medible, no lo vuelve robusto: un prompt que mide bien en dieciocho casos puede filtrarse en el diecinueve. Lo que lo acota es que el guardia es código.
 - **El techo de caracteres de la redacción no tiene número.** Sale de la línea base del paso 2: el largo de los moldes de hoy es el techo razonable, y poner un número antes de medirlo sería inventarlo.
-- **El corpus son dieciocho casos y tres recorridos medidos.** Es poco para un criterio de tono. Crece con la destilación del piloto, que está **fuera de alcance** en la spec, así que el número con el que se cierra es un número chico y hay que leerlo así.
-- **Nada de esto mide al cliente enojado.** Es la duda abierta de la spec y el plan no la resuelve: no hay ningún recorrido medido con alguien molesto, y el corpus no puede inventarlo.
+- **El corpus son cinco situaciones sobre tres recorridos medidos** (D13). Es poco para un criterio de tono. Crece con la destilación del piloto, que está **fuera de alcance** en la spec, así que el número con el que se cierra es chico y hay que leerlo así. Y de las seis candidatas quedó una afuera por no tener recorrido —*se arrepiente después de cancelar*—, así que **el camino más destructivo no está en el corpus**.
+- **Nada de esto mide al cliente enojado** (D14). Queda afuera a propósito: no hay ningún recorrido medido con alguien molesto y RF-6.4 no deja inventarlo. Es el caso donde la calidez puede sonar **peor** que el molde, así que el hueco está escrito y no tapado.

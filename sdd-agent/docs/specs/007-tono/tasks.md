@@ -1,0 +1,184 @@
+# Tareas — Spec 007 (Tono: que el agente suene a una persona)
+
+Derivado de `spec.md` y `plan.md`. Cada tarea entra en **20-40 minutos** y está en orden de dependencia: si una no se puede empezar, es porque falta una anterior.
+
+Convención: `RF-x` y `RNF-x` remiten a `spec.md`, `Dn` a las decisiones de la spec —**D1 a D14**—, y `DTn` a las decisiones técnicas del plan, §9.
+
+**Las tareas de esta spec se numeran `R1`, `R2`…** La 001 usó `T1` a `T54`, la 003 usa `C1` a `C24`, y la 002 todavía no abrió las suyas. El prefijo es por spec, por el motivo que la 003 dejó escrito: si dos specs numeran en la misma serie, un día las dos tienen una tarea con el mismo nombre. La `R` es de **redacción**.
+
+**El orden es el del plan, §10, y lo fija una decisión: el juez va primero (D6).** No es lo vistoso. Es que `RNF-3` de la 002 dice que esta familia de problemas lleva **cuatro redacciones del prompt que no prendieron**, así que sin una línea base medida la fase 6 de acá es la quinta. Las fases 0 y 1 no tocan el camino del mensaje; la redacción, que es lo que se ve, entra en la fase 5.
+
+**Cinco tareas gastan tokens y están marcadas con 💸:** R6, R17, R23, R24 y R25. Ninguna otra toca la red, y **ninguna corrida de `npm test` gasta un token** —el agente y el juez entran por parámetro y en los tests son dobles—. Antes de cada una de las cinco se avisa (RNF-5).
+
+**Lo que no está acá, a propósito:** la lectura del barbero (es **T54** y vive en la 002, §10.2), la destilación de ejemplos del piloto (fuera de alcance en la spec) y las tareas de la 002, que arrancan **después** de esta spec (D2).
+
+---
+
+## Fase 0 — El juez (pasos 1 y 2 del plan)
+
+Lo primero que se construye es la regla, no lo que se mide. Todo lo de esta fase corre **gratis** salvo R6.
+
+- [ ] **R1. La configuración del juez, por `src/config/`.** El id del modelo del juez con su valor por omisión, validado con zod, en `env.claude.ts`, que es donde ya viven las dos del modelo que decide.
+      *Cubre:* RF-6.1, D12, y la regla de la casa de que **nunca hay un `process.env` suelto**.
+      *Hecho cuando:* `tests/config/env.test.ts` —el test que ya compara `.env.example` contra los esquemas— pasa con la variable nueva adentro, el valor por omisión es `claude-sonnet-5-5`, y las cinco puertas quedan en verde.
+      *Notas:* va en `env.claude.ts` y no en `env.ts` por el mismo motivo que `env.google.ts` está aparte: exigírsela al servidor le impediría arrancar por una variable que solo usa un comando.
+
+- [ ] **R2. El corpus: las cinco situaciones.** Pregunta por el precio · avisa que no llega · pide una hora que no existe · toca un servicio en el atajo · saluda sin decir qué quiere. Cada una con sus **hechos** y con el **texto que el molde de hoy produce** para ellos.
+      *Cubre:* RF-6.4, D13.
+      *Hecho cuando:* un test verifica que están las cinco, que cada una trae `hechos` y el molde de hoy, que el molde **se obtiene llamando a `componer`** y no copiado a mano —si mañana el molde cambia, el corpus lo sigue—, y que las tres que salen del Anexo 3 citan la hora del recorrido del 2026-11-24. Sin red.
+      *Notas:* el corpus de `casos.ts` **no sirve** para esto: mide a qué función mapea un mensaje y sus casos no tienen ni `tool_result` ni texto final (spec, RF-6, nota). *"Se arrepiente después de cancelar"* queda afuera por D13: no tiene recorrido medido.
+
+- [ ] **R3. El prompt del juez y el parseo de su veredicto.** Los tres criterios —fidelidad, naturalidad, concisión— y el esquema de lo que tiene que devolver, validado con zod.
+      *Cubre:* RF-6.1, RF-6.2, RF-6.6.
+      *Hecho cuando:* con un juez falso, tres tests pasan: un veredicto bien formado se parsea; uno **mal formado cae a `no_medido` y no a `falla`** —que el juez se trabe no es que el agente escriba mal—; y **una falla de fidelidad fija `veredicto: "falla"` aunque naturalidad y concisión vengan en 5**.
+
+- [ ] **R4. La aritmética de los tres criterios y las tres cubetas.** Los conteos, que es lo único de la tarea que puede estar mal sin que se vea.
+      *Cubre:* RF-6.1, RF-6.2.
+      *Hecho cuando:* la fidelidad se cuenta **sobre lo medido** —el ejemplo del plan §7: `3/4` y no `4/5` cuando uno se cayó con un 429—, los promedios excluyen `no_medido`, y el **mutante (g)** —promediar la fidelidad en vez de tratarla como puerta— cae con un rojo.
+      *Notas:* las tres cubetas son las de `correr.ts` y se reusan por el mismo motivo que allá: un 429 o un timeout no son el modelo escribiendo mal, y contarlos como fallas haría que el número dependa de la conexión.
+
+- [ ] **R5. `juez.cli.ts`: argumentos, salida humana y los tres códigos.** El cableado, como `lote.ts` y `export/cli.ts`.
+      *Cubre:* RF-6.3, RF-6.5, RNF-5, DT-8, DT-9.
+      *Hecho cuando:* `npm run juez` corre las cinco situaciones **con maniquí, sin tocar la red**, y sale `0`; sin corpus o sin línea base para comparar sale `2`; con una falla de fidelidad simulada sale `1`; `--json` imprime el registro del plan §2.2; y el progreso se escribe caso por caso mientras corre.
+      *Notas:* el maniquí es el modo por omisión y los tokens se piden a mano con `--claude`, igual que en `npm run simular`. Sin tests: es cableado, y lo que se puede probar vive en R3 y R4.
+
+- [ ] **R6. 💸 La línea base: los moldes de hoy, puntuados.** La medición que le da denominador a todo lo demás.
+      *Cubre:* RF-6.5, D7, RNF-6.
+      *Hecho cuando:* existe el archivo de línea base con un puntaje de naturalidad y de concisión **por situación**, la fidelidad de los moldes está en cero fallas —si no lo está, eso es un hallazgo y se escribe—, y **el costo de la corrida está medido y anotado**, que es lo que confirma o desmiente el supuesto de D12 de poder correr el juez en cada tarea.
+      *Notas:* se avisa antes de correrla. Es la primera vez que esta spec gasta.
+
+---
+
+## Fase 1 — El historial (paso 3 del plan, DT-11)
+
+Va antes de la redacción porque es su **precondición**: si el historial dice que al cliente ya le contestaron, la redacción sale cálida y sobre el tema equivocado.
+
+- [ ] **R7. Reproducir el caso de RF-5 con el historial a la vista.** Dos mensajes del cliente con un ciclo corriendo en el medio.
+      *Cubre:* RF-5.2.
+      *Hecho cuando:* hay un test que **falla mostrando el historial desordenado** —*cliente: "a las 5"*, *cliente: "mejor a las 6"*, *herramienta: (sobre las 17:00)*—. **Si no se puede reproducir, la tarea se cierra escribiendo por qué y RF-5 no se toca:** es la condición que puso la 002 y que la spec no relaja.
+      *Notas:* la causa está verificada en el código —el mensaje del cliente se anota cuando llega y la respuesta cuando el ciclo termina— pero que eso sea lo que hizo decidir al modelo **no está probado**: el historial de Redis guarda diez entradas y los textos de las `19:24` ya habían rotado cuando se miró.
+
+- [ ] **R8. Arreglar el orden del historial.** Cuál de los dos lados se mueve lo decide R7 y no este plan.
+      *Cubre:* RF-5.1.
+      *Hecho cuando:* el test de R7 pasa, un test nuevo fija que **una respuesta nuestra nunca figura después de un mensaje del cliente que esa respuesta no contestó**, y la suite completa sigue en verde.
+
+---
+
+## Fase 2 — Los hechos (paso 4 del plan)
+
+- [ ] **R9. Los valores renderizados: `precioEnPesos`, `duracionTexto`, `dia`.** El precio en pesos, la duración en palabras y el día en palabras, al lado del número que ya viaja.
+      *Cubre:* RF-4.2, DT-4.
+      *Hecho cuando:* los tres campos viajan; un test verifica que **salen de `enPesos` y `diaEnPalabras`** y no de un formateo nuevo escrito al lado —si hubiera dos formas de escribir un precio, el guardia de R16 fallaría contra una de las dos—; y el test de la lista blanca sigue cerrado.
+      *Notas:* esto es lo que vuelve posible el guardia, y es DT-4: el guardia **compara cadenas**, así que con solo `17000` un *"$17.000"* correcto nunca coincidiría y el guardia sería inútil o rechazaría todo.
+
+- [ ] **R10. `penalidad.montoEnPesos` y `porcentajeTexto`.** Los dos campos que D10 agregó.
+      *Cubre:* RF-4.2, RF-3.2, D10.
+      *Hecho cuando:* los dos viajan en las salidas que traen penalidad, el guardia de R16 los va a poder leer, y el test de la lista blanca sigue en verde.
+      *Notas:* entran ahora y no cuando la 002 los necesite. Con el término del monto anulado (D9), el guardia es lo único que cuida ese dato, y donde va a morder es en la **002, RF-1.2**: el aviso de *"no voy a poder ir"* informa la penalidad **sin botones** cuando es el primer mensaje de la conversación.
+
+- [ ] **R11. Los tres indicadores: `pedidaEstaLibre`, `escrituraConfirmada`, `primeraOfertaDeLaSesion`.**
+      *Cubre:* RF-3.4, RF-2.1, RF-1.3, RF-4.4, RF-4.5.
+      *Hecho cuando:* un test por indicador verifica que sale `true` en el caso que lo justifica y `false` en el resto; y **el atajo trae el precio y la duración del servicio tocado**, que es el dato que el molde del Anexo 3 perdió.
+      *Notas:* `escrituraConfirmada` no es un adorno: es el término 2 de la línea de R13, y es lo que hace que `CANCELADO` sea determinista **siempre** y no según la penalidad.
+
+- [ ] **R12. La regla de gobierno del archivo, invertida.** De *"los datos respaldan lo que el texto afirma"* a *"alcanzan para escribir el texto"*.
+      *Cubre:* RF-4.1, RF-4.3.
+      *Hecho cuando:* el encabezado de `datos-de-la-salida.ts` dice la regla nueva **y sigue diciendo por qué la lista blanca existe** —*"el primero que se cuele puede ser un teléfono"*—, y el test que la protege cubre también los campos de R9, R10 y R11: ni `id`, ni el `inicio` en UTC, ni `expiraEn`, ni ningún teléfono, ni datos en `DERIVADA`.
+      *Notas:* es la tarea más chica de la spec y la más delicada de leer: el mismo archivo que existe para que no viaje un dato personal pasa a ser la fuente del mensaje. La lista blanca es lo que hace que las dos cosas convivan.
+
+---
+
+## Fase 3 — La línea (paso 5 del plan)
+
+- [ ] **R13. `linea.ts`: los cuatro términos.** Forma interactiva · afirmación de una escritura · los dos fallos de la primera vuelta · sin hechos.
+      *Cubre:* RF-2.1, RF-2.4, RF-2.5, D4, D9.
+      *Hecho cuando:* hay un test por término; el **mutante (b)** —un mensaje con botones mandado al modelo— cae; y cae también un mutante que **reintroduce el término del monto**, que es lo que D9 anuló.
+      *Notas:* cuatro términos y ni un juicio semántico. Los mensajes que comprometen plata entran por el término 1 (botones) o por el 2 (escritura), no por mencionar una cifra.
+
+- [ ] **R14. El test de los dieciocho códigos.** La verificación que RF-2.2 exige, y que no repite la regla.
+      *Cubre:* RF-2.2, D4.
+      *Hecho cuando:* el test recorre **los dieciocho códigos** que hoy resuelve `aTexto`, los clasifica con la función de R13 —no con una lista escrita en el test—, y afirma que nada con `botones`, `lista`, `contacto` o `escrituraConfirmada` cae del lado del modelo; que `CANCELADO` es determinista **siempre**; y que agregar un código ficticio con botones lo pone **rojo**.
+      *Notas:* es el patrón de C24 —se verifica, no se promete— y es lo que impide que la línea se vuelva una tabla que alguien tenga que mantener.
+
+- [ ] **R15. El prefijo de la repetición, detrás de la línea.** El *"Te decía:"* de T52m queda solo del lado determinista.
+      *Cubre:* RF-5.3.
+      *Hecho cuando:* un test fija que el prefijo **no puede aparecer en un mensaje que redactó el modelo**, y queda anotado en la spec si del lado determinista aparece alguna vez —si no aparece nunca, `sinRepetir` se borra, y eso es una duda abierta que esta tarea deja medida en vez de decidirla a ciegas.
+
+---
+
+## Fase 4 — El guardia (paso 6 del plan)
+
+- [ ] **R16. `fidelidad.ts`: las cuatro formas y el respaldo.** Horas, precios, duraciones y días en palabras contra lo que los hechos puedan mostrar.
+      *Cubre:* RF-3.2 y **RNF-2**: es la tarea que sostiene el principio 3 de la constitución, y la única de la spec que lo vuelve verificable.
+      *Hecho cuando:* la tabla de texto × hechos pasa; un `duracionTexto` que **no** coincide se rechaza; un precio sin respaldo se rechaza; un monto de penalidad sin respaldo se rechaza (R10); y el **mutante (a)** —el guardia devuelve siempre `ok`— cae.
+      *Notas:* es código y no prompt, y es lo que permite afirmar que *"nunca inventar"* sigue en pie: hoy nada compara el texto que sale con los datos que lo respaldan, porque el texto **es** el molde. Función pura: sin base, sin reloj y sin red. El principio 2 no lo toca nadie —la segunda vuelta redacta un texto, no ejecuta nada— y el principio 5 lo cuida R21, que lee el tope de la racha de la base.
+
+- [ ] **R17. 💸 La tasa de falsos positivos del guardia.** Sobre el corpus de R2 y la línea base de R6.
+      *Cubre:* RF-3.2, y la duda abierta del guardia en la spec.
+      *Hecho cuando:* el número está **medido y escrito**; y si pasa del umbral que esta tarea fija por adelantado, queda anotado **qué forma hay que dejar de mirar** —el candidato es la duración, porque *"N min"* colisiona con cualquier número en prosa—.
+      *Notas:* mientras no esté medido el guardia se queda como está: el costo de un falso positivo es que sale el molde, que es el comportamiento de hoy.
+
+---
+
+## Fase 5 — El redactor (paso 7 del plan)
+
+- [ ] **R18. El presupuesto de tiempo de la segunda vuelta.** Por `src/config/`, con zod.
+      *Cubre:* RF-7.2.
+      *Hecho cuando:* la variable está en `.env.example` y en el esquema —`tests/config/env.test.ts` en verde—, y un test fija que **el techo de la segunda vuelta es estrictamente menor que el de la primera** y que los reintentos son **cero**.
+      *Notas:* hoy la única llamada tiene 8 segundos y un reintento, contra los 10 de RNF-1 de la 001: dos llamadas con ese presupuesto no entran.
+
+- [ ] **R19. `redactor.ts`: la segunda llamada.** Arma el pedido con los hechos y el historial, y devuelve el borrador o `null`.
+      *Cubre:* RF-3.1, RF-7.2.
+      *Hecho cuando:* contra un doble, cuatro tests pasan: el timeout devuelve `null`, el rechazo devuelve `null`, **el cliente se llama una sola vez** —el mutante (d), que reintenta, cae—, y los hechos que se mandan son los del `tool_result` y nada más.
+      *Notas:* vive en su propio archivo y no en `claude.client.ts` (DT-1): el contrato de ese archivo es devolver **una decisión**, y mezclarlo es lo que habilita el mutante de la racha.
+
+- [ ] **R20. El cableado en el ciclo: línea → redacción → guardia → enviar.**
+      *Cubre:* RF-2.3, RF-3.1, RF-3.3, RF-3.5, D5.
+      *Hecho cuando:* el orden está fijado por un test; con la segunda vuelta caída, vencida o rechazada por el guardia **sale el molde y nunca silencio**; un borrador que pasa el techo de caracteres cae al molde; `EventoAgente` guarda **el código** y no el texto redactado; el **mutante (c)** —el borrador reemplaza al molde aunque la fidelidad lo rechace— cae; y **el `git diff` de `compose.ts` no muestra ni un texto borrado ni reescrito** (RF-2.3): los dieciocho moldes quedan como piso, y lo único que cambia es cuándo salen.
+      *Notas:* el molde ya está compuesto **antes** de la segunda vuelta, así que el camino de fallo no construye nada: descarta el borrador y manda lo que ya tenía.
+
+- [ ] **R21. La racha: las tres propiedades.** El invariante de que **la segunda vuelta no es una decisión**.
+      *Cubre:* RF-6.2 de la **001** —el invariante heredado—, y el plan §5.
+      *Hecho cuando:* los tres tests pasan: (1) una función que corre bien **y se redacta** no suma repregunta y **reinicia** la racha; (2) una redacción que cae al molde **tampoco** suma; (3) `ARGUMENTOS_INVALIDOS` sigue sumando **y** su mensaje sigue siendo determinista. Y el **mutante (e)** —la segunda vuelta pasando por el camino de la decisión— cae con los tres.
+      *Notas:* es el test más importante de la spec y el que protege el bug más silencioso: si la redacción reentrara por el camino de la decisión, **cada función que corre bien sumaría una repregunta** y toda conversación derivaría a una persona a los `maxRepreguntas` ciclos. Nada falla, el agente contesta bien, y el cliente queda derivado.
+
+---
+
+## Fase 6 — El prompt (paso 8 del plan)
+
+Recién acá, y con la línea base de R6 en la mano. Antes de R6 esto sería la quinta redacción del prompt sin medir.
+
+- [ ] **R22. Partir el prompt en estático y dinámico.** Sin cambiar ni una palabra de lo que dice.
+      *Cubre:* RF-1.1, RNF-4, DT-12.
+      *Hecho cuando:* un test de regresión verifica que `armarSystemPrompt` devuelve **exactamente lo mismo** que antes del cambio; otro fija que el bloque estático **no contiene la hora, ni la propuesta pendiente, ni nada que cambie por mensaje** —si lo contuviera, el caché nunca acertaría— y el **mutante (h)** cae; y la suite completa sigue verde.
+      *Notas:* la partición sirve para RF-1 sola, aunque el caché todavía no esté medido (DT-12). Si el caché no rinde, esto no se tira.
+
+- [ ] **R23. 💸 La persona y los ejemplos.** El rol de quien atiende el mostrador, los tres ejemplos del builder y las preguntas sin fórmula.
+      *Cubre:* RF-1.1, RF-1.2, RF-1.3, RF-1.4, RF-1.5, RF-1.6, D11.
+      *Hecho cuando:* `npm run juez -- --comparar --claude` muestra que la **naturalidad y la concisión suben sobre la línea base de R6 sin perder un solo caso de fidelidad**, y el caso del Anexo 3 —el atajo a *Corte + barba* en medio de una charla sobre el precio— **sale con el precio**. Si la naturalidad no sube, eso es el resultado y se escribe: RF-1.6.
+      *Notas:* el límite de emojis queda acá, en el prompt, y lo mide el juez como parte de naturalidad (D11). Fuera del guardia a propósito: el emoji es tono y no fidelidad.
+
+---
+
+## Fase 7 — El cierre (paso 9 del plan)
+
+- [ ] **R24. 💸 Latencia y costo por conversación.** El ciclo entero, con sus dos vueltas.
+      *Cubre:* RF-7.1, RF-7.3, RNF-6.
+      *Hecho cuando:* la latencia del ciclo completo está medida sobre el recorrido del anexo de la 002 y queda **por debajo de los 10 segundos** de RNF-1; el **costo por conversación** está escrito con la línea base de hoy al lado; y si la segunda vuelta resulta el cuello de botella, queda escrito y **se aplica RF-7.3**: se saca y se vuelve al molde.
+      *Notas:* es el criterio que puede dar por tierra con la spec entera, y por eso va al final y no se suaviza. El tono no se paga con latencia.
+
+- [ ] **R25. 💸 El caché de prompt: medir el descuento.**
+      *Cubre:* RNF-4.
+      *Hecho cuando:* hay dos corridas comparables —con y sin `cache_control`— y **el ahorro real está escrito**. Si no rinde, queda escrito que no rinde, y la partición de R22 se queda igual.
+      *Notas:* hoy **no hay `cache_control` en ninguna parte de `src/`** y el caché tiene un mínimo de tokens para activarse, así que el 90 % es una hipótesis razonable y no un dato. Va última porque es la única tarea cuyo resultado no cambia ninguna decisión: cambia el número del costo de R24.
+
+---
+
+## Lo que queda abierto al cerrar la spec
+
+- **El cliente enojado** (D14): afuera del corpus, anotado como hueco. Entra cuando el piloto produzca uno de verdad.
+- ***Se arrepiente después de cancelar*** (D13): afuera del corpus por no tener recorrido medido, así que **el camino más destructivo no está medido**.
+- **Cuántas conversaciones por situación** se le ponen delante al barbero en T54. Se acuerda con él.
+- **Si `sinRepetir` se borra** (R15 lo deja medido, no decidido).
+- **Si la redacción baja el techo de `max_tokens`** —hoy son 16.000 para algo que devuelve dos frases—.
+- **La destilación de ejemplos del piloto**: fuera de alcance en la spec, anotada como dirección.
