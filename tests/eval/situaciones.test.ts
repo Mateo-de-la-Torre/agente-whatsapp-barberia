@@ -203,7 +203,20 @@ describe('la pregunta por el precio, que es el mismo dato por el otro camino', (
       nombre: 'Corte de pelo + barba',
       precio: 19000,
       duracionMin: 40,
+      // Los dos que R9 agregó: el valor renderizado al lado del número, que es
+      // lo que vuelve verificable un "$19.000" del texto (DT-4).
+      precioEnPesos: '$19.000',
+      duracionTexto: '40 min',
     });
+  });
+
+  it('y el precio renderizado de los hechos es el mismo que el del texto', () => {
+    // La situación medida del Anexo 3, que es donde R9 se nota: el molde dice
+    // "$19.000" y los hechos ahora pueden mostrar de dónde salió. Antes de R9 el
+    // guardia de R16 habría tenido que comparar "$19.000" contra 19000.
+    const { texto, hechos } = precio();
+
+    expect(texto).toContain(hechos?.servicios?.[0]?.precioEnPesos);
   });
 });
 

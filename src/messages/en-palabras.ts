@@ -1,0 +1,111 @@
+import { aLocal, aUtc, fechasEntre, type Fecha } from '../domain/time';
+
+/**
+ * Los números, escritos como los diría una persona: el precio, la duración y el
+ * día.
+ *
+ * **Por qué están en un módulo propio y no en `compose.ts`, que es donde
+ * nacieron.** Desde RF-4.2 de la 007 los hechos que viajan al modelo llevan el
+ * valor renderizado **al lado** del número —`precio` y `precioEnPesos`,
+ * `duracionMin` y `duracionTexto`, `fecha` y `dia`—, y el guardia de R16
+ * **compara cadenas**: con solo `17000`, un *"$17.000"* correcto en el texto no
+ * coincidiría con nada y el guardia sería inútil o rechazaría todo (DT-4).
+ *
+ * Para que eso funcione, el texto y los hechos tienen que escribir un precio
+ * **de una sola forma**, o sea con la misma función. Y `datos-de-la-salida.ts`
+ * no podía importarla de `compose.ts`, porque `compose.ts` lo importa a él: el
+ * ciclo que el encabezado de ese archivo ya evitaba a propósito al enumerar las
+ * ocho salidas en vez de tomarle el tipo al compositor. Así que las tres
+ * bajaron acá, y los dos módulos dependen de este.
+ *
+ * Las tres son **puras**: no tocan la base, ni la red, ni el reloj. El instante
+ * entra por parámetro, que es lo que le deja a `diaEnPalabras` decir "hoy" sin
+ * leer ningún reloj.
+ */
+
+/**
+ * Lo único que hace falta para poder decir "hoy": el instante y la zona.
+ *
+ * Es a propósito más chico que `ContextoDelTexto`, que además arrastra la
+ * mudanza, la oferta previa y los dos últimos mensajes. `ContextoDelTexto` lo
+ * cumple por forma, así que el compositor sigue pasando el suyo entero sin
+ * convertir nada, y este módulo no se entera de que existe.
+ */
+export interface ElInstante {
+  /** El instante del ciclo. */
+  ahora: Date;
+  /** `Barberia.zonaHoraria`: el día se cuenta en la zona del barbero, no en UTC. */
+  zonaHoraria: string;
+}
+
+/**
+ * 0 domingo … 6 sábado, la convención de `HorarioServicio` y de `diaSemanaLocal`.
+ *
+ * Exportada porque `compose.ts` también nombra días sueltos, en la frase que
+ * dice qué días trabaja la barbería.
+ */
+export const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+
+/**
+ * A partir de cuántos días el nombre del día solo deja de alcanzar. Con siete,
+ * "el jueves" ya puede ser dos jueves distintos y hay que decir cuál.
+ */
+const DIAS_HASTA_AMBIGUO = 7;
+
+/** El precio con el signo y el punto de los miles: `$17.000`. */
+export function enPesos(precio: number): string {
+  return `$${precio.toLocaleString('es-AR')}`;
+}
+
+/**
+ * La duración en su forma corta: `40 min`.
+ *
+ * **Es la forma corta y no la de la oración, y la diferencia tiene
+ * consecuencia.** Los cinco lugares que escriben una duración en una
+ * descripción o en una enumeración dicen *"40 min"* —y la descripción de una
+ * fila de lista de WhatsApp tiene tope duro de caracteres—. El sexto, el
+ * catálogo de un servicio solo, dice *"dura 40 minutos"* en medio de una
+ * oración, porque ahí "min" se lee mal. Son dos formas, y esta función fija la
+ * que viaja en los hechos: **R16 tiene que aceptar las dos** o va a rechazar un
+ * texto correcto. No se unificaron porque unificar era cambiarle el texto a un
+ * caso medido del corpus.
+ */
+export function duracionTexto(duracionMin: number): string {
+  return `${duracionMin} min`;
+}
+
+/**
+ * El día como lo diría una persona: "hoy", "mañana", "el jueves".
+ *
+ * RF-2.3 lo pide para la oferta de horarios, y vale igual para cualquier fecha
+ * que se nombre en una frase: una fecha en números no se lee. Hay registro de
+ * que confunde hasta al modelo —en la prueba del 2026-10-26 ofreció horarios de
+ * un día distinto del que le habían pedido y se corrigió solo dos mensajes
+ * después—, así que al cliente le pasa lo mismo.
+ *
+ * Devuelve el día **con su artículo** ("el jueves") para que las frases que lo
+ * usan no tengan que preocuparse por la preposición.
+ */
+export function diaEnPalabras(fecha: Fecha, instante: ElInstante): string {
+  const hoy = aLocal(instante.ahora, instante.zonaHoraria).fecha;
+  if (fecha === hoy) return 'hoy';
+
+  // El mediodía como hora de referencia: ninguna zona salta el horario de verano
+  // a esa hora, así que la fecha no se corre al día siguiente. Es el mismo
+  // criterio que usa `diaSemanaLocal`.
+  const alMediodia = aUtc(fecha, '12:00', instante.zonaHoraria);
+  const dias = fechasEntre(instante.ahora, alMediodia, instante.zonaHoraria).length - 1;
+
+  if (dias === 1) return 'mañana';
+
+  const diaSemana = aLocal(alMediodia, instante.zonaHoraria).diaSemana;
+  const nombre = DIAS[diaSemana] ?? fecha;
+
+  // Pasada, o tan lejos que el nombre del día solo ya no la ubica. `fechasEntre`
+  // devuelve vacío cuando el final quedó atrás, y de ahí sale el -1.
+  if (dias < 0 || dias >= DIAS_HASTA_AMBIGUO) {
+    return `el ${nombre} ${Number(fecha.slice(8, 10))}`;
+  }
+
+  return `el ${nombre}`;
+}

@@ -13,6 +13,7 @@ import type { SalidaConsultarTurno } from '../agent/executors/consultar-turno';
 import type { SalidaCancelarTurno } from '../agent/executors/cancelar-turno';
 import type { SalidaDerivar } from '../agent/executors/derivar';
 import type { Penalidad } from '../domain/policy';
+import { diaEnPalabras, duracionTexto, enPesos, type ElInstante } from './en-palabras';
 
 /**
  * Con qué se respalda, ante el modelo, el texto que ya salió (T52n).
@@ -47,14 +48,29 @@ import type { Penalidad } from '../domain/policy';
  * lo agregue acá a propósito. Con un volcado genérico, viajaría solo, y el
  * primero que se cuele puede ser un teléfono.
  *
- * Función pura: sin base, sin reloj y sin zona horaria. Las salidas ya traen
- * `fecha` y `hora` locales, resueltas por los ejecutores con `aLocal`, así que
- * acá no se convierte nada y `luxon` no tiene nada que hacer (D8).
+ * **Los valores renderizados, y por qué un precio viaja dos veces** (R9 de la
+ * 007, RF-4.2 y DT-4). Al lado de cada número va la forma en que el cliente lo
+ * lee: `precio` y `precioEnPesos`, `duracionMin` y `duracionTexto`, `fecha` y
+ * `dia`. No es redundancia: el guardia de R16 **compara cadenas**, así que con
+ * solo `17000` un *"$17.000"* correcto no coincidiría con nada y el guardia
+ * sería inútil o rechazaría todo. Y salen de **las mismas funciones** que
+ * escriben el texto —`en-palabras.ts`, que existe por esto— porque con dos
+ * formas de escribir un precio el guardia fallaría contra una de las dos. De
+ * paso es RF-4.2: el modelo recibe los hechos ya resueltos en lenguaje humano y
+ * no calcula fechas.
+ *
+ * Función pura: sin base y sin red. **Recibe el instante por parámetro** y no
+ * lee ningún reloj, que es lo que le deja escribir el día en palabras sin dejar
+ * de ser determinista. Las salidas ya traen `fecha` y `hora` locales, resueltas
+ * por los ejecutores con `aLocal`, así que acá no se convierte nada y `luxon`
+ * no tiene nada que hacer (D8).
  */
 
 /** Una hora ofrecida, como el cliente la leyó. */
 export interface HoraDeLosDatos {
   fecha: string;
+  /** RF-2.3: el día en palabras, que es como el texto lo escribe. */
+  dia: string;
   hora: string;
 }
 
@@ -62,7 +78,9 @@ export interface HoraDeLosDatos {
 export interface TurnoDeLosDatos extends HoraDeLosDatos {
   servicio: string;
   precio: number;
+  precioEnPesos: string;
   duracionMin: number;
+  duracionTexto: string;
   direccion?: string;
   /** RF-3.7: para quién es, cuando no es para el que escribe. */
   para?: string;
@@ -72,7 +90,9 @@ export interface TurnoDeLosDatos extends HoraDeLosDatos {
 export interface ServicioDeLosDatos {
   nombre: string;
   precio: number;
+  precioEnPesos: string;
   duracionMin: number;
+  duracionTexto: string;
 }
 
 /** Lo que se cobra por cancelar (RF-5.1 a RF-5.3). */
@@ -119,6 +139,14 @@ export type DatosDeLaLlamada = {
   alternativa?: HoraDeLosDatos;
   /** El último día que se puede pedir (RF-2.12). */
   ultimaFecha?: string;
+  /**
+   * El mismo día en palabras. Viaja porque el texto lo escribe así —el caso de
+   * `FUERA_DE_VENTANA` lo pasa por `diaEnPalabras`—, y sin él el guardia
+   * rechazaría un *"el sábado 28"* correcto. La tabla del plan nombra `dia`
+   * como campo de una hora ofrecida; esta fecha no es una hora ofrecida y
+   * necesitaba su propio nombre.
+   */
+  ultimaFechaDia?: string;
 };
 
 /**
@@ -150,7 +178,10 @@ interface SalidaMirable {
   ultimaFecha?: unknown;
 }
 
-export function datosDeLaSalida(salida: SalidaParaLosDatos): DatosDeLaLlamada | undefined {
+export function datosDeLaSalida(
+  salida: SalidaParaLosDatos,
+  instante: ElInstante,
+): DatosDeLaLlamada | undefined {
   if (salida.resultado === RESULTADO_DERIVADA) return undefined;
 
   const mirable = salida as SalidaMirable;
@@ -169,11 +200,13 @@ export function datosDeLaSalida(salida: SalidaParaLosDatos): DatosDeLaLlamada | 
 
   // `turno` y `propuesta` son la misma cosa para el cliente —un día, una hora y
   // un servicio— y el texto las nombra igual, así que salen por la misma clave.
-  const turno = comoTurno(mirable.turno ?? mirable.propuesta);
+  const turno = comoTurno(mirable.turno ?? mirable.propuesta, instante);
   if (turno !== undefined) datos.turno = turno;
 
   if (Array.isArray(mirable.horarios) && mirable.horarios.length > 0) {
-    datos.horarios = (mirable.horarios as HorarioOfrecido[]).map(laHora);
+    datos.horarios = (mirable.horarios as HorarioOfrecido[]).map((horario) =>
+      laHora(horario, instante),
+    );
   }
 
   const penalidad = mirable.penalidad as Penalidad | undefined;
@@ -189,10 +222,13 @@ export function datosDeLaSalida(salida: SalidaParaLosDatos): DatosDeLaLlamada | 
     { pedida: string; horario: HorarioOfrecido } | null | undefined;
   if (apuntaba !== undefined && apuntaba !== null) {
     datos.pedida = apuntaba.pedida;
-    datos.alternativa = laHora(apuntaba.horario);
+    datos.alternativa = laHora(apuntaba.horario, instante);
   }
 
-  if (typeof mirable.ultimaFecha === 'string') datos.ultimaFecha = mirable.ultimaFecha;
+  if (typeof mirable.ultimaFecha === 'string') {
+    datos.ultimaFecha = mirable.ultimaFecha;
+    datos.ultimaFechaDia = diaEnPalabras(mirable.ultimaFecha, instante);
+  }
 
   // Un objeto vacío sería pagar tokens por nada: hay códigos cuyo texto no
   // afirma ni un dato de la base, y para esos el `tool_result` sigue siendo el
@@ -200,15 +236,21 @@ export function datosDeLaSalida(salida: SalidaParaLosDatos): DatosDeLaLlamada | 
   return Object.keys(datos).length === 0 ? undefined : datos;
 }
 
-function laHora(horario: HorarioOfrecido): HoraDeLosDatos {
-  return { fecha: horario.fecha, hora: horario.hora };
+function laHora(horario: HorarioOfrecido, instante: ElInstante): HoraDeLosDatos {
+  return {
+    fecha: horario.fecha,
+    dia: diaEnPalabras(horario.fecha, instante),
+    hora: horario.hora,
+  };
 }
 
 function delCatalogo(servicio: ServicioDelCatalogo): ServicioDeLosDatos {
   return {
     nombre: servicio.nombre,
     precio: servicio.precio,
+    precioEnPesos: enPesos(servicio.precio),
     duracionMin: servicio.duracionMin,
+    duracionTexto: duracionTexto(servicio.duracionMin),
   };
 }
 
@@ -226,7 +268,7 @@ function comoServicio(valor: unknown): ServicioPropuesto | undefined {
  * JSON en cada llamada: `"para": null` ocupa lugar para decir que no hay nada
  * que decir, y el modelo lo tiene que leer igual.
  */
-function comoTurno(valor: unknown): TurnoDeLosDatos | undefined {
+function comoTurno(valor: unknown, instante: ElInstante): TurnoDeLosDatos | undefined {
   if (valor === null || typeof valor !== 'object') return undefined;
 
   const crudo = valor as {
@@ -243,10 +285,13 @@ function comoTurno(valor: unknown): TurnoDeLosDatos | undefined {
 
   const turno: TurnoDeLosDatos = {
     fecha: crudo.fecha,
+    dia: diaEnPalabras(crudo.fecha, instante),
     hora: crudo.hora,
     servicio: servicio.nombre,
     precio: servicio.precio,
+    precioEnPesos: enPesos(servicio.precio),
     duracionMin: servicio.duracionMin,
+    duracionTexto: duracionTexto(servicio.duracionMin),
   };
 
   if (typeof crudo.direccion === 'string') turno.direccion = crudo.direccion;

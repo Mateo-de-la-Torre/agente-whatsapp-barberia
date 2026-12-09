@@ -39,7 +39,15 @@ import { CANTIDAD_DE_SITUACIONES, moldeDeHoy, SITUACIONES } from '../../src/eval
  */
 
 const HECHOS = {
-  servicios: [{ nombre: 'Corte de pelo + barba', precio: 19000, duracionMin: 40 }],
+  servicios: [
+    {
+      nombre: 'Corte de pelo + barba',
+      precio: 19000,
+      precioEnPesos: '$19.000',
+      duracionMin: 40,
+      duracionTexto: '40 min',
+    },
+  ],
 };
 
 const ENTRADA: EntradaDelJuez = {

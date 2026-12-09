@@ -8,7 +8,8 @@ import type {
 } from './mensaje';
 import { datosDeLaSalida } from './datos-de-la-salida';
 import { textoPolitica } from '../domain/policy';
-import { aLocal, aUtc, fechasEntre, type Fecha, type Hora } from '../domain/time';
+import { aLocal, type Fecha, type Hora } from '../domain/time';
+import { DIAS, diaEnPalabras, duracionTexto, enPesos } from './en-palabras';
 import type {
   HorarioOfrecido,
   SalidaBuscarDisponibilidad,
@@ -111,14 +112,13 @@ export type SalidaDeUnEjecutor =
   | SalidaCancelarTurno
   | SalidaDerivar;
 
-/** 0 domingo … 6 sábado, la convención de `HorarioServicio` y de `diaSemanaLocal`. */
-const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
-
 /**
- * A partir de cuántos días el nombre del día solo deja de alcanzar. Con siete,
- * "el jueves" ya puede ser dos jueves distintos y hay que decir cuál.
+ * Reexportado y no definido acá: vive en `en-palabras.ts` desde R9 de la 007,
+ * porque `datos-de-la-salida.ts` tiene que escribir el día con **la misma**
+ * función que el texto y no podía importarla de este archivo sin cerrar un
+ * ciclo. T43 y el corpus lo siguen importando de acá.
  */
-const DIAS_HASTA_AMBIGUO = 7;
+export { diaEnPalabras };
 
 /**
  * Lo que se le dice al cliente cuando los argumentos que devolvió el modelo no
@@ -311,7 +311,9 @@ export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto)
   // este es el único punto del ciclo que ve la salida tipada y el texto a la
   // vez: las ocho ramas del despachador pasan por esta función, así que ningún
   // ejecutor se queda afuera por olvido. No se le manda al cliente.
-  const datos = datosDeLaSalida(salida);
+  // El contexto entero cumple `ElInstante` por forma, así que no hay nada que
+  // convertir: el día en palabras sale del mismo instante que el texto.
+  const datos = datosDeLaSalida(salida, contexto);
   if (datos !== undefined) mensaje.datos = datos;
 
   // Un servicio solo no abre la lista: la pregunta ya lo eligió (RF-6.8).
@@ -458,7 +460,7 @@ export function listaDeServicios(servicios: ServicioDelCatalogo[]): ListaInterac
         // El nombre largo no entra en una fila y rebotaría el mensaje: por eso
         // existe `nombreCorto` (D11).
         titulo: servicio.nombreCorto,
-        descripcion: `${servicio.duracionMin} min · ${enPesos(servicio.precio)}`,
+        descripcion: `${duracionTexto(servicio.duracionMin)} · ${enPesos(servicio.precio)}`,
       })),
     })),
   };
@@ -476,44 +478,6 @@ function porCategoria(servicios: ServicioDelCatalogo[]): Map<string, ServicioDel
     agrupados.set(servicio.categoria, juntados);
   }
   return agrupados;
-}
-
-/**
- * El día como lo diría una persona: "hoy", "mañana", "el jueves".
- *
- * RF-2.3 lo pide para la oferta de horarios, y vale igual para cualquier fecha
- * que se nombre en una frase: una fecha en números no se lee. Hay registro de
- * que confunde hasta al modelo —en la prueba del 2026-10-26 ofreció horarios de
- * un día distinto del que le habían pedido y se corrigió solo dos mensajes
- * después—, así que al cliente le pasa lo mismo.
- *
- * Devuelve el día **con su artículo** ("el jueves") para que las frases que lo
- * usan no tengan que preocuparse por la preposición.
- *
- * Exportada porque T43 arma con esto la oferta de horarios.
- */
-export function diaEnPalabras(fecha: Fecha, contexto: ContextoDelTexto): string {
-  const hoy = aLocal(contexto.ahora, contexto.zonaHoraria).fecha;
-  if (fecha === hoy) return 'hoy';
-
-  // El mediodía como hora de referencia: ninguna zona salta el horario de verano
-  // a esa hora, así que la fecha no se corre al día siguiente. Es el mismo
-  // criterio que usa `diaSemanaLocal`.
-  const alMediodia = aUtc(fecha, '12:00', contexto.zonaHoraria);
-  const dias = fechasEntre(contexto.ahora, alMediodia, contexto.zonaHoraria).length - 1;
-
-  if (dias === 1) return 'mañana';
-
-  const diaSemana = aLocal(alMediodia, contexto.zonaHoraria).diaSemana;
-  const nombre = DIAS[diaSemana] ?? fecha;
-
-  // Pasada, o tan lejos que el nombre del día solo ya no la ubica. `fechasEntre`
-  // devuelve vacío cuando el final quedó atrás, y de ahí sale el -1.
-  if (dias < 0 || dias >= DIAS_HASTA_AMBIGUO) {
-    return `el ${nombre} ${Number(fecha.slice(8, 10))}`;
-  }
-
-  return `el ${nombre}`;
 }
 
 function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string {
@@ -627,7 +591,7 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
 
     return juntar([
       `Tenés ${turno.servicio.nombre} ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}.`,
-      `${turno.servicio.duracionMin} min, ${enPesos(turno.servicio.precio)}. ${turno.direccion}.`,
+      `${duracionTexto(turno.servicio.duracionMin)}, ${enPesos(turno.servicio.precio)}. ${turno.direccion}.`,
       turno.nombreTercero === null ? null : `El turno es para ${turno.nombreTercero}.`,
     ]);
   }
@@ -692,7 +656,7 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     return juntar([
       `${propuesta.servicio.nombre}, ${diaEnPalabras(propuesta.fecha, contexto)} ` +
         `a las ${propuesta.hora}.`,
-      `${propuesta.servicio.duracionMin} min, ${enPesos(propuesta.servicio.precio)}. ` +
+      `${duracionTexto(propuesta.servicio.duracionMin)}, ${enPesos(propuesta.servicio.precio)}. ` +
         `${propuesta.direccion}.`,
       textoPolitica(propuesta.politica),
       propuesta.nombreTercero === null ? null : `El turno es para ${propuesta.nombreTercero}.`,
@@ -706,7 +670,7 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     return juntar([
       `Listo, te lo tomé: ${turno.servicio.nombre}, ` +
         `${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}.`,
-      `${turno.servicio.duracionMin} min, ${enPesos(turno.servicio.precio)}. ${turno.direccion}.`,
+      `${duracionTexto(turno.servicio.duracionMin)}, ${enPesos(turno.servicio.precio)}. ${turno.direccion}.`,
       textoPolitica(turno.politica),
       turno.nombreTercero === null ? null : `El turno es para ${turno.nombreTercero}.`,
       // El para qué adentro del pedido: es la única vez que se lo preguntamos,
@@ -1067,14 +1031,10 @@ function enCatalogo(servicios: ServicioDelCatalogo[], ofrecerDia: boolean): stri
       deLaCategoria
         .map(
           (servicio) =>
-            `- ${servicio.nombre}: ${enPesos(servicio.precio)}, ${servicio.duracionMin} min`,
+            `- ${servicio.nombre}: ${enPesos(servicio.precio)}, ${duracionTexto(servicio.duracionMin)}`,
         )
         .join('\n'),
   );
 
   return ['Estos son los servicios:', ...bloques, CIERRE_DEL_CATALOGO].join('\n\n');
-}
-
-function enPesos(precio: number): string {
-  return `$${precio.toLocaleString('es-AR')}`;
 }

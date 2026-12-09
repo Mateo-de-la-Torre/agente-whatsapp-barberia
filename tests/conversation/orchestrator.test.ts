@@ -409,10 +409,13 @@ describe('orchestrator.ts', () => {
         datos: {
           turno: {
             fecha: '2026-11-21',
+            dia: 'hoy',
             hora: '09:20',
             servicio: 'Corte de pelo',
             precio: 17000,
+            precioEnPesos: '$17.000',
             duracionMin: 40,
+            duracionTexto: '40 min',
           },
         },
       }));
@@ -427,10 +430,15 @@ describe('orchestrator.ts', () => {
       expect(llamada.datos).toEqual({
         turno: {
           fecha: '2026-11-21',
+          // Los tres que R9 agregó: el valor renderizado al lado del número,
+          // que es lo que vuelve verificable un "$17.000" del texto (DT-4).
+          dia: 'hoy',
           hora: '09:20',
           servicio: 'Corte de pelo',
           precio: 17000,
+          precioEnPesos: '$17.000',
           duracionMin: 40,
+          duracionTexto: '40 min',
         },
       });
     });
