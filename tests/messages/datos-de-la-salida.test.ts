@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { datosDeLaSalida } from '../../src/messages/datos-de-la-salida';
+import { datosDeLaSalida, datosDelAtajo } from '../../src/messages/datos-de-la-salida';
 import { componer, type SalidaDeUnEjecutor } from '../../src/messages/compose';
 
 /**
@@ -52,7 +52,59 @@ const TURNO = {
 const EL_SABADO = {
   ahora: new Date('2026-11-21T15:00:00.000Z'),
   zonaHoraria: 'America/Argentina/Cordoba',
+  yaHuboOferta: false,
 };
+
+/** Una hora de la grilla del martes, para los tests de `pedidaEstaLibre`. */
+const LAS_ONCE = {
+  inicio: new Date('2026-11-24T14:00:00.000Z'),
+  fecha: '2026-11-24',
+  hora: '11:00',
+};
+
+const LA_POLITICA = {
+  horasCancelacionSinCargo: 4,
+  pctPenalidadCancelacion: 50,
+  pctPenalidadNoShow: 100,
+};
+
+/** `buscar_disponibilidad` con dos horarios y sin hora pedida. */
+const CON_HORARIOS = {
+  resultado: 'ok',
+  servicio: CORTE,
+  horarios: [LAS_ONCE, { ...LAS_ONCE, hora: '11:40' }],
+  pedida: null,
+  sinNadaMasTarde: false,
+  franjaVacia: null,
+  diaSinLugar: null,
+} as unknown as SalidaDeUnEjecutor;
+
+/** El mismo, con la hora que el cliente nombró. */
+function conPedida(hora: string | null): SalidaDeUnEjecutor {
+  return { ...CON_HORARIOS, pedida: hora } as unknown as SalidaDeUnEjecutor;
+}
+
+/** `confirmar_turno` ok: lo que ya se escribió en Postgres. */
+const CONFIRMADO = {
+  resultado: 'ok',
+  turno: { ...TURNO, politica: LA_POLITICA },
+  pedirNombre: false,
+} as unknown as SalidaDeUnEjecutor;
+
+/** `preparar_turno` ok: lo que todavía no se escribió. */
+const PROPUESTA = {
+  resultado: 'ok',
+  propuesta: {
+    servicio: CORTE,
+    inicio: new Date('2026-11-21T12:20:00.000Z'),
+    fecha: '2026-11-21',
+    hora: '09:20',
+    direccion: 'Guayacán 2271',
+    politica: LA_POLITICA,
+    nombreTercero: null,
+    expiraEn: new Date('2026-11-21T18:20:00.000Z'),
+  },
+} as unknown as SalidaDeUnEjecutor;
 
 /** El contexto entero del compositor, para los tests que comparan con el texto. */
 const CONTEXTO = {
@@ -188,6 +240,7 @@ describe('datosDeLaSalida: los valores renderizados', () => {
           { fecha: '2026-11-22', hora: '10:00', inicio: new Date('2026-11-22T13:00:00.000Z') },
           { fecha: '2026-11-24', hora: '11:00', inicio: new Date('2026-11-24T14:00:00.000Z') },
         ],
+        pedida: null,
         sinNadaMasTarde: false,
         franjaVacia: null,
         diaSinLugar: null,
@@ -326,6 +379,7 @@ describe('datosDeLaSalida: los valores renderizados', () => {
     const casiMedianoche = {
       ahora: new Date('2026-11-22T02:00:00.000Z'),
       zonaHoraria: 'America/Argentina/Cordoba',
+      yaHuboOferta: false,
     };
 
     const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, casiMedianoche);
@@ -430,11 +484,12 @@ describe('datosDeLaSalida: las otras funciones que dicen una fecha', () => {
     const datos = datosDeLaSalida(
       {
         resultado: 'ok',
-        servicio: { id: 'srv-1', nombre: 'Corte de pelo' },
+        servicio: CORTE,
         horarios: [
           { inicio: new Date('2026-11-21T12:20:00.000Z'), fecha: '2026-11-21', hora: '09:20' },
           { inicio: new Date('2026-11-21T13:00:00.000Z'), fecha: '2026-11-21', hora: '10:00' },
         ],
+        pedida: null,
         sinNadaMasTarde: false,
         franjaVacia: null,
         diaSinLugar: null,
@@ -446,7 +501,7 @@ describe('datosDeLaSalida: las otras funciones que dicen una fecha', () => {
       { fecha: '2026-11-21', dia: 'hoy', hora: '09:20' },
       { fecha: '2026-11-21', dia: 'hoy', hora: '10:00' },
     ]);
-    expect(datos?.servicio).toBe('Corte de pelo');
+    expect(datos?.servicio?.nombre).toBe('Corte de pelo');
   });
 
   it('el catálogo lleva los precios que el texto lista', () => {
@@ -535,6 +590,254 @@ describe('datosDeLaSalida: las otras funciones que dicen una fecha', () => {
     const datos = datosDeLaSalida({ resultado: 'ok', nombre: 'Mateo de la Torre' }, EL_SABADO);
 
     expect(datos?.nombre).toBe('Mateo de la Torre');
+  });
+});
+
+/**
+ * Los tres indicadores (R11), y el servicio que pasó a viajar entero.
+ *
+ * **`escrituraConfirmada` es el único que viaja siempre**, y es a propósito: es
+ * el término 2 de la línea de R13, y la línea lo lee sin preguntar si está. Los
+ * otros dos viajan **solo donde significan algo** —`pedidaEstaLibre` cuando el
+ * cliente nombró una hora, `primeraOfertaDeLaSesion` cuando el mensaje ofrece
+ * horarios—, porque un booleano que no aplica son tokens que el modelo tiene
+ * que leer igual.
+ *
+ * **El criterio de `escrituraConfirmada`, que es lo delicado de la tarea:** la
+ * escritura ocurrió **en este ciclo** y el mensaje le dice al cliente que algo
+ * quedó hecho. No alcanza con que el dato exista en Postgres: `TURNO_ACTIVO`
+ * nombra un turno que está escrito y es `false`, porque consultar no escribe
+ * nada —y porque ese es justamente el mensaje que el modelo tiene que poder
+ * redactar: es el del 2026-11-19 que motivó la spec entera—.
+ */
+describe('datosDeLaSalida: los tres indicadores', () => {
+  describe('escrituraConfirmada', () => {
+    it('confirmar_turno ok: el turno se escribió en este ciclo', () => {
+      const datos = datosDeLaSalida(CONFIRMADO, EL_SABADO);
+
+      expect(datos?.escrituraConfirmada).toBe(true);
+    });
+
+    it('CANCELADO: el turno dejó de existir, cualquiera sea la penalidad', () => {
+      // Es el caso que obliga a que la línea sea una pregunta y no una lista:
+      // entra por acá con cargo y sin cargo, y el motivo es el mismo.
+      const conCargo = datosDeLaSalida(
+        {
+          resultado: 'CANCELADO',
+          turno: TURNO,
+          penalidad: { hayPenalidad: true, porcentaje: 50, monto: 8500, horasDeAnticipacion: 2 },
+        },
+        EL_SABADO,
+      );
+      const sinCargo = datosDeLaSalida(
+        {
+          resultado: 'CANCELADO',
+          turno: TURNO,
+          penalidad: { hayPenalidad: false, porcentaje: 0, monto: 0, horasDeAnticipacion: 30 },
+        },
+        EL_SABADO,
+      );
+
+      expect(conCargo?.escrituraConfirmada).toBe(true);
+      expect(sinCargo?.escrituraConfirmada).toBe(true);
+    });
+
+    it('registrar_nombre ok: el nombre quedó en la ficha del cliente', () => {
+      const datos = datosDeLaSalida({ resultado: 'ok', nombre: 'Mateo' }, EL_SABADO);
+
+      expect(datos?.escrituraConfirmada).toBe(true);
+    });
+
+    it('el aviso previo a cancelar es false: todavía no se canceló nada', () => {
+      // **El que importa de los false**, y el motivo es la 002, RF-1.2: ese
+      // aviso sale **sin botones** cuando es el primer mensaje de la
+      // conversación, así que si entrara por el término 2 no se redactaría
+      // nunca y la penalidad seguiría contándose como la cuenta un molde.
+      const datos = datosDeLaSalida(
+        {
+          resultado: 'AVISO_DE_CANCELACION',
+          turno: TURNO,
+          penalidad: { hayPenalidad: true, porcentaje: 50, monto: 8500, horasDeAnticipacion: 2 },
+        },
+        EL_SABADO,
+      );
+
+      expect(datos?.escrituraConfirmada).toBe(false);
+    });
+
+    it('TURNO_ACTIVO es false: consultar no escribe, y es el mensaje del 2026-11-19', () => {
+      const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+
+      expect(datos?.escrituraConfirmada).toBe(false);
+    });
+
+    it('la propuesta es false: le pregunta si lo confirma, no le dice que está hecho', () => {
+      const datos = datosDeLaSalida(PROPUESTA, EL_SABADO);
+
+      expect(datos?.escrituraConfirmada).toBe(false);
+    });
+
+    it('viaja siempre que haya hechos, para que la línea no lea un indefinido', () => {
+      const conHorarios = datosDeLaSalida(CON_HORARIOS, EL_SABADO);
+
+      expect(conHorarios?.escrituraConfirmada).toBe(false);
+      expect(Object.keys(conHorarios ?? {})).toContain('escrituraConfirmada');
+    });
+
+    it('pero no inventa hechos donde no había ninguno', () => {
+      // Si este booleano se agregara siempre, el término 4 de la línea —"sin
+      // hechos no hay nada que redactar"— no se cumpliría nunca.
+      expect(datosDeLaSalida({ resultado: 'SIN_TURNO' }, EL_SABADO)).toBeUndefined();
+    });
+  });
+
+  describe('pedidaEstaLibre', () => {
+    it('true cuando la hora que el cliente nombró está entre las ofrecidas', () => {
+      // Es el dato que le permite contestar "sí, el martes a las 11:00 lo
+      // tengo" en vez de volver a tirar la grilla (RF-3.4).
+      const datos = datosDeLaSalida(conPedida('11:00'), EL_SABADO);
+
+      expect(datos?.pedida).toBe('11:00');
+      expect(datos?.pedidaEstaLibre).toBe(true);
+    });
+
+    it('false cuando no está, aunque haya horarios de sobra', () => {
+      const datos = datosDeLaSalida(conPedida('11:20'), EL_SABADO);
+
+      expect(datos?.pedidaEstaLibre).toBe(false);
+    });
+
+    it('no viaja cuando el cliente no nombró ninguna hora', () => {
+      const datos = datosDeLaSalida(conPedida(null), EL_SABADO);
+
+      expect(datos?.pedida).toBeUndefined();
+      expect(datos?.pedidaEstaLibre).toBeUndefined();
+    });
+
+    it('en la hora que no existe es false, que es de donde salió el requisito', () => {
+      // T52d: el cliente pidió una hora fuera de la grilla y el mensaje nombra
+      // la de al lado. La pedida no está entre las ofrecidas **por
+      // definición** del código, y el indicador lo dice.
+      const datos = datosDeLaSalida(
+        {
+          resultado: 'SLOT_NO_VALIDO',
+          porque: 'fuera_de_la_grilla',
+          servicio: CORTE,
+          horarios: [LAS_ONCE],
+          alQueApuntaba: { pedida: '19:00', horario: LAS_ONCE },
+        },
+        EL_SABADO,
+      );
+
+      expect(datos?.pedida).toBe('19:00');
+      expect(datos?.pedidaEstaLibre).toBe(false);
+    });
+  });
+
+  describe('primeraOfertaDeLaSesion', () => {
+    it('true la primera vez que se le ofrecen horarios en la sesión', () => {
+      const datos = datosDeLaSalida(CON_HORARIOS, { ...EL_SABADO, yaHuboOferta: false });
+
+      expect(datos?.primeraOfertaDeLaSesion).toBe(true);
+    });
+
+    it('false de la segunda en adelante', () => {
+      // Sale de `Conversacion.horariosOfrecidos`, el mismo dato que T52b usa
+      // para no cerrar cuatro ofertas seguidas con las mismas catorce
+      // palabras. Acá sirve para que la redacción salude en el primer mensaje
+      // y no en el quinto (RF-1.3).
+      const datos = datosDeLaSalida(CON_HORARIOS, { ...EL_SABADO, yaHuboOferta: true });
+
+      expect(datos?.primeraOfertaDeLaSesion).toBe(false);
+    });
+
+    it('no viaja en un mensaje que no ofrece horarios', () => {
+      const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+
+      expect(datos?.primeraOfertaDeLaSesion).toBeUndefined();
+    });
+  });
+
+  /**
+   * **El servicio pasó a viajar entero**, y no por capricho: el atajo necesita
+   * su precio y su duración (RF-4.4), y el nombre pelado no tenía dónde
+   * ponerlos. Es la forma que el plan documenta en los dos ejemplos de §2.1.
+   */
+  describe('el servicio, que antes era solo el nombre', () => {
+    it('viaja con el precio y la duración renderizados', () => {
+      const datos = datosDeLaSalida(CON_HORARIOS, EL_SABADO);
+
+      expect(datos?.servicio).toEqual({
+        nombre: 'Corte de pelo',
+        precio: 17000,
+        precioEnPesos: '$17.000',
+        duracionMin: 40,
+        duracionTexto: '40 min',
+      });
+    });
+
+    it('y no se le escapa el id, que el cliente nunca leyó', () => {
+      const texto = textoDeLosDatos(CON_HORARIOS);
+
+      expect(texto).not.toContain('srv-1');
+      expect(texto).not.toContain('"id"');
+    });
+  });
+});
+
+/**
+ * Los hechos del atajo (R11, RF-4.4). **El agujero medido del Anexo 3.**
+ *
+ * El atajo de la lista no pasa por `componer`: `textoPedirCuando` devuelve una
+ * cadena pelada, así que ese mensaje viajaba **sin un solo hecho**. El
+ * 2026-11-24 a las 18:23:52 el cliente tocó *"Corte + barba"* y leyó *"Dale,
+ * Corte + barba. ¿Qué día y a qué hora te viene bien?"*: el precio, que era el
+ * único dato que importaba en ese mensaje, no estaba ni en el texto ni en los
+ * hechos. Con esto el precio **está disponible para la oración** y es
+ * verificable después. El texto no cambia: cambiarlo es de la redacción.
+ */
+describe('datosDelAtajo: el servicio que el cliente tocó', () => {
+  it('trae el precio y la duración, renderizados', () => {
+    const datos = datosDelAtajo({ nombre: 'Corte + barba', precio: 19000, duracionMin: 70 });
+
+    expect(datos).toEqual({
+      servicio: {
+        nombre: 'Corte + barba',
+        precio: 19000,
+        precioEnPesos: '$19.000',
+        duracionMin: 70,
+        duracionTexto: '70 min',
+      },
+      escrituraConfirmada: false,
+    });
+  });
+
+  it('el precio es el del Anexo 3, que es el que el molde se comió', () => {
+    const datos = datosDelAtajo({ nombre: 'Corte + barba', precio: 19000, duracionMin: 70 });
+
+    expect(datos?.servicio?.precioEnPesos).toBe('$19.000');
+  });
+
+  it('tocar una fila no afirma ninguna escritura', () => {
+    // Elegir un servicio no agenda nada: el mensaje pregunta el día. Si entrara
+    // por el término 2 de la línea, este mensaje no se redactaría nunca y el
+    // precio seguiría sin decirse.
+    const datos = datosDelAtajo({ nombre: 'Corte de pelo', precio: 17000, duracionMin: 40 });
+
+    expect(datos?.escrituraConfirmada).toBe(false);
+  });
+
+  it('sin servicio no hay hechos, y el mensaje queda del lado determinista', () => {
+    // Es RF-4.5 literal: si no se puede entregar el hecho que el mensaje
+    // necesita, ese mensaje no se redacta. Pasa cuando el `id` es de otro
+    // inquilino, cuando el servicio se desactivó, o cuando la consulta falla.
+    expect(datosDelAtajo(null)).toBeUndefined();
+  });
+
+  it('no se le escapa el id del servicio', () => {
+    const datos = datosDelAtajo({ nombre: 'Corte de pelo', precio: 17000, duracionMin: 40 });
+
+    expect(JSON.stringify(datos)).not.toContain('"id"');
   });
 });
 

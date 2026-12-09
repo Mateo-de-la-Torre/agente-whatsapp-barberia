@@ -71,11 +71,18 @@ export function resolverAtajo(
     // una los horarios del día más próximo le contesta algo que no preguntó, y
     // lo deja eligiendo entre tres horarios de un día que no eligió.
     //
-    // El `servicioId` no viaja, y no hace falta: el historial guarda el
-    // **título** de la fila (T24), así que cuando el cliente conteste el día,
-    // el modelo tiene las dos mitades y llama a `buscar_disponibilidad` con el
-    // servicio y la fecha juntos. T46 mira si el camino del precio necesita
-    // que esta rama vuelva a llamar a una función.
+    // El `servicioId` **no viaja para el texto**, y ahí no hace falta: el
+    // historial guarda el **título** de la fila (T24), así que cuando el
+    // cliente conteste el día, el modelo tiene las dos mitades y llama a
+    // `buscar_disponibilidad` con el servicio y la fecha juntos.
+    //
+    // **Desde R11 de la 007 sí se entrega, para los hechos.** RF-4.4 pide que
+    // el precio y la duración del servicio tocado estén en los hechos, y eso
+    // sale de la base: el título del historial no los tiene. La consulta la
+    // hace el ciclo, no este archivo —la regla 1 sigue en pie: acá no se
+    // consulta nada y esto sigue siendo aritmética de cadenas—. Es la
+    // respuesta a lo que T46 dejaba abierto: el camino del precio no necesitó
+    // que esta rama volviera a llamar a una función, solo que entregara el id.
     //
     // **Y ese mismo título es el que se nombra en la respuesta (T52o).** Sin
     // nombrarlo, el que tocaba dos filas leía dos veces el mismo texto y no
@@ -85,6 +92,7 @@ export function resolverAtajo(
       tipo: 'respuesta',
       origen: 'atajo',
       texto: textoPedirCuando(ultimoDelCliente(mensajes)),
+      servicioId,
     };
   }
 

@@ -151,7 +151,15 @@ type SalidaParaLosDatos =
  */
 export type DatosDeLaLlamada = {
   nombre?: string;
-  servicio?: string;
+  /**
+   * El servicio del que se habla, **entero** desde R11.
+   *
+   * Antes era solo el nombre, que era todo lo que el texto decía. Lo que lo
+   * cambió es el atajo: RF-4.4 pide que el precio y la duración del servicio
+   * tocado estén en los hechos, y el nombre pelado no tenía dónde ponerlos. Es
+   * la forma que los dos ejemplos del plan documentan.
+   */
+  servicio?: ServicioDeLosDatos;
   servicios?: ServicioDeLosDatos[];
   turno?: TurnoDeLosDatos;
   horarios?: HoraDeLosDatos[];
@@ -160,6 +168,34 @@ export type DatosDeLaLlamada = {
   pedida?: string;
   /** T52d: la de la grilla que tenía al lado. */
   alternativa?: HoraDeLosDatos;
+  /**
+   * **El mensaje afirma algo que ya se escribió, en este ciclo.**
+   *
+   * El término 2 de la línea de R13: un mensaje que le dice al cliente que algo
+   * quedó hecho no se redacta, porque si el modelo lo suaviza o lo enreda el
+   * cliente puede creer que no pasó. Viaja **siempre que haya hechos**, y no
+   * solo cuando es `true`, para que la línea no tenga que distinguir "no
+   * afirma" de "nadie lo calculó".
+   *
+   * El criterio y sus dos bordes están en `afirmaUnaEscritura`.
+   */
+  escrituraConfirmada: boolean;
+  /**
+   * La hora que el cliente pidió está entre las que se le ofrecen (RF-3.4).
+   *
+   * Viaja solo cuando hay una hora pedida: es lo que le permite contestar *"sí,
+   * el martes a las 16:00 lo tengo"* en vez de volver a tirar la grilla.
+   */
+  pedidaEstaLibre?: boolean;
+  /**
+   * Es la primera oferta de horarios de la sesión (RF-1.3).
+   *
+   * Sale de `Conversacion.horariosOfrecidos`, el mismo dato con el que T52b
+   * evita cerrar cuatro ofertas seguidas con las mismas catorce palabras. Acá
+   * sirve para que la redacción salude en el primer mensaje y no en el quinto.
+   * Viaja solo en los mensajes que ofrecen horarios.
+   */
+  primeraOfertaDeLaSesion?: boolean;
   /** El último día que se puede pedir (RF-2.12). */
   ultimaFecha?: string;
   /**
@@ -198,27 +234,77 @@ interface SalidaMirable {
   horarios?: unknown;
   penalidad?: unknown;
   alQueApuntaba?: unknown;
+  /** La hora que el cliente nombró, que `buscar_disponibilidad` entrega (R11). */
+  pedida?: unknown;
   ultimaFecha?: unknown;
+}
+
+/**
+ * Lo que la proyección necesita saber de la conversación, que es el instante
+ * más una sola señal.
+ *
+ * Deliberadamente más chico que `ContextoDelTexto`: el compositor le pasa el
+ * suyo sin tocarlo —lo satisface por estructura— y así ni este módulo ni
+ * `en-palabras.ts` se enteran de que el compositor existe.
+ */
+export interface ContextoDeLosDatos extends ElInstante {
+  /** Si en esta sesión ya se le ofrecieron horarios. */
+  yaHuboOferta: boolean;
+}
+
+/**
+ * **El criterio de `escrituraConfirmada`**, que es lo delicado de R11.
+ *
+ * `true` cuando la escritura ocurrió **en este ciclo** y el mensaje le dice al
+ * cliente que algo quedó hecho. Son tres: el turno confirmado, el turno
+ * cancelado y el nombre registrado.
+ *
+ * **No alcanza con que el dato exista en Postgres**, y acá están los dos
+ * bordes que lo prueban. `TURNO_ACTIVO` nombra un turno que está escrito y es
+ * `false`: consultar no escribe nada, y además ese es justamente el mensaje
+ * que el modelo tiene que poder redactar —es el del 2026-11-19 que motivó la
+ * spec entera—. `AVISO_DE_CANCELACION` también es `false`: todavía no se
+ * canceló nada, y como la 002 lo manda **sin botones** cuando abre la
+ * conversación, marcarlo acá sería condenarlo a no redactarse nunca.
+ *
+ * **`CANCELADO` entra siempre**, con penalidad y sin ella: el motivo es que el
+ * turno dejó de existir, y eso no depende de lo que se cobre. Es el caso que
+ * obliga a que la línea de R13 pregunte en vez de consultar una lista.
+ *
+ * La clasificación vive acá y no en los ejecutores a propósito: así el test la
+ * puede probar. Si cada ejecutor declarara su propio booleano, el test
+ * terminaría comparando el fixture contra sí mismo.
+ */
+function afirmaUnaEscritura(mirable: SalidaMirable): boolean {
+  if (mirable.resultado === 'CANCELADO') return true;
+  if (mirable.resultado !== 'ok') return false;
+
+  // `ok` lo devuelven cinco ejecutores y el código solo no los distingue, así
+  // que se mira qué trajo la salida, igual que el resto de este archivo:
+  // `turno` solo lo lleva el de confirmar —el de preparar lleva `propuesta`, que
+  // es una oferta y no una escritura— y `nombre` solo el de registrar.
+  return mirable.turno !== undefined || typeof mirable.nombre === 'string';
 }
 
 export function datosDeLaSalida(
   salida: SalidaParaLosDatos,
-  instante: ElInstante,
+  contexto: ContextoDeLosDatos,
 ): DatosDeLaLlamada | undefined {
+  const instante: ElInstante = contexto;
   if (salida.resultado === RESULTADO_DERIVADA) return undefined;
 
   const mirable = salida as SalidaMirable;
-  const datos: DatosDeLaLlamada = {};
+  const datos: Omit<DatosDeLaLlamada, 'escrituraConfirmada'> = {};
 
   if (typeof mirable.nombre === 'string') datos.nombre = mirable.nombre;
 
   // El servicio del que se está hablando, por su nombre: es lo único de él que
   // el texto dice cuando no está listando precios.
   const servicio = comoServicio(mirable.servicio);
-  if (servicio !== undefined) datos.servicio = servicio.nombre;
+  if (servicio !== undefined) datos.servicio = delCatalogo(servicio);
 
   if (Array.isArray(mirable.servicios)) {
-    datos.servicios = mirable.servicios.map(delCatalogo);
+    datos.servicios = (mirable.servicios as ServicioDelCatalogo[]).map(delCatalogo);
   }
 
   // `turno` y `propuesta` son la misma cosa para el cliente —un día, una hora y
@@ -258,7 +344,64 @@ export function datosDeLaSalida(
   // Un objeto vacío sería pagar tokens por nada: hay códigos cuyo texto no
   // afirma ni un dato de la base, y para esos el `tool_result` sigue siendo el
   // código pelado de siempre.
-  return Object.keys(datos).length === 0 ? undefined : datos;
+  //
+  // Los tres indicadores se agregan **después** de esta pregunta y no antes, y
+  // de eso depende el término 4 de la línea de R13: si `escrituraConfirmada`
+  // viajara siempre, ninguna salida quedaría sin hechos y *"sin hechos no hay
+  // nada que redactar"* no se cumpliría nunca.
+  if (Object.keys(datos).length === 0) return undefined;
+
+  const conIndicadores: DatosDeLaLlamada = {
+    ...datos,
+    escrituraConfirmada: afirmaUnaEscritura(mirable),
+  };
+
+  // Los otros dos, solo donde significan algo: un booleano que no aplica son
+  // tokens que el modelo tiene que leer igual.
+  //
+  // La hora pedida puede venir por dos caminos: la de `alQueApuntaba`, que el
+  // cuerpo ya puso (T52d), o la que `buscar_disponibilidad` entrega desde R11.
+  // La primera gana porque es la del mensaje que la nombra.
+  if (conIndicadores.pedida === undefined && typeof mirable.pedida === 'string') {
+    conIndicadores.pedida = mirable.pedida;
+  }
+  if (conIndicadores.pedida !== undefined) {
+    conIndicadores.pedidaEstaLibre = (conIndicadores.horarios ?? []).some(
+      (hora) => hora.hora === conIndicadores.pedida,
+    );
+  }
+  if (conIndicadores.horarios !== undefined) {
+    conIndicadores.primeraOfertaDeLaSesion = !contexto.yaHuboOferta;
+  }
+
+  return conIndicadores;
+}
+
+/**
+ * Los hechos del atajo de la lista (RF-4.4). **El agujero medido del Anexo 3.**
+ *
+ * El atajo no pasa por `componer`: `textoPedirCuando` devuelve una cadena
+ * pelada, así que ese mensaje viajaba sin un solo hecho. El 2026-11-24 a las
+ * 18:23:52 el cliente tocó *"Corte + barba"* y leyó *"Dale, Corte + barba.
+ * ¿Qué día y a qué hora te viene bien?"*: el precio, que era el único dato que
+ * importaba ahí, no estaba ni en el texto ni en los hechos. Con esto queda
+ * disponible para la oración y verificable después. **El texto no cambia**:
+ * cambiarlo es de la redacción.
+ *
+ * `null` cuando el servicio no se pudo leer —un `id` de otro inquilino, un
+ * servicio desactivado, una consulta que falló— y ahí no hay hechos, que es
+ * RF-4.5 literal: sin el hecho que el mensaje necesita, ese mensaje no se
+ * redacta.
+ */
+export function datosDelAtajo(
+  servicio: { nombre: string; precio: number; duracionMin: number } | null,
+): DatosDeLaLlamada | undefined {
+  if (servicio === null) return undefined;
+
+  // Tocar una fila elige un servicio y no agenda nada: el mensaje pregunta el
+  // día. Si entrara por el término 2 de la línea no se redactaría nunca, y el
+  // precio seguiría sin decirse.
+  return { servicio: delCatalogo(servicio), escrituraConfirmada: false };
 }
 
 function laHora(horario: HorarioOfrecido, instante: ElInstante): HoraDeLosDatos {
@@ -269,7 +412,19 @@ function laHora(horario: HorarioOfrecido, instante: ElInstante): HoraDeLosDatos 
   };
 }
 
-function delCatalogo(servicio: ServicioDelCatalogo): ServicioDeLosDatos {
+/**
+ * Un servicio como lo leen los hechos.
+ *
+ * Toma la forma mínima —nombre, precio y duración— y no `ServicioDelCatalogo`,
+ * porque desde R11 lo comparten tres: el servicio del catálogo, el de una
+ * salida que habla de uno solo y el que el cliente tocó en el atajo. Los tres
+ * traen esas tres columnas de la misma fila de `Servicio`.
+ */
+function delCatalogo(servicio: {
+  nombre: string;
+  precio: number;
+  duracionMin: number;
+}): ServicioDeLosDatos {
   return {
     nombre: servicio.nombre,
     precio: servicio.precio,

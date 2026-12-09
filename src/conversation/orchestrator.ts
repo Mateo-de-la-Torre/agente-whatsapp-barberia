@@ -8,6 +8,7 @@ import {
 } from './historial';
 import type { AvisoAParte, MensajeAlCliente, MensajeParaMandar } from '../messages/mensaje';
 import { textoMensajeAtrasado } from '../messages/compose';
+import { datosDelAtajo, type DatosDeLaLlamada } from '../messages/datos-de-la-salida';
 import { RESULTADO_DERIVADA } from '../agent/executors/derivar';
 import { RESULTADO_ARGUMENTOS_INVALIDOS } from '../agent/executors';
 import { catalogoDelSaludo, type BaseDeBienvenida, type CicloDelSaludo } from './bienvenida';
@@ -110,7 +111,21 @@ export interface ContextoDelAgente {
  */
 export type DecisionDelAgente =
   | { tipo: 'funcion'; origen: OrigenDecision; funcion: string; argumentos: Prisma.InputJsonObject }
-  | { tipo: 'respuesta'; origen: OrigenDecision; texto: string };
+  | {
+      tipo: 'respuesta';
+      origen: OrigenDecision;
+      texto: string;
+      /**
+       * El servicio que el cliente tocó en la lista, cuando la respuesta salió
+       * de ese atajo (R11 de la 007).
+       *
+       * No es para el texto —que sale del título del historial—: es para que
+       * el ciclo pueda buscar su precio y su duración y ponerlos en los hechos
+       * (RF-4.4). `undefined` en las otras respuestas directas, que no hablan
+       * de un servicio en particular.
+       */
+      servicioId?: string;
+    };
 
 export type Agente = (contexto: ContextoDelAgente) => Promise<DecisionDelAgente>;
 
@@ -327,7 +342,11 @@ export async function ejecutarCiclo(
 
     const mensaje: MensajeAlCliente =
       decision.tipo === 'respuesta'
-        ? { resultado: 'ok', texto: decision.texto }
+        ? {
+            resultado: 'ok',
+            texto: decision.texto,
+            datos: await hechosDeLaRespuesta(db, barberia.id, decision),
+          }
         : await ejecutar(decision, contexto);
     const { resultado, texto } = mensaje;
 
@@ -438,6 +457,50 @@ export async function ejecutarCiclo(
  * salió perfecta. Lo mismo vale para la transcripción: no la lee nadie en la
  * spec 001, así que no vale una respuesta.
  */
+/**
+ * Los hechos de una respuesta directa, que hoy son los del atajo de la lista.
+ *
+ * **Por qué la consulta vive acá y no en `shortcuts.ts`.** La regla 1 de ese
+ * archivo es que `resolverAtajo` no recibe la base, no consulta y no espera a
+ * nadie: eso es lo que le deja contestar en menos de 200 ms. Pero RF-4.4 pide
+ * que el precio y la duración del servicio tocado estén en los hechos, y esos
+ * dos datos están en Postgres y en ningún otro lado —el historial guarda el
+ * título de la fila, no su precio—. Así que el atajo entrega el `id` y el
+ * ciclo, que ya tiene la base abierta, hace la consulta.
+ *
+ * **Lo que eso cuesta**: el atajo pasó a hacer una consulta por `id` indexado
+ * antes de contestar. El tope de T45 sigue midiendo `resolverAtajo`, que no
+ * cambió; lo que creció es el camino completo, y es el precio de que ese
+ * mensaje pueda nombrar el precio.
+ *
+ * El `where` lleva la barbería además del `id`, igual que los ejecutores: un
+ * `id` arrastrado de otra conversación no se puede leer ni siendo el exacto.
+ * Si no hay fila —desactivado, de otro inquilino, inventado— no hay hechos, y
+ * el mensaje queda del lado determinista, que es RF-4.5.
+ */
+async function hechosDeLaRespuesta(
+  db: BaseDeBienvenida,
+  barberiaId: string,
+  decision: { servicioId?: string },
+): Promise<DatosDeLaLlamada | undefined> {
+  if (decision.servicioId === undefined) return undefined;
+
+  const servicio = await db.servicio.findFirst({
+    where: { id: decision.servicioId, barberiaId, activo: true },
+    select: { nombre: true, precio: true, duracionMin: true },
+  });
+
+  return datosDelAtajo(
+    servicio === null
+      ? null
+      : {
+          nombre: servicio.nombre,
+          precio: servicio.precio.toNumber(),
+          duracionMin: servicio.duracionMin,
+        },
+  );
+}
+
 async function volcar(
   db: BaseDeTranscripciones,
   datos: { barberiaId: string; conversacionId: string; mensajes: EntradaDelHistorial[] },

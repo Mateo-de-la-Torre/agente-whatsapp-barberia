@@ -19,7 +19,7 @@ import {
   type Enviar,
   type PuertosDelCiclo,
 } from '../../src/conversation/orchestrator';
-import type { MensajeParaMandar } from '../../src/messages/mensaje';
+import type { MensajeAlCliente, MensajeParaMandar } from '../../src/messages/mensaje';
 import { agenteFalso, ejecutorFalso, FUNCION_FALSA } from '../../src/agent/agente.falso';
 import {
   PREFIJO_DE_LA_REPETICION,
@@ -407,6 +407,7 @@ describe('orchestrator.ts', () => {
         resultado: 'TURNO_ACTIVO',
         texto: 'Tenés Corte de pelo el sábado a las 09:20.',
         datos: {
+          escrituraConfirmada: false,
           turno: {
             fecha: '2026-11-21',
             dia: 'hoy',
@@ -428,6 +429,7 @@ describe('orchestrator.ts', () => {
         throw new Error('se esperaba una entrada de herramienta');
       }
       expect(llamada.datos).toEqual({
+        escrituraConfirmada: false,
         turno: {
           fecha: '2026-11-21',
           // Los tres que R9 agregó: el valor renderizado al lado del número,
@@ -1594,6 +1596,100 @@ describe('el servicio que tocó, nombrado (T52o)', () => {
 
     expect(texto).toBe(textoPedirCuando(CORTE));
     expect(texto).not.toContain('un-id-que-no-se-parece-a-nada');
+  });
+
+  /**
+   * **El cableado de RF-4.4 (R11), de punta a punta.**
+   *
+   * Los tres tests de arriba usan `id` inventados a propósito —prueban que el
+   * título sale del historial y no de la base—. Estos necesitan lo contrario:
+   * una fila de verdad, porque lo que se mide es que el ciclo vaya a buscarle
+   * el precio. Es el agujero medido del Anexo 3: el 2026-11-24 a las 18:23:52
+   * el cliente tocó *"Corte + barba"* y el mensaje que leyó no decía el precio
+   * ni lo llevaba en los hechos.
+   */
+  async function tocaUnaFilaDeVerdad(
+    titulo: string,
+    servicioId: string,
+  ): Promise<MensajeAlCliente> {
+    // El `as` es a propósito y no un atajo: `Enviar` recibe un
+    // `MensajeParaMandar`, que **no** declara `datos`, porque los hechos no se
+    // le mandan al cliente. Lo que el ciclo pasa por ese puerto es un
+    // `MensajeAlCliente`, que sí los lleva, y es lo que se está midiendo.
+    const mandados: MensajeAlCliente[] = [];
+    const enviar: Enviar = async (_telefono, mensaje) => {
+      mandados.push(mensaje as MensajeAlCliente);
+    };
+
+    await llegaUnMensaje(titulo);
+    await correr(
+      { agente: crearAgenteConAtajos(nunca), enviar },
+      { sesionNueva: false, idRespuesta: `srv:${servicioId}` },
+    ).resultado;
+
+    const primero = mandados[0];
+    if (primero === undefined) throw new Error('el ciclo no mandó nada');
+    return primero;
+  }
+
+  /**
+   * La barbería del ciclo no tiene servicios a propósito —T52l usa la otra—,
+   * así que el que haga falta se crea y se borra acá: dejarlo colgado le pondría
+   * una lista abajo del saludo a los tests que no la esperan.
+   */
+  afterEach(async () => {
+    if (hayBase) await prisma.servicio.deleteMany({ where: { barberiaId: ids.barberia } });
+  });
+
+  prueba('el atajo trae el precio y la duración del servicio tocado (RF-4.4)', async () => {
+    const creado = await prisma.servicio.create({
+      data: {
+        barberiaId: ids.barberia,
+        nombre: 'Corte + barba',
+        nombreCorto: 'Corte + barba',
+        categoria: 'Cortes de pelo',
+        precio: 19000,
+        duracionMin: 70,
+        bloques: 2,
+      },
+    });
+
+    const mensaje = await tocaUnaFilaDeVerdad('Corte + barba', creado.id);
+
+    // **El texto no cambió** —cambiarlo es de la redacción— y los hechos sí.
+    expect(mensaje.texto).toBe(textoPedirCuando('Corte + barba'));
+    expect(mensaje.datos?.servicio).toEqual({
+      nombre: 'Corte + barba',
+      precio: 19000,
+      precioEnPesos: '$19.000',
+      duracionMin: 70,
+      duracionTexto: '70 min',
+    });
+    expect(mensaje.datos?.escrituraConfirmada).toBe(false);
+  });
+
+  prueba('un `id` que no existe no inventa hechos (RF-4.5)', async () => {
+    // Es el caso de los otros tres tests de este describe, y tiene que seguir
+    // contestando igual: sin el hecho el mensaje queda del lado determinista,
+    // pero el cliente recibe su respuesta lo mismo.
+    const mensaje = await tocaUnaFilaDeVerdad(CORTE, 'un-id-que-no-existe');
+
+    expect(mensaje.texto).toBe(textoPedirCuando(CORTE));
+    expect(mensaje.datos).toBeUndefined();
+  });
+
+  prueba('un servicio de otra barbería no se lee ni con el `id` exacto', async () => {
+    // El mismo aislamiento que el `where` de los ejecutores: un `id` arrastrado
+    // de otra conversación no alcanza para leer una fila ajena. La fila existe
+    // y es de `ids.conServicios`.
+    const ajeno = await prisma.servicio.findFirstOrThrow({
+      where: { barberiaId: ids.conServicios },
+      select: { id: true },
+    });
+
+    const mensaje = await tocaUnaFilaDeVerdad(CORTE, ajeno.id);
+
+    expect(mensaje.datos).toBeUndefined();
   });
 
   prueba('el historial queda diciendo de qué servicio se está hablando', async () => {

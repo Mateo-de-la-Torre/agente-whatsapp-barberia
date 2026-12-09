@@ -39,6 +39,7 @@ import { CANTIDAD_DE_SITUACIONES, moldeDeHoy, SITUACIONES } from '../../src/eval
  */
 
 const HECHOS = {
+  escrituraConfirmada: false,
   servicios: [
     {
       nombre: 'Corte de pelo + barba',

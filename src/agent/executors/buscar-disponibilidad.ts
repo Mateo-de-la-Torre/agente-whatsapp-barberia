@@ -72,6 +72,18 @@ export interface HorarioOfrecido {
 export interface ServicioBuscado {
   id: string;
   nombre: string;
+  /**
+   * El precio y la duración, que antes no viajaban (R11 de la 007).
+   *
+   * No cambian ni lo que este ejecutor decide ni el texto que se compone: la
+   * oferta de horarios no nombra un precio. Entran para que **los hechos los
+   * tengan** —RF-4.2 y RF-4.4—, que es la única excepción que el plan le deja
+   * a los ejecutores. Con esto todas las salidas que llevan un `servicio` lo
+   * llevan completo, y los hechos no necesitan campos opcionales.
+   */
+  precio: number;
+  /** Lo que dura para el cliente, no lo que ocupa en la agenda. */
+  duracionMin: number;
 }
 
 export type SalidaBuscarDisponibilidad =
@@ -79,6 +91,18 @@ export type SalidaBuscarDisponibilidad =
       resultado: 'ok';
       servicio: ServicioBuscado;
       horarios: HorarioOfrecido[];
+      /**
+       * La hora que el cliente nombró, o `null` si no nombró ninguna (R11).
+       *
+       * Viaja para que los hechos puedan decir si **esa** hora está entre las
+       * ofrecidas (`pedidaEstaLibre`, RF-3.4): sin ella, la redacción no tiene
+       * con qué contestar *"sí, el martes a las 16:00 lo tengo"* y vuelve a
+       * tirar la grilla, que es lo que RF-5.3 de la 002 pide no hacer.
+       *
+       * Es la hora **pedida** y no una de las ofrecidas: puede no estar entre
+       * ellas, y ahí está justamente el dato.
+       */
+      pedida: Hora | null;
       /**
        * El cliente pidió una hora —o una franja— y después del último que se
        * le ofrece no queda nada más ese día (T52b).
@@ -314,6 +338,8 @@ export async function buscarDisponibilidad(
     select: {
       id: true,
       nombre: true,
+      precio: true,
+      duracionMin: true,
       bloques: true,
       horarios: { select: { diaSemana: true, hora: true } },
     },
@@ -330,7 +356,14 @@ export async function buscarDisponibilidad(
     return { resultado: activos === 0 ? 'NEGOCIO_SIN_CONFIGURAR' : 'SERVICIO_INEXISTENTE' };
   }
 
-  const buscado: ServicioBuscado = { id: servicio.id, nombre: servicio.nombre };
+  const buscado: ServicioBuscado = {
+    id: servicio.id,
+    nombre: servicio.nombre,
+    // `Decimal` no sobrevive al JSON del `tool_result`, igual que en
+    // `preparar-turno.ts`.
+    precio: servicio.precio.toNumber(),
+    duracionMin: servicio.duracionMin,
+  };
 
   // Sin un solo renglón declarado no hay nada que ofrecer ningún día, y el
   // problema es de configuración y no de la agenda. `evaluarDisponibilidad`
@@ -437,6 +470,7 @@ export async function buscarDisponibilidad(
     resultado: 'ok',
     servicio: buscado,
     horarios,
+    pedida: argumentos.hora_preferida ?? null,
     sinNadaMasTarde: pidioHora && !evaluado.hayMasTardeEseDia,
     franjaVacia: franjaQueQuedoVacia(pedido, argumentos.fecha_preferida ?? null, horarios),
     diaSinLugar: diaPedidoSinLugar(argumentos.fecha_preferida ?? null, horarios),

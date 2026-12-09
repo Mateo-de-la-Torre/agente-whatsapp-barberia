@@ -87,7 +87,27 @@ describe('resolverAtajo', () => {
         tipo: 'respuesta',
         origen: 'atajo',
         texto: TEXTO_PEDIR_CUANDO,
+        // **El id sí viaja desde R11**, y no para el texto: es lo que le
+        // permite al ciclo buscar el precio y la duración del servicio tocado
+        // y ponerlos en los hechos (RF-4.4). El texto sigue saliendo del
+        // título del historial y nunca del id.
+        servicioId: SERVICIO,
       });
+    });
+
+    it('el id del servicio viaja en la decisión, con el espacio comido', () => {
+      // Se entrega tal como quedó después del `trim`, que es el mismo que
+      // decide si el atajo existe: si viajara el crudo, el ciclo buscaría un
+      // id con espacios y no encontraría nada.
+      const decision = resolverAtajo(`srv:  ${SERVICIO}  `, ESTADO_PELADO, SIN_HISTORIAL);
+
+      expect(decision?.tipo === 'respuesta' ? decision.servicioId : null).toBe(SERVICIO);
+    });
+
+    it('el texto sigue sin nombrar el id, que es jerga nuestra', () => {
+      const decision = resolverAtajo(`srv:${SERVICIO}`, ESTADO_PELADO, SIN_HISTORIAL);
+
+      expect(decision?.tipo === 'respuesta' ? decision.texto : '').not.toContain(SERVICIO);
     });
 
     it('la pregunta no sale de la base: el `id` no se resuelve contra nada', () => {
@@ -162,6 +182,7 @@ describe('resolverAtajo', () => {
         tipo: 'respuesta',
         origen: 'atajo',
         texto: textoPedirCuando(CORTE),
+        servicioId: SERVICIO,
       });
     });
 

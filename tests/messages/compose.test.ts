@@ -606,6 +606,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       resultado: 'ok',
       servicio: CORTE,
       horarios: HORARIOS,
+      pedida: null,
       sinNadaMasTarde: false,
       franjaVacia: null,
       diaSinLugar: null,
@@ -649,6 +650,17 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
     expect(t).not.toContain('2026-');
   });
 
+  it('ninguno nombra el precio, aunque desde R11 lo lleve en los hechos', () => {
+    // La mitad que **no** cambió de la decisión que R11 dio vuelta:
+    // `buscar_disponibilidad` pasó a entregar el precio del servicio porque los
+    // hechos lo necesitan (RF-4.2), y la oferta sigue sin decirlo. Nombrarlo es
+    // de `listar_servicios`.
+    for (const salida of LOS_CINCO) {
+      expect(texto(salida), `${salida.resultado} nombra el precio`).not.toContain('17.000');
+      expect(texto(salida), `${salida.resultado} nombra el precio`).not.toContain('$');
+    }
+  });
+
   it('ningún mensaje que ofrece horarios muestra una fecha en números', () => {
     for (const salida of LOS_CINCO) {
       expect(texto(salida), `${salida.resultado} trae una fecha cruda`).not.toContain('2026-');
@@ -666,6 +678,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
         resultado: 'ok',
         servicio: CORTE,
         horarios: hoy,
+        pedida: null,
         sinNadaMasTarde: false,
         franjaVacia: null,
         diaSinLugar: null,
@@ -676,6 +689,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
         resultado: 'ok',
         servicio: CORTE,
         horarios: HORARIOS,
+        pedida: null,
         sinNadaMasTarde: false,
         franjaVacia: null,
         diaSinLugar: null,
@@ -686,6 +700,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
         resultado: 'ok',
         servicio: CORTE,
         horarios: enTresDias,
+        pedida: null,
         sinNadaMasTarde: false,
         franjaVacia: null,
         diaSinLugar: null,
@@ -698,6 +713,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       resultado: 'ok',
       servicio: CORTE,
       horarios: DOS_DIAS,
+      pedida: null,
       sinNadaMasTarde: false,
       franjaVacia: null,
       diaSinLugar: null,
@@ -721,6 +737,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       resultado: 'ok',
       servicio: CORTE,
       horarios: HORARIOS,
+      pedida: null,
       sinNadaMasTarde: false,
       franjaVacia: null,
       diaSinLugar: null,
@@ -786,6 +803,7 @@ describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
       resultado: 'ok',
       servicio: CORTE,
       horarios: cinco,
+      pedida: null,
       sinNadaMasTarde: false,
       franjaVacia: null,
       diaSinLugar: null,
@@ -929,6 +947,7 @@ describe('los botones que quedaron después de D18 (RF-3.1, RF-5.2)', () => {
         resultado: 'ok',
         servicio: CORTE,
         horarios: HORARIOS,
+        pedida: null,
         sinNadaMasTarde: false,
         franjaVacia: null,
         diaSinLugar: null,
@@ -1183,6 +1202,7 @@ describe('RNF-4: el texto es para WhatsApp, que no entiende Markdown', () => {
       resultado: 'ok',
       servicio: CORTE,
       horarios: HORARIOS,
+      pedida: null,
       sinNadaMasTarde: false,
       franjaVacia: null,
       diaSinLugar: null,
@@ -1233,11 +1253,12 @@ describe('el cierre que no se repite (RNF-4, T52b)', () => {
    */
   const OFERTA: SalidaDeUnEjecutor = {
     resultado: 'ok',
-    servicio: { id: CORTE.id, nombre: CORTE.nombre },
+    servicio: CORTE,
     horarios: [
       { inicio: MANANA, fecha: '2026-10-27', hora: '14:00' },
       { inicio: new Date('2026-10-27T18:00:00.000Z'), fecha: '2026-10-27', hora: '15:00' },
     ],
+    pedida: null,
     sinNadaMasTarde: false,
     franjaVacia: null,
     diaSinLugar: null,
@@ -1273,7 +1294,7 @@ describe('el cierre que no se repite (RNF-4, T52b)', () => {
     // arregla en uno tiene que verse en los seis.
     const delDomingo: SalidaDeUnEjecutor = {
       resultado: 'DIA_SIN_ATENCION',
-      servicio: { id: CORTE.id, nombre: CORTE.nombre },
+      servicio: CORTE,
       horarios: OFERTA.resultado === 'ok' ? OFERTA.horarios : [],
       vigente: [{ dias: [2, 3], desde: '09:20', hasta: '19:20' }],
     };
@@ -1294,11 +1315,12 @@ describe('el borde del día en el texto (T52b)', () => {
 
   const ELULTIMO: SalidaDeUnEjecutor = {
     resultado: 'ok',
-    servicio: { id: CORTE.id, nombre: CORTE.nombre },
+    servicio: CORTE,
     horarios: [
       { inicio: new Date('2026-10-31T16:20:00.000Z'), fecha: '2026-10-31', hora: '13:20' },
       { inicio: SABADO_14_40, fecha: '2026-10-31', hora: '14:40' },
     ],
+    pedida: null,
     sinNadaMasTarde: true,
     franjaVacia: null,
     diaSinLugar: null,
@@ -1407,6 +1429,7 @@ describe('la franja que quedó vacía (T52g)', () => {
       resultado: 'ok',
       servicio: CORTE,
       horarios,
+      pedida: null,
       sinNadaMasTarde,
       franjaVacia: { franja, fecha },
       diaSinLugar: null,
@@ -1486,6 +1509,7 @@ describe('la franja que quedó vacía (T52g)', () => {
       resultado: 'ok',
       servicio: CORTE,
       horarios: DE_LA_TARDE,
+      pedida: null,
       sinNadaMasTarde: false,
       franjaVacia: null,
       diaSinLugar: null,
@@ -1842,6 +1866,7 @@ describe('el día pedido que quedó sin lugar (RF-4.3)', () => {
       resultado: 'ok',
       servicio: CORTE,
       horarios: DE_OTRO_DIA,
+      pedida: null,
       sinNadaMasTarde: sobre.sinNadaMasTarde ?? false,
       franjaVacia: sobre.franjaVacia ?? null,
       diaSinLugar,

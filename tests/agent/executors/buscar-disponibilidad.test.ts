@@ -306,13 +306,25 @@ describe('el pedido sin ninguna preferencia (RF-2.16)', () => {
     });
   });
 
-  prueba('dice de qué servicio habla, sin el precio', async () => {
-    // El nombre lo necesita el mensaje ("para Corte de pelo tengo…"). El precio
-    // no: es `listar_servicios`, y repetirlo acá sería una segunda fuente.
+  prueba('dice de qué servicio habla, con su precio y su duración', async () => {
+    // **Esto cambió en R11 de la 007, y la decisión de antes era la contraria:**
+    // hasta acá viajaba solo el nombre, porque era lo único que el mensaje dice
+    // ("para Corte de pelo tengo…") y repetir el precio parecía una segunda
+    // fuente. No lo es —sale de la misma fila de `Servicio`—, y lo que lo
+    // volvió necesario es que los hechos lo necesitan: RF-4.2 pide que el
+    // servicio viaje entero, y con el nombre pelado no había dónde ponerlo. El
+    // plan de la 007 lo autoriza explícitamente —los ejecutores se tocan "salvo
+    // para **entregar** más hechos"— y es lo único que cambia: ni lo que este
+    // ejecutor decide ni lo que el mensaje escribe.
     const salida = await buscar({ servicio_id: ids.corte });
 
     if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
-    expect(salida.servicio).toEqual({ id: ids.corte, nombre: 'Corte de pelo' });
+    expect(salida.servicio).toEqual({
+      id: ids.corte,
+      nombre: 'Corte de pelo',
+      precio: 17000,
+      duracionMin: 40,
+    });
   });
 });
 
