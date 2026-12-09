@@ -103,7 +103,7 @@ function texto(salida: unknown): string {
   return componer(salida as SalidaDeUnEjecutor, CONTEXTO).texto;
 }
 
-const PROPUESTA = {
+const PROPUESTA: SalidaDeUnEjecutor = {
   resultado: 'ok',
   propuesta: {
     servicio: CORTE,
@@ -117,15 +117,15 @@ const PROPUESTA = {
   },
 };
 
-const CONFIRMADO = {
+const CONFIRMADO: SalidaDeUnEjecutor = {
   resultado: 'ok',
   turno: { ...TURNO, politica: LA_POLITICA },
   pedirNombre: false,
 };
 
-const EL_NOMBRE = { resultado: 'ok', nombre: 'Mateo' };
+const EL_NOMBRE: SalidaDeUnEjecutor = { resultado: 'ok', nombre: 'Mateo' };
 
-const DERIVADA = {
+const DERIVADA: SalidaDeUnEjecutor = {
   resultado: 'DERIVADA',
   hasta: new Date('2026-11-22T01:00:00.000Z'),
   motivo: 'pidió hablar con una persona',
@@ -135,10 +135,14 @@ const DERIVADA = {
 };
 
 /** El catálogo entero: dos servicios, así que abre la lista interactiva. */
-const CATALOGO = { resultado: 'ok', servicios: EN_EL_CATALOGO, ofrecerDia: false };
+const CATALOGO: SalidaDeUnEjecutor = {
+  resultado: 'ok',
+  servicios: EN_EL_CATALOGO,
+  ofrecerDia: false,
+};
 
 /** El de un servicio solo, que es el caso del Anexo 3: dice el precio y no abre lista. */
-const UN_SERVICIO = {
+const UN_SERVICIO: SalidaDeUnEjecutor = {
   resultado: 'ok',
   servicios: [EN_EL_CATALOGO[1]],
   ofrecerDia: true,
@@ -150,7 +154,7 @@ const LAS_ONCE = {
   hora: '11:00',
 };
 
-const CON_HORARIOS = {
+const CON_HORARIOS: SalidaDeUnEjecutor = {
   resultado: 'ok',
   servicio: CORTE,
   horarios: [LAS_ONCE, { ...LAS_ONCE, hora: '11:40' }],
@@ -460,5 +464,295 @@ describe('la invariante: nada que se toque o que afirme una escritura va al mode
 
     expect(seToca || compuesto.datos?.escrituraConfirmada === true).toBe(true);
     expect(esDeterminista(compuesto)).toBe(true);
+  });
+});
+
+/**
+ * **Los dieciocho códigos, clasificados por la función y no por una lista
+ * escrita acá** (RF-2.2, D4). Es el patrón de C24: se verifica, no se promete.
+ *
+ * **El candado es el tipo, y es lo que vuelve esto una verificación y no una
+ * tabla que alguien tenga que mantener.** `LAS_SALIDAS` es un
+ * `Record<CodigoDeResultado, ...>` donde `CodigoDeResultado` sale de
+ * `SalidaDeUnEjecutor['resultado']`: el día que un ejecutor gane un código
+ * diecinueve, **este archivo deja de compilar** hasta que alguien le dé su
+ * salida, y el día que un código se vaya, la clave huérfana tampoco compila.
+ * Nadie tiene que acordarse de nada.
+ *
+ * **Qué repite el test y qué no.** Repite la **propiedad** —qué mensajes llevan
+ * forma interactiva o afirman una escritura—, que es justamente lo que hay que
+ * repetir para que la afirmación sea una comprobación y no una tautología. No
+ * repite la **clasificación**: qué lado le toca a cada código lo contesta
+ * `esDeterminista` y nada más.
+ *
+ * **Y la barrida se prueba a sí misma.** Una afirmación de la forma *"ninguno
+ * de estos cae mal"* pasa igual si la premisa no se cumple nunca, así que hay
+ * un test que le pasa **una línea rota** —la que mandaría todo al modelo— y
+ * exige que caigan exactamente los siete que tienen forma o escritura. Sin ese
+ * test, el de arriba podría estar verde por vacío.
+ */
+describe('los dieciocho códigos (RF-2.2, D4)', () => {
+  /** Los diecinueve valores que `resultado` puede tomar, leídos del tipo. */
+  type CodigoDeResultado = SalidaDeUnEjecutor['resultado'];
+
+  const HORARIOS = [LAS_ONCE, { ...LAS_ONCE, hora: '11:40' }];
+
+  /**
+   * Una salida por código, y más de una donde el código compone mensajes
+   * distintos.
+   *
+   * `ok` lleva **seis**, porque lo devuelven cinco ejecutores y `listar_servicios`
+   * compone dos mensajes según cuántos servicios haya. Los demás llevan dos
+   * cuando la salida tiene una variante que el texto distingue: la fecha pasada
+   * y la muy lejana, el horario que le apunta a uno de la grilla y el que no, y
+   * la cancelación con cargo y sin cargo.
+   */
+  const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
+    ok: [CON_HORARIOS, PROPUESTA, CONFIRMADO, EL_NOMBRE, CATALOGO, UN_SERVICIO],
+    NEGOCIO_SIN_CONFIGURAR: [{ resultado: 'NEGOCIO_SIN_CONFIGURAR' }],
+    SERVICIO_INEXISTENTE: [{ resultado: 'SERVICIO_INEXISTENTE' }],
+    NOMBRE_INVALIDO: [{ resultado: 'NOMBRE_INVALIDO' }],
+    AGENDA_LLENA: [{ resultado: 'AGENDA_LLENA', servicio: CORTE }],
+    FECHA_FUERA_DE_VENTANA: [
+      { resultado: 'FECHA_FUERA_DE_VENTANA', cuando: 'pasada', ultimaFecha: '2026-12-05' },
+      { resultado: 'FECHA_FUERA_DE_VENTANA', cuando: 'muy_lejana', ultimaFecha: '2026-12-05' },
+    ],
+    DIA_SIN_ATENCION: [
+      {
+        resultado: 'DIA_SIN_ATENCION',
+        servicio: CORTE,
+        horarios: HORARIOS,
+        vigente: [{ dias: [2, 3], desde: '09:20', hasta: '19:20' }],
+      },
+    ],
+    SLOT_NO_VALIDO: [
+      {
+        resultado: 'SLOT_NO_VALIDO',
+        porque: 'fuera_de_la_grilla',
+        servicio: CORTE,
+        horarios: HORARIOS,
+        alQueApuntaba: null,
+      },
+      {
+        resultado: 'SLOT_NO_VALIDO',
+        porque: 'fuera_de_la_grilla',
+        servicio: CORTE,
+        horarios: HORARIOS,
+        alQueApuntaba: { pedida: '10:50', horario: LAS_ONCE },
+      },
+    ],
+    SLOT_OCUPADO: [{ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: HORARIOS }],
+    YA_TIENE_TURNO: [{ resultado: 'YA_TIENE_TURNO', turno: TURNO }],
+    SIN_PROPUESTA: [{ resultado: 'SIN_PROPUESTA' }],
+    YA_CONFIRMADO: [{ resultado: 'YA_CONFIRMADO', turno: TURNO }],
+    PROPUESTA_VENCIDA: [{ resultado: 'PROPUESTA_VENCIDA', servicio: CORTE, horarios: HORARIOS }],
+    SIN_TURNO: [{ resultado: 'SIN_TURNO' }],
+    TURNO_YA_PASO: [{ resultado: 'TURNO_YA_PASO' }],
+    TURNO_ACTIVO: [{ resultado: 'TURNO_ACTIVO', turno: TURNO }],
+    AVISO_DE_CANCELACION: [
+      { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: PENALIDAD },
+      { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: SIN_CARGO },
+    ],
+    CANCELADO: [
+      { resultado: 'CANCELADO', turno: TURNO, penalidad: PENALIDAD },
+      { resultado: 'CANCELADO', turno: TURNO, penalidad: SIN_CARGO },
+    ],
+    DERIVADA: [DERIVADA],
+  };
+
+  /**
+   * Los mensajes compuestos, con el nombre **derivado** del código y no escrito
+   * a mano: una lista de nombres al lado de la de salidas es otra lista que
+   * envejece.
+   */
+  const TODOS: Array<[string, MensajeClasificable]> = Object.entries(LAS_SALIDAS).flatMap(
+    ([codigo, salidas]) =>
+      salidas.map((salida, i): [string, MensajeClasificable] => [
+        salidas.length === 1 ? codigo : `${codigo} #${i + 1}`,
+        mensaje(salida),
+      ]),
+  );
+
+  /** Lo que la línea no deja pasar: algo que se toca, o una escritura afirmada. */
+  function noLoPuedeEscribirElModelo(compuesto: MensajeClasificable): boolean {
+    const seToca =
+      (compuesto.botones?.length ?? 0) > 0 ||
+      compuesto.lista !== undefined ||
+      compuesto.contacto !== undefined;
+
+    return seToca || compuesto.datos?.escrituraConfirmada === true;
+  }
+
+  /** Los que violarían RF-2.1 con la línea que se le pase. */
+  function losQueCaenMal(
+    mensajes: Array<[string, MensajeClasificable]>,
+    clasificar: (compuesto: MensajeClasificable) => boolean,
+  ): string[] {
+    return mensajes
+      .filter(([, compuesto]) => noLoPuedeEscribirElModelo(compuesto) && !clasificar(compuesto))
+      .map(([nombre]) => nombre);
+  }
+
+  const DEL_MOLDE = TODOS.filter(([, compuesto]) => esDeterminista(compuesto)).map(([n]) => n);
+  const DEL_MODELO = TODOS.filter(([, compuesto]) => !esDeterminista(compuesto)).map(([n]) => n);
+
+  it('están los diecinueve valores de `resultado`, y ninguno sin salida', () => {
+    const codigos = Object.keys(LAS_SALIDAS);
+
+    // Dieciocho con nombre más `ok`. El número va con el literal **y** con la
+    // cuenta, porque comparar la cuenta contra sí misma pasa con cualquier valor.
+    expect(codigos).toHaveLength(19);
+    expect(codigos.filter((codigo) => codigo !== 'ok')).toHaveLength(18);
+
+    // El `Record` exige la clave; que la lista no esté vacía lo exige esto.
+    for (const [codigo, salidas] of Object.entries(LAS_SALIDAS)) {
+      expect(salidas.length, `${codigo} no trae una sola salida`).toBeGreaterThan(0);
+    }
+  });
+
+  it('las veintiocho salidas componen un mensaje de verdad', () => {
+    expect(TODOS).toHaveLength(28);
+
+    for (const [nombre, compuesto] of TODOS) {
+      expect(compuesto.resultado, `${nombre} compuso un mensaje vacío`).not.toBe('');
+    }
+    for (const [nombre, salidas] of Object.entries(LAS_SALIDAS)) {
+      for (const salida of salidas) {
+        expect(texto(salida).length, `${nombre} compuso un texto vacío`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  // La invariante de RF-2.2, sobre los dieciocho códigos y no sobre una muestra.
+  it('ninguno con botones, lista, contacto o escrituraConfirmada cae del lado del modelo', () => {
+    expect(losQueCaenMal(TODOS, esDeterminista)).toEqual([]);
+  });
+
+  /**
+   * Y la barrida muerde: con una línea que mandara todo al modelo caen estos
+   * siete, que son los que tienen forma interactiva o escritura confirmada.
+   *
+   * Sin este test el de arriba podría estar verde porque la premisa no se
+   * cumple nunca —un cambio en los fixtures que les sacara los botones lo
+   * dejaría pasando y sin medir nada—.
+   */
+  it('la barrida muerde: con la línea rota caen los siete que no se pueden redactar', () => {
+    expect(losQueCaenMal(TODOS, () => false)).toEqual([
+      'ok #2',
+      'ok #3',
+      'ok #4',
+      'ok #5',
+      'CANCELADO #1',
+      'CANCELADO #2',
+      'DERIVADA',
+    ]);
+  });
+
+  /**
+   * La cuenta de cada lado, **medida** y no deducida.
+   *
+   * Es el renglón que R13 dejó anotado: `SIN_TURNO` y `TURNO_YA_PASO` caen del
+   * lado del molde, aunque el párrafo de la spec que lista qué cae de cada lado
+   * los nombre del lado del modelo. Caen por el término 4 —sus salidas no traen
+   * un solo campo de la lista blanca— y lo mismo `NOMBRE_INVALIDO`,
+   * `SIN_PROPUESTA` y `SERVICIO_INEXISTENTE`, que ese párrafo no nombraba. Los
+   * dos que sí llevan el turno —`TURNO_ACTIVO` y `YA_CONFIRMADO`— quedan del
+   * lado del modelo, y el primero es el del 2026-11-19 que motivó la spec.
+   */
+  it('la cuenta de cada lado es la esperada', () => {
+    expect(DEL_MOLDE).toEqual([
+      'ok #2',
+      'ok #3',
+      'ok #4',
+      'ok #5',
+      'NEGOCIO_SIN_CONFIGURAR',
+      'SERVICIO_INEXISTENTE',
+      'NOMBRE_INVALIDO',
+      'SIN_PROPUESTA',
+      'SIN_TURNO',
+      'TURNO_YA_PASO',
+      'CANCELADO #1',
+      'CANCELADO #2',
+      'DERIVADA',
+    ]);
+    expect(DEL_MODELO).toEqual([
+      'ok #1',
+      'ok #6',
+      'AGENDA_LLENA',
+      'FECHA_FUERA_DE_VENTANA #1',
+      'FECHA_FUERA_DE_VENTANA #2',
+      'DIA_SIN_ATENCION',
+      'SLOT_NO_VALIDO #1',
+      'SLOT_NO_VALIDO #2',
+      'SLOT_OCUPADO',
+      'YA_TIENE_TURNO',
+      'YA_CONFIRMADO',
+      'PROPUESTA_VENCIDA',
+      'TURNO_ACTIVO',
+      'AVISO_DE_CANCELACION #1',
+      'AVISO_DE_CANCELACION #2',
+    ]);
+    expect(DEL_MOLDE.length + DEL_MODELO.length).toBe(28);
+  });
+
+  // `CANCELADO` es el caso que obliga a que la línea pregunte y no consulte una
+  // lista: entra por el motivo —el turno dejó de existir— y no por el cargo.
+  it('CANCELADO es determinista siempre, con cargo y sin cargo', () => {
+    for (const salida of LAS_SALIDAS.CANCELADO) {
+      expect(esDeterminista(mensaje(salida))).toBe(true);
+    }
+    expect(LAS_SALIDAS.CANCELADO).toHaveLength(2);
+  });
+
+  /**
+   * **Lo que una tabla de códigos no puede decir.** `ok` cae de los dos lados, y
+   * no por dos ejecutores distintos: `listar_servicios` solo compone **el mismo
+   * código** de los dos lados según cuántos servicios haya —con varios abre la
+   * lista interactiva y es determinista, con uno solo es el mensaje del Anexo 3
+   * y lo redacta el modelo—. Un `Set` de códigos deterministas (lo que DT-2
+   * descartó) tendría que elegir uno de los dos y se equivocaría en el otro.
+   */
+  it('`ok` cae de los dos lados, y `listar_servicios` solo también', () => {
+    const lados = LAS_SALIDAS.ok.map((salida) => esDeterminista(mensaje(salida)));
+
+    expect(lados).toContain(true);
+    expect(lados).toContain(false);
+    expect(esDeterminista(mensaje(CATALOGO))).toBe(true);
+    expect(esDeterminista(mensaje(UN_SERVICIO))).toBe(false);
+  });
+
+  /**
+   * El código diecinueve, que es D4 entero.
+   *
+   * Un código que no existe en ningún ejecutor y que lleva botones queda del
+   * lado determinista **sin que nadie lo anote en ninguna parte**, porque la
+   * línea pregunta por la forma. Con un `Set` de códigos caería del lado del
+   * modelo hasta que alguien se acordara de agregarlo, que es el bug que esta
+   * decisión evita.
+   */
+  it('un código diecinueve con botones queda del lado determinista sin que nadie lo anote', () => {
+    const inventado: MensajeClasificable = {
+      resultado: 'TURNO_MOVIDO',
+      botones: [{ id: 'confirmar', titulo: 'Confirmar' }],
+      datos: HECHOS_PELADOS,
+    };
+
+    expect(Object.keys(LAS_SALIDAS)).not.toContain('TURNO_MOVIDO');
+    expect(esDeterminista(inventado)).toBe(true);
+  });
+
+  it('y la barrida lo mira igual: con la línea rota, el ficticio también cae', () => {
+    const inventado: MensajeClasificable = {
+      resultado: 'TURNO_MOVIDO',
+      botones: [{ id: 'confirmar', titulo: 'Confirmar' }],
+      datos: HECHOS_PELADOS,
+    };
+    const conElFicticio: Array<[string, MensajeClasificable]> = [
+      ...TODOS,
+      ['TURNO_MOVIDO', inventado],
+    ];
+
+    expect(losQueCaenMal(conElFicticio, () => false)).toContain('TURNO_MOVIDO');
+    expect(losQueCaenMal(conElFicticio, esDeterminista)).toEqual([]);
   });
 });
