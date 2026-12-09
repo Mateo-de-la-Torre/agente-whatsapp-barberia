@@ -3,13 +3,19 @@ import { datosDeLaSalida, datosDelAtajo } from '../../src/messages/datos-de-la-s
 import { componer, type SalidaDeUnEjecutor } from '../../src/messages/compose';
 
 /**
- * La regla que fija este archivo (T52n): **los datos respaldan lo que el texto
- * afirma, y no agregan nada que el texto no diga**.
+ * La regla que fija este archivo, **invertida en R12 de la 007** (RF-4.1):
+ * **los hechos tienen que alcanzar para escribir el texto**. Antes decía que
+ * los datos respaldan lo que el texto afirma y no agregan nada que el texto no
+ * diga.
  *
- * De ahí salen las dos mitades de cada prueba: que la fecha, la hora y el
- * precio que el cliente leyó estén —son los que el modelo desmintió el
- * 2026-11-19— y que no esté nada que el texto no dice: los `id`, el `inicio`
- * en UTC, el `expiraEn`, ni un teléfono.
+ * De ahí salen las dos mitades de cada prueba, y la inversión cambia solo la
+ * primera. Que esté **todo lo que hace falta para escribir el mensaje** —la
+ * fecha, la hora, el servicio con su precio, la dirección— y no solo lo que el
+ * texto de hoy nombra; ahí entran los campos de R9, R10 y R11, que viajan sin
+ * que ningún molde los diga. Y que **no** esté lo que no viaja nunca: los
+ * `id`, el `inicio` en UTC, el `expiraEn`, ni un teléfono. Esa segunda mitad
+ * **no se movió un milímetro** (RF-4.3), y el describe del final es el que la
+ * cuida sobre las dos puertas de entrada del archivo.
  */
 
 const CORTE = { id: 'srv-1', nombre: 'Corte de pelo', precio: 17000, duracionMin: 40 };
@@ -112,6 +118,14 @@ const CONTEXTO = {
   yaHuboOferta: false,
   ultimoMensajeDelCliente: null,
   ultimoQueLeyoElCliente: null,
+};
+
+/** La penalidad aplicada, que la comparten el describe de R10 y el candado de R12. */
+const PENALIDAD = {
+  hayPenalidad: true,
+  porcentaje: 50,
+  monto: 8500,
+  horasDeAnticipacion: 2.5,
 };
 
 /** Lo que el modelo no tiene que ver nunca, mire la salida que mire. */
@@ -854,13 +868,6 @@ describe('datosDelAtajo: el servicio que el cliente tocó', () => {
  * único que cuida ese dato, y el guardia compara cadenas.
  */
 describe('datosDeLaSalida: la penalidad renderizada', () => {
-  const PENALIDAD = {
-    hayPenalidad: true,
-    porcentaje: 50,
-    monto: 8500,
-    horasDeAnticipacion: 2.5,
-  };
-
   it('CANCELADO lleva el monto en pesos y el porcentaje en palabras', () => {
     const datos = datosDeLaSalida(
       { resultado: 'CANCELADO', turno: TURNO, penalidad: PENALIDAD },
@@ -1084,5 +1091,245 @@ describe('datosDeLaSalida: lo que tiene que cumplir para viajar', () => {
 
     expect(JSON.stringify(datos)).not.toContain('secretoInterno');
     expect(JSON.stringify(datos)).not.toContain('no debería salir');
+  });
+});
+
+/**
+ * **La lista blanca sigue cerrada** (RF-4.3), y este describe es el que lo
+ * cuida después de que R12 invirtiera la regla del archivo.
+ *
+ * Es el test que la spec llama *"el más delicado"*: el mismo archivo que
+ * existe para que no viaje un dato personal pasó a ser la fuente del mensaje.
+ * La lista blanca es lo que hace que las dos cosas convivan, así que la
+ * presión de RF-4.1 es para **agregar de a uno y a propósito** —R9, R10 y R11
+ * agregaron nueve campos, cada uno con su motivo escrito— y nunca para abrir
+ * la puerta.
+ *
+ * **Las dos cosas que lo hacen distinto de los tests de arriba.** Una: recorre
+ * **todas** las salidas y no la que se esté probando, porque un campo se cuela
+ * por la salida en la que nadie estaba mirando. Dos: cubre **las dos puertas de
+ * entrada**, que desde R11 son dos —`datosDeLaSalida` proyecta la salida de un
+ * ejecutor y `datosDelAtajo` arma los hechos del servicio que el cliente tocó,
+ * que no pasa por `componer`—; con una sola, la segunda quedaba sin candado.
+ */
+describe('la lista blanca sigue cerrada (RF-4.3)', () => {
+  /**
+   * Un dato personal y un identificador interno metidos en **cada** salida.
+   *
+   * No son campos que existan: son el ensayo del día que existan. Es la misma
+   * forma del test de `secretoInterno`, llevada a las ocho salidas y con los
+   * valores que de verdad importan —el teléfono del cliente es el que la regla
+   * de `src/agent/datos.ts` prohibe, y el `conversacionId` es el que un ejecutor
+   * nuevo tiene más a mano—.
+   */
+  const LO_QUE_SE_PODRIA_COLAR = {
+    telefono: '+5493415899028',
+    cliente: { nombre: 'Mateo', telefono: '+5493415899028' },
+    conversacionId: 'conv-1',
+    secretoInterno: 'no debería salir',
+  };
+
+  /** El turno tal como lo entregan los ejecutores: con su política adentro. */
+  const CON_POLITICA = { ...TURNO, politica: LA_POLITICA };
+
+  /** Las ocho salidas, con sus códigos que sí llevan hechos. */
+  const TODAS: Array<[string, SalidaDeUnEjecutor]> = [
+    ['registrar_nombre ok', { resultado: 'ok', nombre: 'Mateo' } as SalidaDeUnEjecutor],
+    [
+      'listar_servicios ok',
+      { resultado: 'ok', servicios: EN_EL_CATALOGO, ofrecerDia: true } as SalidaDeUnEjecutor,
+    ],
+    ['buscar_disponibilidad ok', CON_HORARIOS],
+    ['buscar_disponibilidad con hora pedida', conPedida('11:00')],
+    ['preparar_turno ok', PROPUESTA],
+    ['confirmar_turno ok', CONFIRMADO],
+    [
+      'consultar_turno TURNO_ACTIVO',
+      { resultado: 'TURNO_ACTIVO', turno: CON_POLITICA } as SalidaDeUnEjecutor,
+    ],
+    [
+      'cancelar_turno CANCELADO',
+      { resultado: 'CANCELADO', turno: CON_POLITICA, penalidad: PENALIDAD } as SalidaDeUnEjecutor,
+    ],
+    [
+      'cancelar_turno AVISO_DE_CANCELACION',
+      {
+        resultado: 'AVISO_DE_CANCELACION',
+        turno: CON_POLITICA,
+        penalidad: PENALIDAD,
+      } as SalidaDeUnEjecutor,
+    ],
+    [
+      'SLOT_NO_VALIDO',
+      {
+        resultado: 'SLOT_NO_VALIDO',
+        porque: 'fuera_de_la_grilla',
+        servicio: CORTE,
+        horarios: [LAS_ONCE],
+        alQueApuntaba: { pedida: '19:00', horario: LAS_ONCE },
+      } as unknown as SalidaDeUnEjecutor,
+    ],
+    [
+      'FECHA_FUERA_DE_VENTANA',
+      {
+        resultado: 'FECHA_FUERA_DE_VENTANA',
+        cuando: '2027-01-15',
+        ultimaFecha: '2026-12-05',
+      } as unknown as SalidaDeUnEjecutor,
+    ],
+  ];
+
+  /** La salida con la basura adentro, que es la forma en que se cuela un campo. */
+  function conLoQueSeCuela(salida: SalidaDeUnEjecutor): string {
+    return JSON.stringify(
+      datosDeLaSalida(
+        { ...salida, ...LO_QUE_SE_PODRIA_COLAR } as unknown as SalidaDeUnEjecutor,
+        EL_SABADO,
+      ),
+    );
+  }
+
+  it.each(TODAS)('%s no deja pasar un teléfono ni un id interno', (_nombre, salida) => {
+    const texto = conLoQueSeCuela(salida);
+
+    expect(texto).not.toContain('+549');
+    expect(texto).not.toContain('conversacionId');
+    expect(texto).not.toContain('conv-1');
+    expect(texto).not.toContain('secretoInterno');
+  });
+
+  it.each(TODAS)('%s no deja pasar la política de la barbería', (_nombre, salida) => {
+    // La decisión de R12, cuidada en **todas** las salidas y no solo en las dos
+    // que hoy la escriben en el texto: `politica` viaja adentro del turno y de
+    // la propuesta, así que es el campo que tiene más a mano colarse. El motivo
+    // de que no entre está en el describe de abajo.
+    const texto = conLoQueSeCuela(salida);
+
+    expect(texto).not.toContain('politica');
+    expect(texto).not.toContain('horasCancelacionSinCargo');
+    expect(texto).not.toContain('pctPenalidad');
+  });
+
+  it.each(TODAS)('%s no deja pasar ningún `id` de la base', (_nombre, salida) => {
+    // Los `id` de los fixtures: `srv-1`, `srv-2` y `turno-1`. El servicio viaja
+    // entero desde R11 y el `id` es justo el campo que no entró con él.
+    const texto = conLoQueSeCuela(salida);
+
+    expect(texto).not.toContain('"id"');
+    expect(texto).not.toContain('srv-1');
+    expect(texto).not.toContain('srv-2');
+    expect(texto).not.toContain('turno-1');
+  });
+
+  it.each(TODAS)('%s no deja pasar un instante en UTC', (_nombre, salida) => {
+    // Las salidas traen `inicio` y `expiraEn` como `Date`, y el texto nunca los
+    // dice: lo que el cliente lee es la fecha local y la hora, que los
+    // ejecutores ya resolvieron con `aLocal`. Un instante en UTC adentro de los
+    // hechos le pediría al modelo convertir una zona horaria, que es lo que
+    // RF-4.2 saca de su trabajo.
+    const texto = conLoQueSeCuela(salida);
+
+    expect(texto).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
+    expect(texto).not.toContain('Z"');
+    expect(texto).not.toContain('expiraEn');
+    expect(texto).not.toContain('inicio');
+  });
+
+  it.each(TODAS)('%s no deja pasar una `Date` ni un `Decimal`', (_nombre, salida) => {
+    // El viaje es `JSON.stringify` hasta Redis y de ahí al `tool_result`: lo que
+    // no sobreviva de ida y vuelta llega distinto de como salió.
+    const datos = datosDeLaSalida(salida, EL_SABADO);
+
+    expect(JSON.parse(JSON.stringify(datos))).toEqual(datos);
+  });
+
+  /**
+   * **La segunda puerta de entrada**, que es la que R11 abrió y que hasta acá
+   * no tenía candado propio.
+   */
+  describe('los hechos del atajo pasan por el mismo candado', () => {
+    it('no dejan pasar el `id` del servicio ni nada que venga de más', () => {
+      const datos = datosDelAtajo({
+        nombre: 'Corte + barba',
+        precio: 19000,
+        duracionMin: 70,
+        ...LO_QUE_SE_PODRIA_COLAR,
+        id: 'srv-2',
+        bloques: 2,
+        activo: true,
+      } as unknown as Parameters<typeof datosDelAtajo>[0]);
+      const texto = JSON.stringify(datos);
+
+      expect(texto).not.toContain('"id"');
+      expect(texto).not.toContain('srv-2');
+      expect(texto).not.toContain('+549');
+      expect(texto).not.toContain('conversacionId');
+      expect(texto).not.toContain('bloques');
+      expect(texto).not.toContain('activo');
+    });
+
+    it('y lo que sí llevan son los cinco campos y nada más', () => {
+      const datos = datosDelAtajo({ nombre: 'Corte + barba', precio: 19000, duracionMin: 70 });
+
+      expect(Object.keys(datos ?? {})).toEqual(['servicio', 'escrituraConfirmada']);
+      expect(Object.keys(datos?.servicio ?? {})).toEqual([
+        'nombre',
+        'precio',
+        'precioEnPesos',
+        'duracionMin',
+        'duracionTexto',
+      ]);
+    });
+  });
+
+  /**
+   * **La decisión sobre `politica`, que R10 dejó anotada para esta tarea.**
+   *
+   * `textoPolitica` escribe *"se cobra el 50 % del servicio"* en dos mensajes
+   * —la propuesta y el turno confirmado— y **ningún campo de los hechos puede
+   * respaldar ese porcentaje**: `politica` no está en la lista blanca y
+   * `penalidad` solo viaja en las salidas de cancelar. Con la regla vieja no era
+   * un problema; con la nueva, los hechos no alcanzan para escribir esos dos
+   * textos.
+   *
+   * **`politica` no entra, y el motivo es que los dos mensajes no se redactan.**
+   * La propuesta cae del lado determinista por el término 1 de la línea —lleva
+   * los botones de confirmar/cambiar— y el turno confirmado por el término 2
+   * —`escrituraConfirmada`, que R11 dejó en `true`—. Eso es RF-4.5 funcionando:
+   * el mensaje que no tiene los hechos que necesita se queda del lado del
+   * molde. Sumar `politica` sería pagar tokens en cada llamada por un dato que
+   * ningún mensaje redactado va a usar.
+   *
+   * **Los dos tests de abajo son las premisas de esa decisión**, no un adorno:
+   * el día que alguno de los dos mensajes pierda su forma determinista, la
+   * decisión deja de valer y hay que volver acá. Es lo único que puede probarse
+   * hoy: `linea.ts` es R13.
+   */
+  describe('`politica` no entra, y estas son las dos premisas', () => {
+    it('la propuesta lleva botones, así que el término 1 la saca del modelo', () => {
+      const mensaje = componer(PROPUESTA, CONTEXTO);
+
+      expect(mensaje.texto).toContain('50 %');
+      expect(mensaje.botones).toBeDefined();
+      expect(mensaje.datos?.penalidad).toBeUndefined();
+    });
+
+    it('el turno confirmado afirma una escritura, así que lo saca el término 2', () => {
+      const mensaje = componer(CONFIRMADO, CONTEXTO);
+
+      expect(mensaje.texto).toContain('50 %');
+      expect(mensaje.datos?.escrituraConfirmada).toBe(true);
+      expect(mensaje.datos?.penalidad).toBeUndefined();
+    });
+
+    it('y la política no viaja en ninguna de las dos', () => {
+      for (const salida of [PROPUESTA, CONFIRMADO]) {
+        const texto = textoDeLosDatos(salida);
+
+        expect(texto).not.toContain('politica');
+        expect(texto).not.toContain('horasCancelacionSinCargo');
+        expect(texto).not.toContain('pctPenalidad');
+      }
+    });
   });
 });

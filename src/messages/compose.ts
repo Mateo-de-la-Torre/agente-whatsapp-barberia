@@ -307,7 +307,9 @@ export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto)
     texto: sinRepetir(aTexto(salida, contexto), contexto),
   };
 
-  // Con qué se respalda ese texto ante el modelo (T52n). Se arma acá porque
+  // Los hechos del mensaje: con qué se escribe y con qué se verifica después
+  // (T52n, y la regla invertida de R12 está en `datos-de-la-salida.ts`). Se
+  // arma acá porque
   // este es el único punto del ciclo que ve la salida tipada y el texto a la
   // vez: las ocho ramas del despachador pasan por esta función, así que ningún
   // ejecutor se queda afuera por olvido. No se le manda al cliente.

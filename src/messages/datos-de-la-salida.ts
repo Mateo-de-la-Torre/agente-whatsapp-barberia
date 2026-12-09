@@ -22,7 +22,7 @@ import {
 } from './en-palabras';
 
 /**
- * Con qué se respalda, ante el modelo, el texto que ya salió (T52n).
+ * Los hechos del mensaje: con qué se escribe, y con qué se verifica después.
  *
  * **El problema que vino a resolver.** El `tool_result` que viaja al modelo era
  * el código pelado —`TURNO_ACTIVO`— y el texto con la fecha iba después como un
@@ -36,14 +36,35 @@ import {
  * dato equivocado, le dice que el sistema no es confiable.
  *
  * **La regla, y es la única que hay que tener en la cabeza para tocar este
- * archivo: los datos respaldan lo que el texto afirma, y no agregan nada que el
- * texto no diga.** De ahí sale qué entra —la fecha, la hora, el servicio, el
- * precio, la dirección que el cliente leyó—, qué no —los `id`, el `inicio` en
- * UTC, el `expiraEn`, cualquier teléfono— y cuánto pesa, que queda acotado solo
- * porque el texto es corto. El precedente está escrito en `src/agent/datos.ts`
- * sobre el otro lado del ciclo: *“el teléfono del barbero y el id del número en
- * Meta no le sirven al modelo, y uno de los dos es un dato personal que
- * terminaría viajando en cada llamada a la API”*.
+ * archivo: los hechos tienen que alcanzar para escribir el texto.**
+ *
+ * **Esa regla está invertida**, y conviene saber de qué. Hasta R12 de la 007
+ * decía lo contrario: *"los datos respaldan lo que el texto afirma, y no
+ * agregan nada que el texto no diga"*. Era la regla correcta mientras el texto
+ * salía de un molde y los hechos existían para que el modelo no lo desmintiera
+ * —el caso de arriba—. RF-4.1 la da vuelta porque ahora el modelo **escribe**:
+ * si los hechos solo cubren lo que el molde de hoy dice, la redacción no tiene
+ * con qué decir nada más, y la spec entera se queda en un molde parafraseado.
+ *
+ * **Lo que la inversión cambia, en concreto.** Un campo ya no necesita que un
+ * texto de hoy lo nombre: necesita que un mensaje **pueda** necesitarlo.
+ * `servicio.precioEnPesos` viaja en la oferta de horarios aunque la oferta no
+ * diga el precio; `primeraOfertaDeLaSesion` no se dice en ningún texto y es lo
+ * que le deja saludar en el primer mensaje y no en el quinto. Al revés también
+ * tiene consecuencia, y es RF-4.5: **si los hechos no alcanzan, el mensaje no se
+ * redacta**. No se redacta sobre datos incompletos; se queda en el molde hasta
+ * que alguien entregue el hecho que falta.
+ *
+ * **Lo que la inversión NO cambia, y es la mitad importante** (RF-4.3). Los
+ * `id`, el `inicio` en UTC, el `expiraEn` y cualquier teléfono siguen sin
+ * viajar, y la derivación entera sigue sin llevar hechos. La presión de la
+ * regla nueva es para **agregar de a uno y a propósito** —nueve campos entre R9,
+ * R10 y R11, cada uno con su motivo escrito al lado— y nunca para abrir la
+ * puerta. El precedente está escrito en `src/agent/datos.ts` sobre el otro lado
+ * del ciclo: *“el teléfono del barbero y el id del número en Meta no le sirven
+ * al modelo, y uno de los dos es un dato personal que terminaría viajando en
+ * cada llamada a la API”*. Lo que acota el peso ya no es que el texto sea
+ * corto: es la lista blanca.
  *
  * **Por qué es una lista blanca de nombres de campo y no un `switch` de los
  * diecinueve códigos.** Las ocho salidas comparten un vocabulario chico —
@@ -51,8 +72,23 @@ import {
  * escribir una rama por código sería diecinueve lugares donde olvidarse de uno.
  * Pero lo que decide el diseño es el otro lado: con una lista blanca, el día
  * que un ejecutor gane un campo nuevo ese campo **no viaja** hasta que alguien
- * lo agregue acá a propósito. Con un volcado genérico, viajaría solo, y el
- * primero que se cuele puede ser un teléfono.
+ * lo agregue acá a propósito. Con un volcado genérico, viajaría solo, **y el
+ * primero que se cuele puede ser un teléfono**.
+ *
+ * **Y con la regla invertida ese motivo pesa más, no menos.** Es lo delicado de
+ * este archivo: el mismo lugar que existe para que no viaje un dato personal
+ * pasó a ser la fuente del mensaje. Las dos cosas conviven **solo** por la lista
+ * blanca; sin ella, *"que alcancen para escribir el texto"* se lee como *"que
+ * vaya todo"*, y lo que va de más en cada llamada a la API es un teléfono.
+ * `tests/messages/datos-de-la-salida.test.ts` tiene un describe dedicado a eso
+ * —*"la lista blanca sigue cerrada"*— que recorre **todas** las salidas, porque
+ * un campo se cuela por la que nadie estaba mirando.
+ *
+ * **Dos puertas de entrada, no una** (R11). `datosDeLaSalida` proyecta la salida
+ * de un ejecutor; `datosDelAtajo` arma los hechos del servicio que el cliente
+ * tocó en la lista, que no pasa por `componer`. Las dos pasan por los mismos
+ * renderizadores y las dos están bajo el mismo candado: si aparece una tercera,
+ * va con su test al describe de la lista blanca.
  *
  * **Los valores renderizados, y por qué un precio viaja dos veces** (R9 de la
  * 007, RF-4.2 y DT-4). Al lado de cada número va la forma en que el cliente lo
@@ -64,6 +100,20 @@ import {
  * formas de escribir un precio el guardia fallaría contra una de las dos. De
  * paso es RF-4.2: el modelo recibe los hechos ya resueltos en lenguaje humano y
  * no calcula fechas.
+ *
+ * **Por qué `politica` no está en la lista, que es la pregunta que R12 dejó
+ * contestada.** `textoPolitica` escribe *"se cobra el 50 % del servicio"* en dos
+ * mensajes —la propuesta y el turno confirmado— y ningún campo de acá respalda
+ * ese porcentaje: `penalidad` solo viaja en las salidas de cancelar. Con la
+ * regla nueva eso es, literalmente, hechos que no alcanzan para escribir el
+ * texto. No entra igual, y el motivo es que **esos dos mensajes no se redactan**:
+ * la propuesta lleva los botones de confirmar/cambiar y el turno confirmado
+ * afirma una escritura, así que los dos caen del lado determinista por los
+ * términos 1 y 2 de la línea. Es RF-4.5 funcionando. Sumar `politica` sería
+ * pagar tokens en cada llamada por un dato que ninguna redacción va a usar. Las
+ * dos premisas —los botones y la escritura— tienen test propio: el día que
+ * alguno de los dos mensajes pierda su forma determinista, esta decisión deja de
+ * valer.
  *
  * Función pura: sin base y sin red. **Recibe el instante por parámetro** y no
  * lee ningún reloj, que es lo que le deja escribir el día en palabras sin dejar

@@ -97,11 +97,16 @@ export interface ResultadoDeEjecucion {
   /** Lo que se le dice al cliente. */
   texto: string;
   /**
-   * Con qué se respalda ese texto ante el modelo, en el mensaje siguiente
-   * (T52n). No se le manda al cliente: viaja al historial y de ahí al
-   * `tool_result`, para que una fecha compuesta por el código no le aparezca al
-   * modelo como algo que se inventó él. `undefined` cuando el texto no afirma
-   * ningún dato de la base. Ver `datos-de-la-salida.ts`.
+   * Los hechos del mensaje. **No se le mandan al cliente.**
+   *
+   * Nacieron para respaldar el texto ante el modelo en el mensaje siguiente
+   * (T52n): viajan al historial y de ahí al `tool_result`, para que una fecha
+   * compuesta por el código no le aparezca al modelo como algo que se inventó
+   * él. **Desde R12 de la 007 son además con qué se escribe** el texto, y no
+   * solo con qué se verifica: la regla de gobierno está invertida y vive
+   * escrita en `datos-de-la-salida.ts`, que es el único lugar donde se decide
+   * qué entra. `undefined` cuando no hay ningún hecho que dar, y eso tiene
+   * consecuencia: un mensaje sin hechos no se redacta (RF-4.5).
    */
   datos?: DatosDeLaLlamada;
 }
