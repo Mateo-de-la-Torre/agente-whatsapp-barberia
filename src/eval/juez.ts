@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { ErrorDeClaude, type MensajesDeClaude } from '../agent/claude.client';
 import type { DatosDeLaLlamada } from '../messages/datos-de-la-salida';
 import type { Veredicto } from './correr';
+import { moldeDeHoy, type SituacionMedida } from './situaciones';
 
 /**
  * El juez de la redacción: su prompt y el parseo de lo que contesta (R3, spec
@@ -393,4 +395,229 @@ export function promptDelJuez(entrada: EntradaDelJuez): string {
     'Contestá solo con un objeto JSON, sin texto alrededor, con esta forma exacta:',
     '{"naturalidad": <1 a 5>, "concision": <1 a 5>, "porque": "<una frase>"}',
   ].join('\n');
+}
+
+/**
+ * El techo de tokens del veredicto del juez.
+ *
+ * Chico a propósito, al revés que el del agente: lo que tiene que volver es un
+ * objeto de tres campos, y no hay ningún caso en que un veredicto legítimo
+ * ocupe más. Si alguna vez se corta, lo que pasó es que el modelo se puso a
+ * explicar, y eso cae a `no_medido` con su motivo en vez de contarse como una
+ * falla del que redactó.
+ */
+export const MAXIMO_DE_TOKENS_DEL_JUEZ = 2_000;
+
+/**
+ * Qué tan a fondo piensa el juez.
+ *
+ * `low` como el agente, y por un motivo parecido: puntuar dos criterios de un
+ * mensaje de dos frases no es una tarea de razonamiento largo. Acá además hay
+ * un motivo propio: el juez corre fuera del camino del cliente, así que lo que
+ * se cuida no son los 10 s de RNF-1 sino el costo por corrida, que es lo que
+ * decide si el juez se puede correr en cada tarea (D12).
+ */
+export const ESFUERZO_DEL_JUEZ = 'low' as const;
+
+/**
+ * Cuánto se espera al juez.
+ *
+ * Un minuto, contra los 8 s del agente, y no es un descuido: los 8 s son el
+ * presupuesto del ciclo del cliente (RNF-1 da 10 s para todo) y acá no hay
+ * nadie esperando en un chat. Con los 8 s, una corrida que **ya gastó** los
+ * tokens de entrada mediría `no_medido` por timeout, que es la peor forma de
+ * pagar: se paga y no se mide.
+ */
+export const TIMEOUT_DEL_JUEZ_MILISEGUNDOS = 60_000;
+
+/**
+ * El juez de verdad.
+ *
+ * Usa el **puerto** del SDK, no el SDK: `crearClienteDelSdk` sigue siendo el
+ * único lugar donde se instancia el cliente de Anthropic (`AGENTS.md`), y acá
+ * entra ya armado. De paso es lo que hace que esto se pueda probar sin clave y
+ * sin red, como el agente en `claude.client.test.ts`.
+ *
+ * **Sin herramientas y sin system prompt.** El juez no ejecuta nada y no tiene
+ * persona: lo único que se le manda es el prompt de `promptDelJuez`, que ya
+ * lleva adentro quién es y qué tiene que contestar.
+ */
+export function crearJuezDeClaude(puertos: { mensajes: MensajesDeClaude; modelo: string }): Juez {
+  return async (prompt) => {
+    const respuesta = await puertos.mensajes.create({
+      model: puertos.modelo,
+      max_tokens: MAXIMO_DE_TOKENS_DEL_JUEZ,
+      output_config: { effort: ESFUERZO_DEL_JUEZ },
+      messages: [{ role: 'user', content: prompt }],
+    });
+
+    // Los bloques se juntan en vez de tomarse el primero: un modelo puede
+    // partir un JSON corto en dos bloques de texto, y quedarse con uno sería
+    // un `no_medido` por un veredicto que estaba bien.
+    const texto = respuesta.content
+      .map((bloque) => (bloque.type === 'text' ? bloque.text : ''))
+      .join('');
+
+    // Esto lo atrapa `preguntarle` y se vuelve `no_medido`: el instrumento no
+    // contestó, y eso no es el agente escribiendo mal.
+    if (texto.trim() === '') throw new ErrorDeClaude('el juez no devolvió texto');
+
+    return texto;
+  };
+}
+
+/** Lo que el maniquí pone en el `porque`, para que su puntaje no se lea como medido. */
+export const PORQUE_DEL_MANIQUI = 'el maniquí no juzga nada: contesta siempre lo mismo';
+
+/**
+ * El juez de mentira, que es el modo por omisión del CLI (DT-8).
+ *
+ * Contesta siempre el **mínimo aceptable**, no un cinco: con el maniquí la
+ * corrida prueba la plomería —que el corpus se arma, que el prompt sale, que el
+ * veredicto se parsea y que el reporte cierra— y no mide nada. Un 5 regalado
+ * haría que una corrida gratis se pudiera confundir con una medición buena.
+ */
+export function crearJuezManiqui(): Juez {
+  const veredicto = JSON.stringify({
+    naturalidad: MINIMO_ACEPTABLE,
+    concision: MINIMO_ACEPTABLE,
+    porque: PORQUE_DEL_MANIQUI,
+  });
+
+  return async () => veredicto;
+}
+
+/**
+ * El guardia de fidelidad: `texto × hechos → ok | falla`.
+ *
+ * Es la firma que va a tener `src/messages/fidelidad.ts` (R16). Hasta que
+ * exista, el CLI le pasa el que aprueba todo, y eso **no es una trampa**: los
+ * moldes de hoy son correctos por construcción (DT-6), así que el único lado
+ * que este puerto puede reprobar es el del modelo, que todavía no existe.
+ * Entra por parámetro para que el día que R16 exista no haya que tocar la
+ * corrida, y para que un test pueda provocar la falla sin la red.
+ */
+export type GuardiaDeFidelidad = (texto: string, hechos: DatosDeLaLlamada | undefined) => Fidelidad;
+
+export interface PuertosDeLaCorrida extends PuertosDelJuez {
+  fidelidadDe: GuardiaDeFidelidad;
+  /** Caso por caso mientras corre: sin esto son minutos de consola muda. */
+  avisar?: (registro: RegistroDelJuez, hechos: number, total: number) => void;
+}
+
+/**
+ * El corpus juzgado, de a un caso por vez.
+ *
+ * **Hoy sale un solo caso por situación, el del molde**, y es lo que tiene que
+ * salir: la redacción del modelo entra en R18 a R21, y el lado `modelo` del
+ * registro aparece cuando haya qué poner ahí. Eso hace que esta corrida sea
+ * exactamente la línea base de RF-6.5 y de R6.
+ *
+ * De a uno y no en paralelo, por lo mismo que `correrLote`: el progreso tiene
+ * que significar algo mientras corre, y cinco llamadas simultáneas a un modelo
+ * grande es la forma más rápida de comerse un 429 y no medir nada.
+ */
+export async function juzgarElCorpus(
+  situaciones: readonly SituacionMedida[],
+  puertos: PuertosDeLaCorrida,
+): Promise<RegistroDelJuez[]> {
+  const registros: RegistroDelJuez[] = [];
+
+  for (const situacion of situaciones) {
+    // El texto y los hechos se **derivan** del código de verdad, no se copian:
+    // es la regla que gobierna `situaciones.ts` y acá se respeta sola.
+    const molde = moldeDeHoy(situacion);
+
+    const registro = await juzgar(
+      {
+        caso: `${situacion.id}-molde`,
+        situacion: situacion.situacion,
+        lado: 'molde',
+        texto: molde.texto,
+        hechos: molde.hechos,
+        fidelidad: puertos.fidelidadDe(molde.texto, molde.hechos),
+        // Un molde no lo escribió ningún modelo, y el registro lo dice.
+        modeloQueRedacto: null,
+      },
+      puertos,
+    );
+
+    registros.push(registro);
+    puertos.avisar?.(registro, registros.length, situaciones.length);
+  }
+
+  return registros;
+}
+
+/**
+ * La forma del archivo de línea base.
+ *
+ * El tipo es la anotación y no el inferido a propósito: si `RegistroDelJuez`
+ * gana un campo, este esquema **deja de compilar** hasta que lo agreguen. Sin
+ * eso, la línea base de R6 se podría leer con un campo de menos y la
+ * comparación de R23 saldría prolija y mal.
+ *
+ * Lo que vuelve de un archivo **no se confía**, por el mismo motivo que lo que
+ * vuelve del modelo (`claude.client.ts`): lo escribió una corrida vieja, de
+ * otra versión del código, y puede no tener nada que ver con lo que hoy se
+ * espera.
+ */
+export const esquemaDelRegistro: z.ZodType<RegistroDelJuez> = z.object({
+  caso: z.string(),
+  situacion: z.string(),
+  lado: z.enum(['molde', 'modelo']),
+  texto: z.string(),
+  fidelidad: z.object({
+    veredicto: z.enum(['ok', 'falla']),
+    sinRespaldo: z.array(z.string()),
+  }),
+  naturalidad: z.number().nullable(),
+  concision: z.number().nullable(),
+  porque: z.string().nullable(),
+  veredicto: z.enum(['acierto', 'falla', 'no_medido']),
+  motivo: z.string().nullable(),
+  modeloQueRedacto: z.string().nullable(),
+  modeloQueJuzgo: z.string().nullable(),
+});
+
+/** Un archivo vacío no es una línea base: es un archivo. */
+export const esquemaDeLaLineaBase = z.array(esquemaDelRegistro).min(1);
+
+export type LecturaDeLaLineaBase =
+  { ok: true; registros: RegistroDelJuez[] } | { ok: false; motivo: string };
+
+/**
+ * La línea base leída de un archivo.
+ *
+ * Devuelve el motivo en vez de tirar porque el CLI tiene que poder salir con
+ * **2 y no con 1** cuando falta o está mal (DT-9): no haber podido medir no es
+ * lo mismo que haber medido mal.
+ */
+export function leerLineaBase(crudo: string): LecturaDeLaLineaBase {
+  let comoJson: unknown;
+  try {
+    comoJson = JSON.parse(crudo);
+  } catch {
+    return { ok: false, motivo: 'la línea base no es JSON válido' };
+  }
+
+  const resultado = esquemaDeLaLineaBase.safeParse(comoJson);
+  if (!resultado.success) {
+    return {
+      ok: false,
+      motivo:
+        'la línea base no tiene la forma de una lista de registros del juez: ' +
+        resultado.error.issues
+          .slice(0, 3)
+          .map((issue) => `${issue.path.join('.') || '(raíz)'}: ${issue.message}`)
+          .join('; '),
+    };
+  }
+
+  return { ok: true, registros: resultado.data };
+}
+
+/** El JSON que se guarda como línea base, con el salto final que espera prettier. */
+export function comoLineaBase(registros: readonly RegistroDelJuez[]): string {
+  return `${JSON.stringify(registros, null, 2)}\n`;
 }

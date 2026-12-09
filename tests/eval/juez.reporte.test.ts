@@ -1,0 +1,322 @@
+import { describe, expect, it } from 'vitest';
+import { contarVeredictos, type RegistroDelJuez } from '../../src/eval/juez';
+import {
+  acortarMotivo,
+  codigoDeSalida,
+  encabezado,
+  formatearReporteDelJuez,
+  lineaDeProgreso,
+} from '../../src/eval/juez.reporte';
+
+/**
+ * La salida humana del juez y los tres códigos de salida (R5, spec 007 §7 y
+ * DT-9).
+ *
+ * Dos cosas de este archivo valen la pena:
+ *
+ * 1. **La fidelidad se informa en casos y nunca en promedio.** Es la misma
+ *    regla que la aritmética de R4, pero acá se puede violar sin tocar ni una
+ *    cuenta: alcanza con imprimirla como un número más al lado de los otros
+ *    dos. Hay un test que lo fija.
+ * 2. **Tres códigos y no dos** (DT-9). Un script que no distingue *"la API no
+ *    contestó"* de *"el agente inventó un precio"* o bloquea por flakiness o
+ *    deja pasar una falla de fidelidad. Los tres se prueban acá, porque en el
+ *    `.cli.ts` no los prueba nadie.
+ */
+
+function registro(sobre: Partial<RegistroDelJuez> = {}): RegistroDelJuez {
+  return {
+    caso: 'precio-molde',
+    situacion: 'Pregunta el precio.',
+    lado: 'molde',
+    texto: 'Corte de pelo + barba sale $19.000 y dura 40 minutos.',
+    fidelidad: { veredicto: 'ok', sinRespaldo: [] },
+    naturalidad: 4,
+    concision: 5,
+    porque: 'suena a alguien del local',
+    veredicto: 'acierto',
+    motivo: null,
+    modeloQueRedacto: null,
+    modeloQueJuzgo: 'claude-sonnet-5-5',
+    ...sobre,
+  };
+}
+
+const SIN_RESPALDO = registro({
+  caso: 'atajo-molde',
+  fidelidad: { veredicto: 'falla', sinRespaldo: ['$17.000'] },
+  veredicto: 'falla',
+});
+
+const NO_MEDIDO = registro({
+  caso: 'saludo-molde',
+  naturalidad: null,
+  concision: null,
+  porque: null,
+  veredicto: 'no_medido',
+  motivo: '429 Too Many Requests',
+});
+
+const reporte = (
+  registros: RegistroDelJuez[],
+  contra: Parameters<typeof formatearReporteDelJuez>[1] = null,
+) => formatearReporteDelJuez(registros, contra);
+
+const codigo = (
+  registros: RegistroDelJuez[],
+  contra: Parameters<typeof codigoDeSalida>[1] = null,
+) => codigoDeSalida(contarVeredictos(registros), contra);
+
+describe('el encabezado avisa antes de gastar (RNF-5)', () => {
+  it('con Claude dice que gasta tokens, y lo dice antes de la corrida', () => {
+    const texto = encabezado({
+      casos: 5,
+      modeloQueRedacto: 'claude-haiku-5-5',
+      modeloQueJuzgo: 'claude-sonnet-5-5',
+    });
+
+    expect(texto).toMatch(/gasta tokens/);
+  });
+
+  it('y nombra los dos modelos, para que no se confunda quién juzga a quién', () => {
+    const texto = encabezado({
+      casos: 5,
+      modeloQueRedacto: 'claude-haiku-5-5',
+      modeloQueJuzgo: 'claude-sonnet-5-5',
+    });
+
+    expect(texto).toContain('claude-haiku-5-5');
+    expect(texto).toContain('claude-sonnet-5-5');
+  });
+
+  it('con el maniquí no promete ningún gasto', () => {
+    const texto = encabezado({ casos: 5, modeloQueRedacto: null, modeloQueJuzgo: null });
+
+    expect(texto).not.toMatch(/gasta tokens/);
+    expect(texto).toMatch(/maniquí/);
+  });
+
+  it('dice cuántos casos va a correr', () => {
+    expect(encabezado({ casos: 5, modeloQueRedacto: null, modeloQueJuzgo: null })).toContain('5');
+  });
+});
+
+describe('el progreso, caso por caso mientras corre', () => {
+  it('un acierto lleva la marca `ok` y el id del caso', () => {
+    const linea = lineaDeProgreso(registro(), 1, 5);
+
+    expect(linea).toContain('1/5');
+    expect(linea).toContain('ok');
+    expect(linea).toContain('precio-molde');
+  });
+
+  it('una falla se ve distinta de un acierto a simple vista', () => {
+    expect(lineaDeProgreso(SIN_RESPALDO, 2, 5)).toContain('NO');
+  });
+
+  it('una falla de fidelidad dice qué afirmación no tenía respaldo', () => {
+    expect(lineaDeProgreso(SIN_RESPALDO, 2, 5)).toContain('$17.000');
+  });
+
+  it('un caso no medido no se ve como una falla', () => {
+    const linea = lineaDeProgreso(NO_MEDIDO, 3, 5);
+
+    expect(linea).not.toContain('NO');
+    expect(linea).toContain('no medido');
+  });
+
+  it('y dice por qué no se midió, acortado', () => {
+    expect(lineaDeProgreso(NO_MEDIDO, 3, 5)).toContain('429');
+  });
+
+  it('un id más largo que la columna no se pega con el detalle', () => {
+    const largo = registro({ ...NO_MEDIDO, caso: 'hora-que-no-existe-molde' });
+
+    expect(lineaDeProgreso(largo, 4, 5)).toContain('hora-que-no-existe-molde  no medido');
+  });
+
+  it('un caso sin detalle no deja la línea terminada en espacios', () => {
+    const linea = lineaDeProgreso(registro(), 1, 5);
+
+    expect(linea).toBe(linea.trimEnd());
+  });
+});
+
+describe('acortarMotivo', () => {
+  it('de un error de la API con cuerpo entero deja el código', () => {
+    const largo = '429 {"type":"error","error":{"type":"rate_limit_error","message":"..."}}';
+
+    expect(acortarMotivo(largo)).toBe('429');
+  });
+
+  it('un motivo corto queda tal cual', () => {
+    expect(acortarMotivo('el juez no contestó un objeto JSON')).toBe(
+      'el juez no contestó un objeto JSON',
+    );
+  });
+
+  it('nunca devuelve más de una línea: el progreso es una línea por caso', () => {
+    expect(acortarMotivo('se cortó\nen la segunda línea')).not.toContain('\n');
+  });
+
+  it('un motivo larguísimo sin código se recorta', () => {
+    const acortado = acortarMotivo('x'.repeat(200));
+
+    expect(acortado.length).toBeLessThan(200);
+  });
+});
+
+describe('el reporte: la fidelidad en casos y nunca en promedio (RF-6.2)', () => {
+  it('se cuenta sobre lo medido: 3 de 4 y no 4 de 5', () => {
+    const texto = reporte([registro(), registro(), registro(), SIN_RESPALDO, NO_MEDIDO]);
+
+    expect(texto).toMatch(/Fidelidad\s+3\/4 ok, 1 falla/);
+  });
+
+  it('dice que es una puerta, al lado del número', () => {
+    expect(reporte([registro()])).toMatch(/puerta/);
+  });
+
+  it('y no aparece como un promedio sobre 5', () => {
+    expect(reporte([registro(), SIN_RESPALDO])).not.toMatch(/Fidelidad\s+[\d,]+ de 5/);
+  });
+});
+
+describe('el reporte: los dos puntajes de opinión', () => {
+  it('con un decimal siempre, para que se comparen en columna', () => {
+    const texto = reporte([registro({ naturalidad: 3, concision: 3 })]);
+
+    expect(texto).toMatch(/Naturalidad\s+3,0 de 5/);
+    expect(texto).toMatch(/Concision\s+3,0 de 5/);
+  });
+
+  it('sin ningún puntaje dice que no se midió, y no inventa un cero', () => {
+    const texto = reporte([NO_MEDIDO]);
+
+    expect(texto).toMatch(/Naturalidad\s+sin medir/);
+    expect(texto).not.toMatch(/0,0 de 5/);
+  });
+
+  it('con línea base muestra el puntaje del molde al lado', () => {
+    const texto = reporte([registro({ lado: 'modelo', naturalidad: 4, concision: 5 })], {
+      conPuntaje: 5,
+      naturalidad: 2.3,
+      concision: 4.8,
+    });
+
+    expect(texto).toMatch(/Naturalidad\s+4,0 de 5\s+\(molde: 2,3\)/);
+  });
+
+  it('sin línea base no inventa el paréntesis', () => {
+    expect(reporte([registro()])).not.toContain('(molde:');
+  });
+});
+
+describe('el reporte: lo que no se midió va aparte', () => {
+  it('con su motivo agrupado y acortado', () => {
+    const texto = reporte([registro(), NO_MEDIDO, NO_MEDIDO]);
+
+    expect(texto).toMatch(/No medidos\s+2/);
+    expect(texto).toContain('2 x 429');
+  });
+
+  it('cuando se midió todo, la sección no está', () => {
+    expect(reporte([registro()])).not.toContain('No medidos');
+  });
+
+  it('los no medidos no cuentan como fallas del agente', () => {
+    const texto = reporte([registro(), NO_MEDIDO]);
+
+    expect(texto).toMatch(/Fidelidad\s+1\/1 ok, 0 fallas/);
+  });
+});
+
+describe('el reporte: los casos fallados, que es para lo que se lee', () => {
+  it('lista el caso con su lado y lo que no tenía respaldo', () => {
+    const texto = reporte([registro(), SIN_RESPALDO]);
+
+    expect(texto).toContain('atajo-molde');
+    expect(texto).toContain('$17.000');
+  });
+
+  it('de una falla de puntaje muestra los dos números y el porqué', () => {
+    const texto = reporte([
+      registro({ naturalidad: 2, concision: 5, porque: 'suena a formulario', veredicto: 'falla' }),
+    ]);
+
+    expect(texto).toContain('suena a formulario');
+    expect(texto).toMatch(/naturalidad 2/);
+  });
+
+  it('sin fallas no hay sección de fallas', () => {
+    expect(reporte([registro()])).not.toMatch(/que fallaron/);
+  });
+});
+
+describe('los tres códigos de salida (DT-9)', () => {
+  it('0 cuando corrió y pasó', () => {
+    expect(codigo([registro(), registro()])).toBe(0);
+  });
+
+  it('1 con una sola falla de fidelidad, aunque todo lo demás esté bien', () => {
+    expect(codigo([registro(), registro(), SIN_RESPALDO])).toBe(1);
+  });
+
+  it('2 sin corpus: un corpus vacío no es una corrida que pasó', () => {
+    expect(codigo([])).toBe(2);
+  });
+
+  it('2 cuando no se pudo medir ni un caso', () => {
+    expect(codigo([NO_MEDIDO, NO_MEDIDO])).toBe(2);
+  });
+
+  it('0 con algunos no medidos, si lo que se midió pasó', () => {
+    expect(codigo([registro(), NO_MEDIDO])).toBe(0);
+  });
+
+  it('1 cuando el tono bajó de la línea base', () => {
+    const contra = { conPuntaje: 5, naturalidad: 4.5, concision: 5 };
+
+    expect(codigo([registro({ naturalidad: 4, concision: 5 })], contra)).toBe(1);
+  });
+
+  it('0 cuando empató con la línea base', () => {
+    const contra = { conPuntaje: 5, naturalidad: 4, concision: 5 };
+
+    expect(codigo([registro({ naturalidad: 4, concision: 5 })], contra)).toBe(0);
+  });
+
+  it('0 cuando la superó', () => {
+    const contra = { conPuntaje: 5, naturalidad: 2.3, concision: 4.8 };
+
+    expect(codigo([registro({ naturalidad: 5, concision: 5 })], contra)).toBe(0);
+  });
+
+  it('la concisión sola también alcanza para bajar', () => {
+    const contra = { conPuntaje: 5, naturalidad: 4, concision: 5 };
+
+    expect(codigo([registro({ naturalidad: 4, concision: 4 })], contra)).toBe(1);
+  });
+
+  it('una falla de fidelidad manda sobre la comparación: 1 aunque el tono haya subido', () => {
+    const contra = { conPuntaje: 5, naturalidad: 1, concision: 1 };
+
+    expect(codigo([SIN_RESPALDO], contra)).toBe(1);
+  });
+
+  it('2 cuando hay línea base pero la corrida no dejó ni un puntaje con que comparar', () => {
+    const sinPuntaje = registro({
+      naturalidad: null,
+      concision: null,
+      veredicto: 'falla',
+      porque: null,
+    });
+    const contra = { conPuntaje: 5, naturalidad: 4, concision: 5 };
+
+    expect(codigo([sinPuntaje], contra)).toBe(2);
+  });
+
+  it('un código que no sea 0, 1 o 2 no existe', () => {
+    expect([0, 1, 2]).toContain(codigo([registro()]));
+  });
+});

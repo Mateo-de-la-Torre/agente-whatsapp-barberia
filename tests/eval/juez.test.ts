@@ -1,15 +1,23 @@
+import type Anthropic from '@anthropic-ai/sdk';
 import { describe, expect, it, vi } from 'vitest';
-import { ErrorDeClaude } from '../../src/agent/claude.client';
+import { ErrorDeClaude, type MensajesDeClaude } from '../../src/agent/claude.client';
 import {
+  comoLineaBase,
   contarVeredictos,
+  crearJuezDeClaude,
+  crearJuezManiqui,
   juzgar,
+  juzgarElCorpus,
+  leerLineaBase,
   MINIMO_ACEPTABLE,
   parsearVeredicto,
   promptDelJuez,
   type EntradaDelJuez,
+  type GuardiaDeFidelidad,
   type PuertosDelJuez,
   type RegistroDelJuez,
 } from '../../src/eval/juez';
+import { CANTIDAD_DE_SITUACIONES, moldeDeHoy, SITUACIONES } from '../../src/eval/situaciones';
 
 /**
  * El juez: su prompt y el parseo de lo que contesta (R3, spec 007).
@@ -493,5 +501,281 @@ describe('molde contra modelo, que es lo que compara RF-6.5', () => {
     // Que los dos lados se informen aparte no parte la cuenta global: el
     // reporte muestra las tres cosas.
     expect(contarVeredictos(MEZCLA).puntajes.naturalidad).toBe(3.5);
+  });
+});
+
+/**
+ * La corrida sobre el corpus y los dos jueces (R5).
+ *
+ * Acá tampoco se llega a la red: el juez de verdad se prueba contra un doble
+ * del puerto del SDK, igual que `claude.client.test.ts`.
+ */
+
+/** Un guardia que aprueba todo: es lo que hace el molde hasta que exista R16. */
+const GUARDIA_QUE_APRUEBA: GuardiaDeFidelidad = () => ({ veredicto: 'ok', sinRespaldo: [] });
+
+function corridaCon(respuesta: string, fidelidadDe: GuardiaDeFidelidad = GUARDIA_QUE_APRUEBA) {
+  const juez = vi.fn(async (_prompt: string) => respuesta);
+
+  return {
+    juez,
+    puertos: { juez, modeloQueJuzgo: 'claude-sonnet-5-5', fidelidadDe },
+  };
+}
+
+describe('juzgarElCorpus', () => {
+  it('devuelve un registro por situación', async () => {
+    const { puertos } = corridaCon(veredictoDe(4, 4));
+
+    expect(await juzgarElCorpus(SITUACIONES, puertos)).toHaveLength(CANTIDAD_DE_SITUACIONES);
+  });
+
+  it('el caso se nombra con el lado adentro: hoy solo hay moldes', async () => {
+    const { puertos } = corridaCon(veredictoDe(4, 4));
+
+    const registros = await juzgarElCorpus(SITUACIONES, puertos);
+
+    expect(registros.map((registro) => registro.caso)).toEqual(
+      SITUACIONES.map((situacion) => `${situacion.id}-molde`),
+    );
+    expect(registros.every((registro) => registro.lado === 'molde')).toBe(true);
+  });
+
+  it('el molde no lo escribió ningún modelo, y el registro lo dice', async () => {
+    const { puertos } = corridaCon(veredictoDe(4, 4));
+
+    const registros = await juzgarElCorpus(SITUACIONES, puertos);
+
+    expect(registros.every((registro) => registro.modeloQueRedacto === null)).toBe(true);
+  });
+
+  it('el texto y los hechos salen de `moldeDeHoy` y no de una copia', async () => {
+    const { puertos } = corridaCon(veredictoDe(4, 4));
+
+    const registros = await juzgarElCorpus(SITUACIONES, puertos);
+
+    for (const [i, situacion] of SITUACIONES.entries()) {
+      expect(registros[i].texto).toBe(moldeDeHoy(situacion).texto);
+    }
+  });
+
+  it('el prompt que recibe el juez lleva el texto de ese caso', async () => {
+    const { juez, puertos } = corridaCon(veredictoDe(4, 4));
+
+    await juzgarElCorpus(SITUACIONES, puertos);
+
+    expect(juez).toHaveBeenCalledTimes(CANTIDAD_DE_SITUACIONES);
+    expect(juez.mock.calls[0][0]).toContain(moldeDeHoy(SITUACIONES[0]).texto);
+  });
+
+  it('avisa caso por caso mientras corre, en orden', async () => {
+    const { puertos } = corridaCon(veredictoDe(4, 4));
+    const avisos: string[] = [];
+
+    await juzgarElCorpus(SITUACIONES, {
+      ...puertos,
+      avisar: (registro, hechos, total) => avisos.push(`${hechos}/${total} ${registro.caso}`),
+    });
+
+    expect(avisos[0]).toBe(`1/${CANTIDAD_DE_SITUACIONES} ${SITUACIONES[0].id}-molde`);
+    expect(avisos).toHaveLength(CANTIDAD_DE_SITUACIONES);
+  });
+
+  it('la fidelidad entra por el puerto: un guardia que rechaza reprueba el caso', async () => {
+    const { puertos } = corridaCon(veredictoDe(5, 5), () => ({
+      veredicto: 'falla',
+      sinRespaldo: ['$17.000'],
+    }));
+
+    const registros = await juzgarElCorpus(SITUACIONES, puertos);
+
+    expect(registros.every((registro) => registro.veredicto === 'falla')).toBe(true);
+  });
+
+  it('el guardia ve el texto y los hechos del caso, que es lo que R16 va a necesitar', async () => {
+    const vistos: Array<string> = [];
+    const { puertos } = corridaCon(veredictoDe(4, 4), (texto) => {
+      vistos.push(texto);
+
+      return { veredicto: 'ok', sinRespaldo: [] };
+    });
+
+    await juzgarElCorpus(SITUACIONES, puertos);
+
+    expect(vistos).toEqual(SITUACIONES.map((situacion) => moldeDeHoy(situacion).texto));
+  });
+
+  it('un corpus filtrado a nada no es una corrida: devuelve cero registros', async () => {
+    const { juez, puertos } = corridaCon(veredictoDe(4, 4));
+
+    expect(await juzgarElCorpus([], puertos)).toEqual([]);
+    expect(juez).not.toHaveBeenCalled();
+  });
+
+  it('un juez trabado no reprueba el corpus entero: cae a no medido', async () => {
+    const juez = async () => {
+      throw new ErrorDeClaude('429');
+    };
+
+    const registros = await juzgarElCorpus(SITUACIONES, {
+      juez,
+      modeloQueJuzgo: 'claude-sonnet-5-5',
+      fidelidadDe: GUARDIA_QUE_APRUEBA,
+    });
+
+    expect(registros.every((registro) => registro.veredicto === 'no_medido')).toBe(true);
+  });
+});
+
+describe('el maniquí, que es el modo por omisión (DT-8)', () => {
+  it('contesta un veredicto que se parsea: es lo que prueba la plomería', async () => {
+    const parseo = parsearVeredicto(await crearJuezManiqui()('cualquier prompt'));
+
+    expect(parseo.ok).toBe(true);
+  });
+
+  it('y dice en el porqué que no juzga nada, para que el número no se lea como medido', async () => {
+    const contestado = await crearJuezManiqui()('cualquier prompt');
+
+    expect(contestado).toContain('maniquí');
+  });
+
+  it('contesta siempre lo mismo, sin importar el prompt', async () => {
+    const maniqui = crearJuezManiqui();
+
+    expect(await maniqui('un prompt')).toBe(await maniqui('otro prompt'));
+  });
+
+  it('su puntaje es el mínimo aceptable: no regala un aprobado alto', async () => {
+    const parseo = parsearVeredicto(await crearJuezManiqui()('un prompt'));
+
+    expect(parseo.ok && parseo.veredicto.naturalidad).toBe(MINIMO_ACEPTABLE);
+  });
+});
+
+describe('el juez de verdad, contra un doble del SDK', () => {
+  const respuestaDelSdk = (content: unknown[]) =>
+    ({
+      id: 'msg_de_prueba',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-sonnet-5-5',
+      content,
+      stop_reason: 'end_turn',
+      stop_sequence: null,
+      usage: { input_tokens: 900, output_tokens: 30 },
+    }) as unknown as Anthropic.Message;
+
+  const bloque = (texto: string) => ({ type: 'text', text: texto, citations: null });
+
+  function sdkQueContesta(content: unknown[]) {
+    const create = vi.fn(async (_parametros: Anthropic.MessageCreateParamsNonStreaming) =>
+      respuestaDelSdk(content),
+    );
+
+    return {
+      mensajes: { create } as unknown as MensajesDeClaude,
+      pedido: () => create.mock.calls[0][0],
+    };
+  }
+
+  it('devuelve el texto que contestó el modelo', async () => {
+    const { mensajes } = sdkQueContesta([bloque(veredictoDe(5, 4))]);
+
+    const contestado = await crearJuezDeClaude({ mensajes, modelo: 'claude-sonnet-5-5' })('hola');
+
+    expect(parsearVeredicto(contestado).ok).toBe(true);
+  });
+
+  it('junta los bloques de texto: un modelo puede partir la respuesta en dos', async () => {
+    const { mensajes } = sdkQueContesta([
+      bloque('{"naturalidad": 4,'),
+      bloque(' "concision": 4, "porque": "ok"}'),
+    ]);
+
+    const contestado = await crearJuezDeClaude({ mensajes, modelo: 'claude-sonnet-5-5' })('hola');
+
+    expect(parsearVeredicto(contestado).ok).toBe(true);
+  });
+
+  it('juzga con el modelo que se le dio, que nunca es el que redacta (D12)', async () => {
+    const { mensajes, pedido } = sdkQueContesta([bloque(veredictoDe(4, 4))]);
+
+    await crearJuezDeClaude({ mensajes, modelo: 'claude-sonnet-5-5' })('hola');
+
+    expect(pedido().model).toBe('claude-sonnet-5-5');
+  });
+
+  it('manda el prompt como un mensaje del usuario y nada más', async () => {
+    const { mensajes, pedido } = sdkQueContesta([bloque(veredictoDe(4, 4))]);
+
+    await crearJuezDeClaude({ mensajes, modelo: 'claude-sonnet-5-5' })('el prompt del juez');
+
+    expect(pedido().messages).toEqual([{ role: 'user', content: 'el prompt del juez' }]);
+  });
+
+  it('no le pasa ni una herramienta: el juez no ejecuta nada', async () => {
+    const { mensajes, pedido } = sdkQueContesta([bloque(veredictoDe(4, 4))]);
+
+    await crearJuezDeClaude({ mensajes, modelo: 'claude-sonnet-5-5' })('hola');
+
+    expect(pedido().tools).toBeUndefined();
+  });
+
+  it('una respuesta sin texto tira, y `juzgar` la convierte en no medido', async () => {
+    const { mensajes } = sdkQueContesta([]);
+    const juez = crearJuezDeClaude({ mensajes, modelo: 'claude-sonnet-5-5' });
+
+    await expect(juez('hola')).rejects.toThrow(ErrorDeClaude);
+
+    const registro = await juzgar(ENTRADA, { juez, modeloQueJuzgo: 'claude-sonnet-5-5' });
+
+    expect(registro.veredicto).toBe('no_medido');
+  });
+});
+
+describe('la línea base guardada y vuelta a leer', () => {
+  const REGISTROS = [registro({ lado: 'molde', naturalidad: 2, concision: 4 })];
+
+  it('lo que se guarda se vuelve a leer igual', () => {
+    const leida = leerLineaBase(comoLineaBase(REGISTROS));
+
+    expect(leida.ok && leida.registros).toEqual(REGISTROS);
+  });
+
+  it('el archivo termina en salto de línea, como todo lo que escribe este repo', () => {
+    expect(comoLineaBase(REGISTROS).endsWith('\n')).toBe(true);
+  });
+
+  it('un archivo que no es JSON no se confía', () => {
+    expect(leerLineaBase('{no es json')).toEqual({
+      ok: false,
+      motivo: expect.stringContaining('JSON'),
+    });
+  });
+
+  it('una lista vacía no es una línea base', () => {
+    expect(leerLineaBase('[]').ok).toBe(false);
+  });
+
+  it('un registro al que le falta un campo se rechaza con el campo nombrado', () => {
+    const sinPuntaje = JSON.stringify([{ ...registro(), naturalidad: undefined }]);
+    const leida = leerLineaBase(sinPuntaje);
+
+    expect(leida.ok).toBe(false);
+    expect(leida.ok === false && leida.motivo).toContain('naturalidad');
+  });
+
+  it('un lado que no existe se rechaza: `molde` y `modelo` son los dos que hay', () => {
+    const otroLado = JSON.stringify([{ ...registro(), lado: 'humano' }]);
+
+    expect(leerLineaBase(otroLado).ok).toBe(false);
+  });
+
+  it('la línea base sirve para comparar: de ella sale el puntaje del molde', () => {
+    const leida = leerLineaBase(comoLineaBase(REGISTROS));
+    const puntajes = contarVeredictos(leida.ok ? leida.registros : []).porLado.molde;
+
+    expect(puntajes).toEqual({ conPuntaje: 1, naturalidad: 2, concision: 4 });
   });
 });

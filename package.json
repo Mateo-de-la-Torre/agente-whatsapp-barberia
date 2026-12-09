@@ -21,6 +21,7 @@
     "prisma:seed": "prisma db seed",
     "simular": "tsx src/simulador/cli.ts",
     "exportar": "tsx src/export/cli.ts",
+    "juez": "tsx src/eval/juez.cli.ts",
     "calendario:verificar": "tsx src/calendar/verificar.cli.ts",
     "calendario:espiar": "tsx src/calendar/espiar.cli.ts",
     "calendario:ids": "tsx src/calendar/ids.cli.ts"

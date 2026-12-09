@@ -163,10 +163,21 @@ export interface PuertosDelAgente {
  */
 const PREFIJO_TOOL_USE = 'toolu_hist_';
 
-export function crearClienteDelSdk(opciones: { apiKey: string }): MensajesDeClaude {
+/**
+ * El `timeoutMs` es opcional y existe por un solo caso: el juez de la spec 007.
+ * Los 8 s de arriba son el presupuesto del **ciclo del cliente** —RNF-1 da 10 s
+ * para todo—, y el juez corre fuera de ese camino, contra un modelo más grande
+ * y sin nadie esperando en un chat. Dejarle los 8 s sería una corrida que gasta
+ * tokens y mide `no_medido` por timeout. El valor por omisión no se mueve: el
+ * servidor y el simulador siguen con el de siempre.
+ */
+export function crearClienteDelSdk(opciones: {
+  apiKey: string;
+  timeoutMs?: number;
+}): MensajesDeClaude {
   return new Anthropic({
     apiKey: opciones.apiKey,
-    timeout: TIMEOUT_MILISEGUNDOS,
+    timeout: opciones.timeoutMs ?? TIMEOUT_MILISEGUNDOS,
     maxRetries: REINTENTOS,
   }).messages;
 }
