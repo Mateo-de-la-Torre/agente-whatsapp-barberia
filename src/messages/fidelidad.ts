@@ -100,7 +100,7 @@ import type { DatosDeLaLlamada } from './datos-de-la-salida';
  *
  * Es `Fidelidad` de `src/eval/juez.ts` **sin importarla**: `src/messages/` no
  * depende de `src/eval/`, y la compatibilidad la cumple por estructura. Eso es
- * lo que le permite a R17 cambiar una línea del CLI —la que hoy aprueba todo
+ * lo que le permitió a R17 cambiar una línea del CLI —la que aprobaba todo
  * porque *"el molde es correcto por construcción"*— y nada más.
  * `tests/messages/fidelidad.test.ts` tiene el test que ata las dos formas.
  */

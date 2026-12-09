@@ -33,7 +33,7 @@ import { moldeDeHoy, type SituacionMedida } from './situaciones';
  * red. Lo que gasta tokens es el CLI con `--claude` (R5), y se avisa antes.
  */
 
-/** Lo que el guardia decidió sobre las cifras del texto (R16 lo va a llenar). */
+/** Lo que el guardia decidió sobre las cifras del texto (`fidelidad.ts`, R16). */
 export interface Fidelidad {
   veredicto: 'ok' | 'falla';
   /** Las afirmaciones del texto que no estaban en los hechos. */
@@ -490,12 +490,16 @@ export function crearJuezManiqui(): Juez {
 /**
  * El guardia de fidelidad: `texto × hechos → ok | falla`.
  *
- * Es la firma que va a tener `src/messages/fidelidad.ts` (R16). Hasta que
- * exista, el CLI le pasa el que aprueba todo, y eso **no es una trampa**: los
- * moldes de hoy son correctos por construcción (DT-6), así que el único lado
- * que este puerto puede reprobar es el del modelo, que todavía no existe.
- * Entra por parámetro para que el día que R16 exista no haya que tocar la
- * corrida, y para que un test pueda provocar la falla sin la red.
+ * Es la firma de `fidelidad` en `src/messages/fidelidad.ts` (R16), y desde R17
+ * el CLI le pasa esa función. Antes le pasaba una que aprobaba todo, y eso no
+ * era una trampa: los moldes de hoy son correctos por construcción (DT-6), así
+ * que el único lado que este puerto podía reprobar era el del modelo, que
+ * todavía no existe. El cero de fallas de la línea base de R6 viene de esa
+ * época y por eso era tautológico.
+ *
+ * Sigue entrando **por parámetro** y no importado acá: es lo que le permite a
+ * un test provocar la falla sin la red, y lo que mantuvo esta corrida sin
+ * tocar cuando el guardia apareció.
  */
 export type GuardiaDeFidelidad = (texto: string, hechos: DatosDeLaLlamada | undefined) => Fidelidad;
 

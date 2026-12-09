@@ -7,6 +7,7 @@ import 'dotenv/config';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { crearClienteDelSdk } from '../agent/claude.client';
+import { fidelidad } from '../messages/fidelidad';
 import { leerEnvClaude } from '../config/env.claude';
 import { contandoTokens, type UsoDeTokens } from './correr';
 import {
@@ -17,7 +18,6 @@ import {
   juzgarElCorpus,
   leerLineaBase,
   TIMEOUT_DEL_JUEZ_MILISEGUNDOS,
-  type Fidelidad,
   type LecturaDeLaLineaBase,
   type PuertosDelJuez,
   type PuntajesPromediados,
@@ -51,20 +51,6 @@ import { SITUACIONES, type SituacionMedida } from './situaciones';
  * pudo medir. Es lo que le permite a un script distinguir *"el agente inventó
  * un precio"* de *"la API no contestó"*.
  */
-
-/**
- * La fidelidad de los moldes, hasta que exista el guardia de R16.
- *
- * No es una trampa y no se esconde: los moldes de hoy son correctos **por
- * construcción** —los escribió `compose.ts` a partir de los mismos hechos, que
- * es el argumento de DT-6— así que lo único que este puerto podría reprobar es
- * el lado del modelo, que todavía no existe. El día que R16 exista, se cambia
- * esta línea y nada más.
- */
-const EL_MOLDE_ES_CORRECTO_POR_CONSTRUCCION = (): Fidelidad => ({
-  veredicto: 'ok',
-  sinRespaldo: [],
-});
 
 async function main(): Promise<void> {
   const leido = interpretarArgumentos(process.argv.slice(2));
@@ -108,7 +94,12 @@ async function main(): Promise<void> {
 
   const registros = await juzgarElCorpus(situaciones, {
     ...puertos,
-    fidelidadDe: EL_MOLDE_ES_CORRECTO_POR_CONSTRUCCION,
+    // El guardia de verdad desde R17. Hasta R16 este puerto aprobaba todo
+    // —los moldes son correctos por construcción, DT-6— y ese cero de fallas
+    // era tautológico. Ahora la columna de fidelidad del reporte es un dato: la
+    // tasa de falsos positivos está medida en
+    // `tests/messages/fidelidad.falsos-positivos.test.ts`.
+    fidelidadDe: fidelidad,
     // En modo `--json` no se escribe nada más en `stdout`: ahí la salida la
     // lee un script, y una línea de progreso en el medio la rompe.
     avisar: humano

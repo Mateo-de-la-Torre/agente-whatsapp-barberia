@@ -66,9 +66,10 @@ export function enPesos(precio: number): string {
  * fila de lista de WhatsApp tiene tope duro de caracteres—. El sexto, el
  * catálogo de un servicio solo, dice *"dura 40 minutos"* en medio de una
  * oración, porque ahí "min" se lee mal. Son dos formas, y esta función fija la
- * que viaja en los hechos: **R16 tiene que aceptar las dos** o va a rechazar un
- * texto correcto. No se unificaron porque unificar era cambiarle el texto a un
- * caso medido del corpus.
+ * que viaja en los hechos. El guardia **acepta las dos** desde R16, que es lo
+ * que tenía que pasar para no rechazar un texto correcto, y R17 lo midió: la
+ * forma de la oración no genera ni un falso positivo. No se unificaron porque
+ * unificar era cambiarle el texto a un caso medido del corpus.
  */
 export function duracionTexto(duracionMin: number): string {
   return `${duracionMin} min`;
