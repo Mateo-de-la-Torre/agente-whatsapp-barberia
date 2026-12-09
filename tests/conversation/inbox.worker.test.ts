@@ -12,6 +12,7 @@ import {
 } from '../../src/conversation/inbox.worker';
 import { cerrarColaBandeja, encolar, VENTANA_JUNTAR_MS } from '../../src/conversation/inbox.queue';
 import {
+  agregarDelCliente,
   agregarLlamada,
   leerHistorial,
   type EntradaDelHistorial,
@@ -82,7 +83,10 @@ function puertos(correrCiclo = cicloFalso()): PuertosDeLaBandeja {
 
 async function limpiar() {
   const claves = await redis.keys(`*${PREFIJO}*`);
-  const mensajes = await redis.keys('msg:wamid.w*');
+  const mensajes = [
+    ...(await redis.keys('msg:wamid.w*')),
+    ...(await redis.keys('recibido:wamid.w*')),
+  ];
   const cola = await redis.keys('bull:bandeja:*');
   if (claves.length > 0) await redis.del(...claves);
   if (mensajes.length > 0) await redis.del(...mensajes);
@@ -632,37 +636,28 @@ describe('inbox.worker.ts', () => {
   });
 
   /**
-   * El caso de RF-5 de la spec 007, reproducido (R7, RF-5.2).
+   * El orden del historial (R8, RF-5.1). El arreglo del caso que R7 reprodujo.
    *
-   * Es la condición que puso la 002 y que la 007 no relaja: **antes de tocar el
-   * orden del historial hay que reproducir el caso con el historial a la
-   * vista**. Esto es eso, y nada más: no arregla nada. Arreglarlo es R8, y
-   * **cuál de los dos lados se mueve lo decide lo que se ve acá**.
+   * **Qué se movió, de los dos lados posibles:** el mensaje del cliente lo
+   * escribe **el ciclo** y no el webhook. El webhook se queda con lo que no
+   * puede esperar —reservar el `waMessageId` contra el reintento de Meta, y
+   * anotar el pendiente, porque a Meta hay que contestarle 200 antes de
+   * trabajar (D4)— y el texto viaja **en el pendiente** hasta que
+   * `procesarBandeja` lo anota, adentro del lock y justo antes del ciclo.
    *
-   * La carrera, que no es una hipótesis sino lo que hace el código de hoy:
-   *
-   * 1. Llega *"a las 5"*. El webhook lo anota en el historial **al recibirlo**
-   *    (`anotarEnBandeja` → `agregarDelCliente`), porque a Meta hay que
-   *    contestarle 200 antes de trabajar (D4).
-   * 2. El job toma el lock y corre el ciclo. El ciclo lee el historial, llama a
-   *    Claude y ejecuta: eso tarda segundos.
-   * 3. **En el medio** llega *"mejor a las 6"*. El webhook no espera a nadie:
-   *    lo anota igual, y queda detrás del *"a las 5"*.
-   * 4. El ciclo termina y anota su llamada (`agregarLlamada`, el último paso de
-   *    `orchestrator.ts`), que cae **al final de la lista**.
-   *
-   * Resultado: la respuesta al *"a las 5"* figura **después** del *"mejor a las
-   * 6"*, así que para el modelo el pedido nuevo del cliente ya está atendido.
-   * Es exactamente lo que dice el requisito, y es la precondición de RF-3: una
-   * segunda vuelta que redacta sobre esto sale cálida y sobre el tema
-   * equivocado, con más autoridad que un molde porque suena a persona.
+   * **Por qué ahí y no ordenando al leer:** R7 dejó medido que la lista ya está
+   * en orden cronológico, así que ordenar por `en` es un no-op. El desorden era
+   * **conversacional**, y lo producía que el historial tuviera **dos
+   * escritores** —el webhook y el ciclo— sin nada que los coordinara. Ahora hay
+   * uno solo y escribe adentro del lock: RF-5.1 no se mantiene con cuidado, se
+   * cumple por construcción.
    *
    * El ciclo es un doble, pero **no un doble cualquiera**: hace las dos cosas
    * que el orquestador hace de verdad y en el mismo orden —lee el historial al
    * empezar, anota la llamada al terminar—. Lo que se prueba es el código de
    * producción de `bandeja.ts`, `historial.ts` y `procesarBandeja`.
    */
-  describe('el orden del historial: el caso de RF-5 de la 007, reproducido', () => {
+  describe('el orden del historial: RF-5.1 de la 007', () => {
     const PRIMERO = 'a las 5';
     const SEGUNDO = 'mejor a las 6';
     const RESPUESTA_AL_PRIMERO = 'herramienta: buscar_disponibilidad (sobre las 17:00)';
@@ -678,7 +673,7 @@ describe('inbox.worker.ts', () => {
      * Un ciclo con la forma del de verdad: lee el historial al empezar, tarda, y
      * anota su llamada al terminar. Lo que pase en el medio lo pone cada test.
      */
-    function cicloQueTarda(mientrasTanto: () => Promise<void>) {
+    function cicloQueTarda(mientrasTanto: () => Promise<void>, texto = 'sobre las 17:00') {
       return vi.fn<PuertosDeLaBandeja['correrCiclo']>(async (c) => {
         await leerHistorial(c);
         await mientrasTanto();
@@ -686,14 +681,21 @@ describe('inbox.worker.ts', () => {
           funcion: 'buscar_disponibilidad',
           argumentos: { fecha: '2026-12-10' },
           resultado: 'ok',
-          texto: 'sobre las 17:00',
+          texto,
         });
       });
     }
 
-    async function atender(mientrasTanto: () => Promise<void>): Promise<void> {
+    /** Atiende una vez y devuelve el ciclo, para poder ver con qué lo llamaron. */
+    async function atender(mientrasTanto: () => Promise<void>, texto?: string) {
+      const ciclo = cicloQueTarda(mientrasTanto, texto);
       await comoSiYaHubieraEsperado();
-      await procesarBandeja(clave(), puertos(cicloQueTarda(mientrasTanto)));
+      await procesarBandeja(clave(), puertos(ciclo));
+      return ciclo;
+    }
+
+    async function nadie(): Promise<void> {
+      /* nadie escribe mientras el ciclo corre */
     }
 
     /** El historial tal como quedó, una línea por entrada. */
@@ -701,82 +703,92 @@ describe('inbox.worker.ts', () => {
       return (await leerHistorial(clave())).mensajes.map(describir);
     }
 
-    prueba('la respuesta al primer mensaje queda detrás del segundo', async () => {
+    prueba('la respuesta al primer mensaje no queda detrás del segundo', async () => {
       await anotarEnBandeja(clave(), texto('wamid.wrf5a', PRIMERO));
 
       await atender(async () => {
-        // El cliente escribe mientras el ciclo corre. Esto es la carrera.
+        // El cliente escribe mientras el ciclo corre. Esto es la carrera que R7
+        // reprodujo, y la que acá ya no desordena nada.
         await anotarEnBandeja(clave(), texto('wamid.wrf5b', SEGUNDO));
       });
 
-      // Lo que sale hoy. El pedido nuevo del cliente queda **antes** de la
-      // respuesta al anterior, así que leído de arriba abajo dice que a "mejor
-      // a las 6" ya le contestamos "sobre las 17:00".
+      // **Este es RF-5.1**, y sale más fuerte de lo que el requisito pedía: el
+      // "mejor a las 6" no está **todavía**. Entró al pendiente y entra al
+      // historial recién cuando lo atiende su propio ciclo, que es el test que
+      // sigue. O sea que no hay un instante en el que una respuesta nuestra
+      // figure detrás de un pedido que no contestó, porque el pedido que no
+      // contestó ni siquiera está escrito.
+      expect(await comoQuedo()).toEqual([`cliente: ${PRIMERO}`, RESPUESTA_AL_PRIMERO]);
+      expect((await leerPendientes(clave())).map((p) => p.texto)).toEqual([SEGUNDO]);
+    });
+
+    prueba('y el orden que RF-5.1 exige es el que termina quedando', async () => {
+      await anotarEnBandeja(clave(), texto('wamid.wrf5s', PRIMERO));
+      await atender(async () => {
+        await anotarEnBandeja(clave(), texto('wamid.wrf5t', SEGUNDO));
+      });
+
+      // El job del segundo mensaje. Esta es la afirmación que R7 dejó escrita
+      // como negación —`not.toEqual`— para que se diera vuelta acá.
+      await atender(nadie, 'sobre las 18:00');
+
+      // Un bloque por ciclo: pedido, respuesta, pedido, respuesta. Cada
+      // respuesta está detrás del pedido que contestó y ninguna figura detrás
+      // de un pedido que no contestó, que es el requisito palabra por palabra.
       expect(await comoQuedo()).toEqual([
         `cliente: ${PRIMERO}`,
-        `cliente: ${SEGUNDO}`,
         RESPUESTA_AL_PRIMERO,
+        `cliente: ${SEGUNDO}`,
+        'herramienta: buscar_disponibilidad (sobre las 18:00)',
       ]);
     });
 
-    prueba('y ese orden es el que RF-5.1 prohíbe, escrito al lado', async () => {
-      await anotarEnBandeja(clave(), texto('wamid.wrf5c', PRIMERO));
+    prueba('una ráfaga de tres queda junta y la respuesta detrás de las tres', async () => {
+      // La ráfaga y la carrera son el mismo requisito mirado de dos lados: tres
+      // mensajes seguidos son **un** bloque, porque un solo ciclo los atiende.
+      await anotarEnBandeja(clave(), texto('wamid.wrf5j', 'hola'));
+      await anotarEnBandeja(clave(), texto('wamid.wrf5k', 'quería un turno'));
+      await anotarEnBandeja(clave(), texto('wamid.wrf5l', PRIMERO));
 
-      await atender(async () => {
-        await anotarEnBandeja(clave(), texto('wamid.wrf5d', SEGUNDO));
-      });
+      await atender(nadie);
 
-      // El orden que RF-5.1 va a exigir, escrito acá para que R8 lo tenga a
-      // mano: **esta negación es la que se da vuelta cuando el orden se
-      // arregle**, y es la que pone este test en rojo el día que pase. Que hoy
-      // pase es el hallazgo, no el objetivo.
-      expect(await comoQuedo()).not.toEqual([
+      expect(await comoQuedo()).toEqual([
+        'cliente: hola',
+        'cliente: quería un turno',
         `cliente: ${PRIMERO}`,
         RESPUESTA_AL_PRIMERO,
-        `cliente: ${SEGUNDO}`,
       ]);
     });
 
-    prueba('sin el mensaje en el medio el orden sale bien: la causa es la carrera', async () => {
-      await anotarEnBandeja(clave(), texto('wamid.wrf5e', PRIMERO));
+    prueba('el ciclo ve el mensaje que lo despertó', async () => {
+      // **Lo que no se puede perder al mover el lado que escribe.** El ciclo
+      // lee el historial para armar el contexto: si el mensaje se anotara
+      // después, el agente contestaría sin saber qué le dijeron.
+      await anotarEnBandeja(clave(), texto('wamid.wrf5m', PRIMERO));
 
-      await atender(async () => {
-        /* nadie escribe mientras el ciclo corre */
-      });
+      let loQueVioElCiclo: string[] = [];
+      await comoSiYaHubieraEsperado();
+      await procesarBandeja(
+        clave(),
+        puertos(
+          vi.fn<PuertosDeLaBandeja['correrCiclo']>(async (c) => {
+            loQueVioElCiclo = (await leerHistorial(c)).mensajes.map(describir);
+          }),
+        ),
+      );
 
-      // Esto es lo que descarta que sea un problema general de orden: el mismo
-      // ciclo, el mismo historial y la misma escritura al final salen bien. Lo
-      // único que cambia es que nadie escribió en el medio.
-      expect(await comoQuedo()).toEqual([`cliente: ${PRIMERO}`, RESPUESTA_AL_PRIMERO]);
+      expect(loQueVioElCiclo).toEqual([`cliente: ${PRIMERO}`]);
     });
 
-    prueba('las horas están bien: ordenar por hora no arregla nada', async () => {
-      await anotarEnBandeja(clave(), texto('wamid.wrf5f', PRIMERO));
-
-      await atender(async () => {
-        await anotarEnBandeja(clave(), texto('wamid.wrf5g', SEGUNDO));
-      });
-
-      const horas = (await leerHistorial(clave())).mensajes.map((entrada) => entrada.en);
-
-      // La lista **ya está** en orden cronológico: el "mejor a las 6" entró de
-      // verdad antes de que el ciclo terminara. O sea que el `en` de cada
-      // entrada no está mal y ordenar por él es un no-op. El desorden no es
-      // cronológico, es **conversacional**, y esto es lo que descarta el
-      // arreglo barato de ordenar al leer.
-      expect([...horas].sort((a, b) => a - b)).toEqual(horas);
-    });
-
-    prueba('el ciclo siguiente lee el historial desordenado: es lo que ve el modelo', async () => {
+    prueba('el ciclo siguiente lee el historial en orden: es lo que ve el modelo', async () => {
       await anotarEnBandeja(clave(), texto('wamid.wrf5h', PRIMERO));
       await atender(async () => {
         await anotarEnBandeja(clave(), texto('wamid.wrf5i', SEGUNDO));
       });
 
-      // El job del segundo mensaje. Lo que su ciclo lee es lo que se le manda a
-      // Claude como contexto (`orchestrator.ts` llama a `leerHistorial` y lo
-      // pasa tal cual), así que esto es el historial **a la vista**, que es lo
-      // que RF-5.2 pide.
+      // Lo que su ciclo lee es lo que se le manda a Claude como contexto
+      // (`orchestrator.ts` llama a `leerHistorial` y lo pasa tal cual), así que
+      // esto es el historial **a la vista**: es RF-5.1 donde importa.
       let loQueVioElModelo: string[] = [];
       await comoSiYaHubieraEsperado();
       await procesarBandeja(
@@ -790,9 +802,147 @@ describe('inbox.worker.ts', () => {
 
       expect(loQueVioElModelo).toEqual([
         `cliente: ${PRIMERO}`,
-        `cliente: ${SEGUNDO}`,
         RESPUESTA_AL_PRIMERO,
+        `cliente: ${SEGUNDO}`,
       ]);
+    });
+
+    prueba('sin nadie escribiendo en el medio también sale en orden', async () => {
+      await anotarEnBandeja(clave(), texto('wamid.wrf5e', PRIMERO));
+
+      await atender(nadie);
+
+      expect(await comoQuedo()).toEqual([`cliente: ${PRIMERO}`, RESPUESTA_AL_PRIMERO]);
+    });
+
+    prueba('las horas siguen en orden: el arreglo no rompió la cronología', async () => {
+      await anotarEnBandeja(clave(), texto('wamid.wrf5f', PRIMERO));
+
+      await atender(async () => {
+        await anotarEnBandeja(clave(), texto('wamid.wrf5g', SEGUNDO));
+      });
+
+      const horas = (await leerHistorial(clave())).mensajes.map((entrada) => entrada.en);
+
+      // R7 midió que la lista **ya estaba** en orden cronológico, y de ahí salió
+      // que ordenar por `en` era un no-op. Mover el lado que escribe podría
+      // haberla dado vuelta —ahora el `cliente` se anota más tarde que antes—,
+      // así que esto es la contracara de ese hallazgo y no una copia.
+      expect([...horas].sort((a, b) => a - b)).toEqual(horas);
+    });
+
+    prueba('un ciclo que explota no deja el mensaje anotado dos veces', async () => {
+      // **El riesgo que trae mover la escritura.** Lo pendiente se borra recién
+      // cuando el ciclo terminó (RNF-2), así que un ciclo que explota deja su
+      // pendiente para el job siguiente. Si la anotación no fuera idempotente,
+      // ese mensaje quedaría dos veces en el historial, y lo que el modelo lee
+      // diría que el cliente escribió dos veces.
+      await anotarEnBandeja(clave(), texto('wamid.wrf5n', PRIMERO));
+      await comoSiYaHubieraEsperado();
+      await expect(
+        procesarBandeja(
+          clave(),
+          puertos(
+            vi.fn<PuertosDeLaBandeja['correrCiclo']>(async () => {
+              throw new Error('el ciclo se cayó');
+            }),
+          ),
+        ),
+      ).rejects.toThrow('el ciclo se cayó');
+
+      // El pendiente sobrevivió, que es lo que RNF-2 pide.
+      expect(await leerPendientes(clave())).toHaveLength(1);
+
+      await atender(nadie);
+
+      expect(await comoQuedo()).toEqual([`cliente: ${PRIMERO}`, RESPUESTA_AL_PRIMERO]);
+    });
+
+    prueba('un pendiente de la versión anterior no se vuelve a anotar', async () => {
+      // **La migración.** Al desplegar esto, los pendientes que ya están en
+      // Redis vienen sin `texto` y sus mensajes **ya están** en el historial,
+      // escritos por el webhook de la versión anterior. Volver a anotarlos los
+      // duplicaría; saltearlos y no contestarlos dejaría a esos clientes
+      // esperando (RNF-2). Se los saltea al anotar y se los atiende igual.
+      const comoEraAntes = {
+        waMessageId: 'wamid.wrf5o',
+        sesionNueva: true,
+        idRespuesta: null,
+        enviadoEn: null,
+        recibidoEn: Date.now() - VENTANA_JUNTAR_MS,
+      };
+      await redis.rpush(`pend:${BARBERIA}:${TELEFONO}`, JSON.stringify(comoEraAntes));
+      await agregarDelCliente(clave(), { texto: PRIMERO, waMessageId: 'wamid.wrf5o' });
+
+      const ciclo = await atender(nadie);
+
+      expect(ciclo).toHaveBeenCalledTimes(1);
+      expect(await comoQuedo()).toEqual([`cliente: ${PRIMERO}`, RESPUESTA_AL_PRIMERO]);
+    });
+
+    prueba('la señal de sesión nueva sobrevive a la mudanza', async () => {
+      // `sesionNueva` salía del alta en el historial, que antes pasaba en el
+      // webhook. Ahora pasa en el ciclo, así que la señal se calcula más tarde
+      // pero mide lo mismo: la conversación no existía antes de este mensaje.
+      // Sin esto, los contadores de RF-6.10 no se resetean nunca.
+      await anotarEnBandeja(clave(), texto('wamid.wrf5p', 'hola'));
+      const primero = await atender(nadie);
+
+      expect(primero.mock.calls[0]?.[1].sesionNueva).toBe(true);
+
+      await anotarEnBandeja(clave(), texto('wamid.wrf5q', PRIMERO));
+      const segundo = await atender(nadie);
+
+      expect(segundo.mock.calls[0]?.[1].sesionNueva).toBe(false);
+    });
+
+    prueba('un pendiente sin texto no inventa una entrada en el historial', async () => {
+      // **El caso que el mutante encontró.** El pendiente de la versión
+      // anterior normalmente queda cubierto por la deduplicación del historial,
+      // porque el código viejo guardaba la entrada y la reserva juntas. Pero el
+      // vencimiento del pendiente **se renueva con cada mensaje nuevo** de la
+      // conversación y el de la reserva no, así que una conversación movida
+      // puede tener un pendiente vivo cuya reserva ya venció. Ahí lo único que
+      // queda es no tener texto: sin eso, se anotaría una entrada del cliente
+      // con un relleno adentro, y el modelo la leería como algo que dijo.
+      await redis.rpush(
+        `pend:${BARBERIA}:${TELEFONO}`,
+        JSON.stringify({
+          waMessageId: 'wamid.wrf5u',
+          sesionNueva: false,
+          idRespuesta: null,
+          enviadoEn: null,
+          recibidoEn: Date.now() - VENTANA_JUNTAR_MS,
+        }),
+      );
+
+      const ciclo = await atender(nadie);
+
+      // Se lo atiende igual —RNF-2: ningún mensaje queda sin respuesta— y del
+      // cliente no queda nada escrito, porque no hay nada que escribir.
+      expect(ciclo).toHaveBeenCalledTimes(1);
+      expect(await comoQuedo()).toEqual([RESPUESTA_AL_PRIMERO]);
+    });
+
+    prueba('la sesión nueva de un pendiente viejo se respeta', async () => {
+      // El otro lado de la migración: un pendiente de la versión anterior no se
+      // anota de nuevo, así que la señal no puede salir del alta. Sale del
+      // campo que ese pendiente trae, que es para lo que viajaba.
+      await redis.rpush(
+        `pend:${BARBERIA}:${TELEFONO}`,
+        JSON.stringify({
+          waMessageId: 'wamid.wrf5r',
+          sesionNueva: true,
+          idRespuesta: null,
+          enviadoEn: null,
+          recibidoEn: Date.now() - VENTANA_JUNTAR_MS,
+        }),
+      );
+      await agregarDelCliente(clave(), { texto: 'hola', waMessageId: 'wamid.wrf5r' });
+
+      const ciclo = await atender(nadie);
+
+      expect(ciclo.mock.calls[0]?.[1].sesionNueva).toBe(true);
     });
   });
 });

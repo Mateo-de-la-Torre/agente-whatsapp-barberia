@@ -48,14 +48,17 @@ export interface OpcionesWebhook {
    */
   buscarBarberia: (phoneNumberId: string) => Promise<BarberiaDelWebhook | null>;
   /**
-   * Guarda el mensaje en la bandeja de esa conversación —historial y pendiente—
-   * y dice si era un duplicado. Es `anotarEnBandeja` de
+   * Deja el mensaje pendiente en esa conversación, con su texto adentro, y dice
+   * si era un duplicado. Es `anotarEnBandeja` de
    * `src/conversation/bandeja.ts`.
    *
    * Va **antes** de encolar, y por dos motivos. Uno: el job dice solo *de quién*
-   * hay algo nuevo, así que si se encolara primero el worker podría leer el
-   * historial antes de que el mensaje esté y no encontrar nada que atender. Dos:
-   * acá se deduplica, y un reintento de Meta no tiene que llegar a la cola.
+   * hay algo nuevo, así que si se encolara primero el worker podría no
+   * encontrar nada que atender. Dos: acá se deduplica, y un reintento de Meta
+   * no tiene que llegar a la cola.
+   *
+   * **No escribe el historial**: eso pasa adentro del lock, al atender
+   * (RF-5.1 de la 007).
    */
   anotar: (
     clave: ClaveConversacion,

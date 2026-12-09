@@ -2,7 +2,12 @@ import { Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { conexionParaCola } from '../db/redis';
 import type { ClaveConversacion } from '../types';
-import { leerPendientes, quitarPendientes, type MensajePendiente } from './bandeja';
+import {
+  anotarEnElHistorial,
+  leerPendientes,
+  quitarPendientes,
+  type MensajePendiente,
+} from './bandeja';
 import { NOMBRE_COLA_BANDEJA, VENTANA_JUNTAR_MS, type JobBandeja } from './inbox.queue';
 import { conLock } from './lock';
 
@@ -134,10 +139,22 @@ export async function procesarBandeja(
     const pendientes = await leerPendientes(clave);
     if (pendientes.length === 0) return { estado: 'sin_pendientes' };
 
+    // **Acá se escribe el historial, y es lo que arregla RF-5.1.** Adentro del
+    // lock y antes del ciclo: adentro, para que el webhook no pueda meter un
+    // mensaje entre la respuesta y el pedido que contestó —que es el desorden
+    // que R7 reprodujo—; antes, porque el ciclo lee el historial para armar el
+    // contexto. El webhook solo deja el texto en el pendiente.
+    const anotados = await anotarEnElHistorial(clave, pendientes);
+
     // Alcanza con que **uno** de los mensajes juntados haya arrancado la sesión:
     // en una ráfaga la arranca el primero y los demás ya la encuentran abierta,
     // y mirar solo el último dejaría los contadores sin resetear nunca (RF-6.10).
-    const sesionNueva = pendientes.some((pendiente) => pendiente.sesionNueva);
+    //
+    // Sale del alta, que es quien lo sabe. El campo del pendiente es el camino
+    // de antes y sigue mirándose por los pendientes de la versión anterior, que
+    // ya están anotados y por eso no pueden anunciar nada al escribir.
+    const sesionNueva =
+      anotados.sesionNueva || pendientes.some((pendiente) => pendiente.sesionNueva === true);
 
     // **El último pendiente, no el primero**, y es una regla y no tres: lo
     // que vale es lo último que el cliente hizo. Si tocó "Confirmar" y

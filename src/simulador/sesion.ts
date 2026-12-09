@@ -41,7 +41,7 @@ export interface PuertosDeLaSesion {
 
 export type ResultadoDeLaSesion =
   | { tipo: 'ciclo'; resultado: ResultadoDelCiclo; mensajes: number }
-  /** Ya estaba en el historial: no se procesa de nuevo (T24). */
+  /** Ese `waMessageId` ya lo habíamos recibido: no se procesa de nuevo (T24). */
   | { tipo: 'duplicado' }
   /**
    * Se anotó pero no se llegó a correr el ciclo. Pasa de verdad cuando el
@@ -58,9 +58,9 @@ export async function procesarMensaje(
 ): Promise<ResultadoDeLaSesion> {
   const clave: ClaveConversacion = { barberiaId, telefono: mensaje.telefono };
 
-  // Anotar antes de procesar, como el webhook (T30): el ciclo lee el historial,
-  // así que un mensaje anotado después dejaría al agente contestando sin saber
-  // qué le dijeron.
+  // Anotar antes de procesar, como el webhook (T30): es lo que deja el mensaje
+  // pendiente, y sin pendiente no hay nada que atender. Al historial lo pasa
+  // `procesarBandeja`, acá abajo, adentro del lock (RF-5.1).
   const { duplicado } = await anotarEnBandeja(clave, mensaje);
   if (duplicado) return { tipo: 'duplicado' };
 

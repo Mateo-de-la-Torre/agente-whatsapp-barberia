@@ -113,8 +113,9 @@ export type EntradaDelHistorial = z.infer<typeof esquemaEntrada>;
 /** Lo que devuelve el alta de un mensaje del cliente. */
 export type AltaDeMensaje =
   /**
-   * Ya lo habíamos recibido: es un reintento de Meta. No se guardó nada y no
-   * hay nada que decir de la sesión.
+   * Ya lo habíamos anotado. Es un reintento de Meta, o un ciclo anterior que lo
+   * anotó y se cayó antes de terminar. No se guardó nada y no hay nada que
+   * decir de la sesión.
    */
   | { duplicado: true }
   | {
@@ -129,11 +130,14 @@ export interface HistorialLeido {
   /**
    * La clave no existe: nunca hubo conversación, o venció por inactividad.
    *
-   * En producción el webhook escribe el mensaje antes de que el worker lea, así
-   * que para cuando alguien lee acá la clave ya existe: la señal que vale es la
-   * que devuelve `agregarDelCliente`, y hay que llevarla hasta donde se usa.
-   * Esta sirve para quien lee antes de escribir —el simulador de T31— y para no
-   * tener que preguntarle a Redis dos veces lo mismo.
+   * **La señal que vale sigue siendo la de `agregarDelCliente`**, y hay que
+   * llevarla hasta donde se usa. Desde RF-5.1 de la 007 el webhook ya no
+   * escribe al llegar —escribe el ciclo, adentro del lock—, así que quien lee
+   * acá antes de que el ciclo anote **sí** ve la clave vacía; pero el ciclo
+   * anota antes de leer, que es justo el orden que RF-5.1 impuso. O sea que
+   * esta señal no se volvió la buena: mide otra cosa, "no hay conversación
+   * escrita todavía", y para eso sirve —el simulador de T31— además de para no
+   * preguntarle a Redis dos veces lo mismo.
    */
   sesionNueva: boolean;
 }
@@ -156,12 +160,22 @@ function claveMensaje(waMessageId: string): string {
 }
 
 /**
- * Guarda un mensaje del cliente, si no lo habíamos recibido antes.
+ * Guarda un mensaje del cliente, si no lo habíamos anotado antes.
+ *
+ * **Lo llama el ciclo y no el webhook**, desde `anotarEnElHistorial`, adentro
+ * del lock de la conversación: es RF-5.1 de la 007, y el motivo está en el
+ * encabezado de `bandeja.ts`.
  *
  * La deduplicación va **antes** de escribir y no después: si el reintento de
  * Meta llegara a la lista, el agente le contestaría dos veces a quien escribió
  * una (caso límite de la spec). Y como el reintento no es actividad del cliente,
  * tampoco renueva el vencimiento de la sesión.
+ *
+ * Desde que escribe el ciclo, esta misma clave hace un segundo trabajo que
+ * antes no hacía falta: **vuelve idempotente la anotación**. Lo pendiente se
+ * borra recién cuando el ciclo terminó (RNF-2), así que un ciclo que explota
+ * deja su pendiente para el job siguiente, y sin esto ese mensaje quedaría dos
+ * veces en el historial.
  */
 export async function agregarDelCliente(
   clave: ClaveConversacion,

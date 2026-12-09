@@ -54,7 +54,13 @@ function fila(idRespuesta: string, titulo: string): MensajeEntranteNormalizado {
 
 async function limpiar() {
   const claves = await redis.keys(`*${PREFIJO}*`);
-  const mensajes = await redis.keys('msg:wamid.*');
+  // Las dos reservas: la del historial y la de la llegada (RF-5.1). Sin la
+  // segunda, los ids fijos de este archivo quedan reservados y la corrida que
+  // viene los ve como duplicados.
+  const mensajes = [
+    ...(await redis.keys('msg:wamid.*')),
+    ...(await redis.keys('recibido:wamid.*')),
+  ];
   if (claves.length > 0) await redis.del(...claves);
   if (mensajes.length > 0) await redis.del(...mensajes);
 }
@@ -149,16 +155,20 @@ describe('bandeja.ts', () => {
   });
 
   describe('anotarEnBandeja', () => {
-    prueba('guarda el mensaje en el historial y lo deja pendiente', async () => {
+    prueba('deja el mensaje pendiente, con su texto, y no escribe el historial', async () => {
+      // **Esto cambió en RF-5.1 de la 007.** El historial lo escribe el ciclo
+      // (`anotarEnElHistorial`, desde `procesarBandeja`), adentro del lock:
+      // acá el texto solo queda guardado en el pendiente hasta que se atienda.
+      // Con el webhook escribiendo también, un mensaje que entraba mientras el
+      // ciclo corría quedaba delante de la respuesta al anterior (R7).
       const alta = await anotarEnBandeja(clave(), texto({ texto: 'hola' }));
 
       expect(alta).toEqual({ duplicado: false });
-      const { mensajes } = await leerHistorial(clave());
-      expect(mensajes.map((m) => [m.rol, m.texto])).toEqual([['cliente', 'hola']]);
+      expect((await leerHistorial(clave())).mensajes).toEqual([]);
       expect(await leerPendientes(clave())).toEqual([
         {
           waMessageId: 'wamid.1',
-          sesionNueva: true,
+          texto: 'hola',
           idRespuesta: null,
           enviadoEn: null,
           recibidoEn: expect.any(Number),
@@ -166,21 +176,24 @@ describe('bandeja.ts', () => {
       ]);
     });
 
-    prueba('el segundo mensaje de la misma charla no arranca sesión', async () => {
+    prueba('dos mensajes seguidos quedan los dos, en orden', async () => {
+      // **La señal de sesión nueva ya no sale de acá** (RF-5.1): la sabe el alta
+      // en el historial, que ahora pasa en el ciclo. Quien la prueba es
+      // `inbox.worker.test.ts`, que es donde se calcula.
       await anotarEnBandeja(clave(), texto({ waMessageId: 'wamid.1' }));
-      await anotarEnBandeja(clave(), texto({ waMessageId: 'wamid.2' }));
+      await anotarEnBandeja(clave(), texto({ waMessageId: 'wamid.2', texto: 'che' }));
 
       expect(await leerPendientes(clave())).toEqual([
         {
           waMessageId: 'wamid.1',
-          sesionNueva: true,
+          texto: 'hola',
           idRespuesta: null,
           enviadoEn: null,
           recibidoEn: expect.any(Number),
         },
         {
           waMessageId: 'wamid.2',
-          sesionNueva: false,
+          texto: 'che',
           idRespuesta: null,
           enviadoEn: null,
           recibidoEn: expect.any(Number),
@@ -214,7 +227,7 @@ describe('bandeja.ts', () => {
       expect(pendiente?.recibidoEn).toEqual(expect.any(Number));
     });
 
-    prueba('un reintento de Meta no deja nada: ni historial ni pendiente', async () => {
+    prueba('un reintento de Meta no deja un segundo pendiente', async () => {
       // Es el agujero que T26 dejó anotado: sin esto, un reintento encola dos
       // veces y el cliente recibe dos respuestas por un mensaje.
       await anotarEnBandeja(clave(), texto());
@@ -222,7 +235,6 @@ describe('bandeja.ts', () => {
       const segunda = await anotarEnBandeja(clave(), texto());
 
       expect(segunda).toEqual({ duplicado: true });
-      expect((await leerHistorial(clave())).mensajes).toHaveLength(1);
       expect(await leerPendientes(clave())).toHaveLength(1);
     });
 
@@ -283,7 +295,7 @@ describe('bandeja.ts', () => {
       expect(await leerPendientes(clave())).toEqual([
         {
           waMessageId: 'wamid.3',
-          sesionNueva: false,
+          texto: 'hola',
           idRespuesta: null,
           enviadoEn: null,
           recibidoEn: expect.any(Number),
@@ -291,19 +303,17 @@ describe('bandeja.ts', () => {
       ]);
     });
 
-    prueba('de un botón guarda el id en el pendiente y el título en el historial', async () => {
-      // **Las dos mitades del mismo toque.** El historial lleva el título porque
-      // lo lee el modelo y `confirmar` no significa nada en una conversación
-      // (T24); el pendiente lleva el `id` porque es lo que el atajo entiende
-      // (T45). Antes de esto el `id` se tiraba y el botón no hacía nada.
+    prueba('de un botón el pendiente lleva el id y el título, los dos', async () => {
+      // **Las dos mitades del mismo toque, y desde RF-5.1 viajan juntas.** El
+      // `texto` es el título, porque es lo que va al historial y lo lee el
+      // modelo —`confirmar` no significa nada en una conversación (T24)—; el
+      // `idRespuesta` es el `id`, porque es lo que el atajo entiende (T45).
       await anotarEnBandeja(clave(), boton('confirmar', 'Confirmar'));
 
-      const { mensajes } = await leerHistorial(clave());
-      expect(mensajes.map((m) => m.texto)).toEqual(['Confirmar']);
       expect(await leerPendientes(clave())).toEqual([
         {
           waMessageId: 'wamid.1',
-          sesionNueva: true,
+          texto: 'Confirmar',
           idRespuesta: 'confirmar',
           enviadoEn: null,
           recibidoEn: expect.any(Number),
@@ -317,7 +327,7 @@ describe('bandeja.ts', () => {
       expect(await leerPendientes(clave())).toEqual([
         {
           waMessageId: 'wamid.1',
-          sesionNueva: true,
+          texto: 'Corte de pelo',
           idRespuesta: 'srv:abc',
           enviadoEn: null,
           recibidoEn: expect.any(Number),

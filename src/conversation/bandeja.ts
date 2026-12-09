@@ -6,10 +6,19 @@ import { agregarDelCliente, TTL_HISTORIAL_SEGUNDOS } from './historial';
 /**
  * La bandeja de entrada de una conversación: qué entra y qué queda esperando.
  *
- * Son las dos cosas que el webhook hace antes de encolar. El mensaje se guarda
- * en el historial —con deduplicación por `waMessageId`, que es lo que hace que
- * un reintento de Meta no se conteste dos veces— y queda anotado como
- * **pendiente**.
+ * Son las dos cosas que el webhook hace antes de encolar: **reservar** el
+ * `waMessageId` —que es lo que hace que un reintento de Meta no se conteste dos
+ * veces— y anotar el mensaje como **pendiente**, con su texto adentro.
+ *
+ * **Lo que el webhook ya no hace es escribir el historial** (RF-5.1 de la 007).
+ * Lo escribe el ciclo, con `anotarEnElHistorial`, adentro del lock y justo
+ * antes de atender. El motivo está medido en R7: con el webhook escribiendo al
+ * llegar había **dos escritores** del historial sin nada que los coordinara, y
+ * un mensaje que entraba mientras el ciclo corría quedaba delante de la
+ * respuesta al mensaje anterior. Para el modelo, el pedido nuevo del cliente
+ * figuraba ya atendido. Ordenar al leer no arreglaba nada —la lista ya estaba
+ * en orden cronológico; el desorden era conversacional—, así que lo que se
+ * movió fue el lado que escribe.
  *
  * La lista de pendientes es lo que resuelve el caso límite de los mensajes
  * seguidos. Hay un job por mensaje (T26, y no se pueden colapsar por
@@ -27,14 +36,32 @@ import { agregarDelCliente, TTL_HISTORIAL_SEGUNDOS } from './historial';
 export interface MensajePendiente {
   waMessageId: string;
   /**
-   * Este mensaje arrancó una conversación. Viaja acá porque lo sabe el
-   * historial al dar de alta (T24) y lo necesita `state.ts` para resetear los
-   * contadores (T27): para cuando el worker lee, la clave ya existe y la señal
-   * se perdió. En el job no puede viajar —su payload son la barbería y el
-   * teléfono, y nada más—, y agregársela haría que dos jobs de la misma
-   * conversación dejen de ser intercambiables.
+   * Lo que el cliente diría si lo hubiera escrito, que es lo que va al
+   * historial (ver `textoParaHistorial`). **Viaja acá porque el historial lo
+   * escribe el ciclo y no el webhook** (RF-5.1): entre que el mensaje llega y
+   * que se atiende, el pendiente es el único lugar donde está.
+   *
+   * **Opcional, y no es cosmético:** al desplegar esto, los pendientes que ya
+   * están en Redis vienen sin él y sus mensajes **ya están** en el historial,
+   * escritos por el webhook de la versión anterior. Un campo obligatorio los
+   * volvería ilegibles y esos clientes no recibirían respuesta nunca (RNF-2).
+   * Es el mismo cuidado que `idRespuesta` acá abajo y que el esquema del
+   * historial tomó en T40. Quien no lo trae ya está anotado: se saltea.
    */
-  sesionNueva: boolean;
+  texto?: string;
+  /**
+   * Este mensaje arrancó una conversación. Lo necesita `state.ts` para resetear
+   * los contadores (T27). En el job no puede viajar —su payload son la barbería
+   * y el teléfono, y nada más—, y agregárselo haría que dos jobs de la misma
+   * conversación dejen de ser intercambiables.
+   *
+   * **Opcional desde RF-5.1, y lo escribe el que puede saberlo.** Lo sabe el
+   * alta en el historial (T24), que antes pasaba acá y ahora pasa en el ciclo:
+   * los pendientes nuevos no lo traen y la señal sale de `anotarEnElHistorial`.
+   * Los de la versión anterior sí lo traen, y como esos no se vuelven a anotar,
+   * su campo es la única fuente que les queda.
+   */
+  sesionNueva?: boolean;
   /**
    * El `id` del botón o de la fila que el cliente tocó, si tocó uno. Es lo
    * que resuelve el atajo de T45 sin pasar por Claude.
@@ -74,7 +101,8 @@ export interface MensajePendiente {
 
 const esquemaPendiente = z.object({
   waMessageId: z.string().min(1),
-  sesionNueva: z.boolean(),
+  texto: z.string().min(1).optional(),
+  sesionNueva: z.boolean().optional(),
   idRespuesta: z.string().min(1).nullish(),
   enviadoEn: z.number().positive().nullish(),
   recibidoEn: z.number().positive().nullish(),
@@ -83,6 +111,24 @@ const esquemaPendiente = z.object({
 /** Lo pendiente de atender de una conversación. */
 function clavePendientes({ barberiaId, telefono }: ClaveConversacion): string {
   return `pend:${barberiaId}:${telefono}`;
+}
+
+/**
+ * La reserva de un mensaje que entró. No lleva la barbería, por el mismo motivo
+ * que la del historial: el `id` de Meta es único en toda la plataforma.
+ *
+ * **Son dos reservas y no una, y la diferencia importa.** Esta contesta "¿ya lo
+ * recibimos?" y es la que hace que un reintento de Meta no encole un segundo
+ * job. La del historial (`msg:`, en `historial.ts`) contesta "¿ya lo
+ * anotamos?". Antes de RF-5.1 las dos preguntas se hacían en el mismo
+ * instante y una sola clave alcanzaba; ahora los dos momentos están separados
+ * por el lock y por un ciclo que puede caerse en el medio, así que cada
+ * pregunta necesita la suya. La del historial es, de paso, lo que hace que
+ * anotar sea idempotente: un ciclo que explota deja su pendiente para el job
+ * siguiente, y ese mensaje no se anota dos veces.
+ */
+function claveRecibido(waMessageId: string): string {
+  return `recibido:${waMessageId}`;
 }
 
 /**
@@ -126,22 +172,31 @@ export function textoParaHistorial(mensaje: MensajeEntranteNormalizado): string 
 }
 
 /**
- * Anota un mensaje entrante: al historial y a la lista de pendientes.
+ * Anota un mensaje entrante en la lista de pendientes, con su texto adentro.
  *
- * Devuelve si era un duplicado, y en ese caso **no deja nada**: ni historial ni
- * pendiente. Quien llama no tiene que encolar un job para un mensaje que ya se
- * atendió.
+ * Devuelve si era un duplicado, y en ese caso **no deja nada**. Quien llama no
+ * tiene que encolar un job para un mensaje que ya se atendió.
+ *
+ * La reserva va **antes** de anotar y no después: si el reintento de Meta
+ * llegara a la lista, el agente le contestaría dos veces a quien escribió una
+ * (caso límite de la spec). El precio del otro lado es que un corte justo en el
+ * medio pierde el mensaje habiéndolo reservado, y esa es la mejor de las dos.
+ *
+ * **No escribe el historial.** Eso es `anotarEnElHistorial`, y lo llama el
+ * ciclo: ver el encabezado del archivo y RF-5.1.
  */
 export async function anotarEnBandeja(
   clave: ClaveConversacion,
   mensaje: MensajeEntranteNormalizado,
 ): Promise<{ duplicado: boolean }> {
-  const alta = await agregarDelCliente(clave, {
-    texto: textoParaHistorial(mensaje),
-    waMessageId: mensaje.waMessageId,
-  });
-
-  if (alta.duplicado) return { duplicado: true };
+  const reservado = await redis.set(
+    claveRecibido(mensaje.waMessageId),
+    '1',
+    'EX',
+    TTL_HISTORIAL_SEGUNDOS,
+    'NX',
+  );
+  if (reservado === null) return { duplicado: true };
 
   await redis
     .multi()
@@ -149,7 +204,7 @@ export async function anotarEnBandeja(
       clavePendientes(clave),
       JSON.stringify({
         waMessageId: mensaje.waMessageId,
-        sesionNueva: alta.sesionNueva,
+        texto: textoParaHistorial(mensaje),
         idRespuesta: idDeLaRespuesta(mensaje),
         enviadoEn: mensaje.enviadoEn?.getTime() ?? null,
         // La hora la toma este archivo, como ya la toma el historial con el
@@ -164,6 +219,46 @@ export async function anotarEnBandeja(
     .exec();
 
   return { duplicado: false };
+}
+
+/**
+ * Pasa al historial los mensajes que estaban esperando, y dice si alguno
+ * arrancó la sesión.
+ *
+ * **Es el otro lado de RF-5.1**, y el único escritor del historial del lado del
+ * cliente. La llama `procesarBandeja` adentro del lock, justo antes del ciclo:
+ * adentro, para que nadie más esté escribiendo; y antes, porque el ciclo lee el
+ * historial para armar el contexto y un mensaje anotado después dejaría al
+ * agente contestando sin saber qué le dijeron.
+ *
+ * Se saltea el pendiente que no trae `texto`, que es el de la versión anterior:
+ * su mensaje ya está en el historial. Y el que sí lo trae puede estar anotado
+ * igual, si un ciclo anterior se cayó después de anotarlo; de eso se encarga la
+ * deduplicación de `agregarDelCliente`, que para esto es exactamente lo que
+ * hace falta.
+ */
+export async function anotarEnElHistorial(
+  clave: ClaveConversacion,
+  pendientes: readonly MensajePendiente[],
+): Promise<{ sesionNueva: boolean }> {
+  let sesionNueva = false;
+
+  // En serie y no en paralelo: el orden del historial es lo que se está
+  // arreglando, y `Promise.all` lo dejaría a gusto de Redis.
+  for (const pendiente of pendientes) {
+    if (pendiente.texto === undefined) continue;
+
+    const alta = await agregarDelCliente(clave, {
+      texto: pendiente.texto,
+      waMessageId: pendiente.waMessageId,
+    });
+    // Solo la primera escritura de una conversación puede anunciarla, así que
+    // alcanza con que **una** lo haga: es la misma regla que ya aplicaba
+    // `procesarBandeja` sobre el campo del pendiente.
+    if (!alta.duplicado && alta.sesionNueva) sesionNueva = true;
+  }
+
+  return { sesionNueva };
 }
 
 /**

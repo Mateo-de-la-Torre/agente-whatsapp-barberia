@@ -149,7 +149,7 @@ function pasado(valor: string, limite: number): string {
 /** En qué terminó el mensaje que se acaba de mandar. */
 export function formatearResultado(resultado: ResultadoDeLaSesion): string {
   if (resultado.tipo === 'duplicado') {
-    return '· duplicado: ese waMessageId ya estaba en el historial, así que no se volvió a procesar.';
+    return '· duplicado: ese waMessageId ya lo habíamos recibido, así que no se volvió a procesar.';
   }
 
   if (resultado.tipo === 'sin_ciclo') {
