@@ -362,7 +362,9 @@ function aMensajesDeUnaLlamada(llamada: LlamadaDelHistorial, id: string): Anthro
     },
     {
       role: 'user',
-      content: [{ type: 'tool_result', tool_use_id: id, content: loQueVolvio(llamada) }],
+      content: [
+        { type: 'tool_result', tool_use_id: id, content: elResultadoParaElModelo(llamada) },
+      ],
     },
   ];
 
@@ -383,8 +385,16 @@ function aMensajesDeUnaLlamada(llamada: LlamadaDelHistorial, id: string): Anthro
  *
  * Con datos va el código **adentro** del objeto y no al lado, para que el
  * modelo lea una sola cosa y no tenga que atar dos.
+ *
+ * **Exportada desde R19 de la 007**, que es la que le arma los hechos a la
+ * segunda vuelta. Las dos vueltas tienen que ver lo mismo, y dos funciones que
+ * escriben el mismo objeto son dos formas que se pueden desincronizar sin que
+ * nadie se entere. Recibe solo los dos campos que mira, para que quien redacta
+ * no tenga que fabricar una entrada del historial que no existe todavía.
  */
-function loQueVolvio(llamada: LlamadaDelHistorial): string {
+export function elResultadoParaElModelo(
+  llamada: Pick<LlamadaDelHistorial, 'resultado' | 'datos'>,
+): string {
   if (llamada.datos === undefined) return llamada.resultado;
 
   return JSON.stringify({ resultado: llamada.resultado, ...llamada.datos });
