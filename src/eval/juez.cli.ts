@@ -8,6 +8,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { crearClienteDelSdk } from '../agent/claude.client';
 import { leerEnvClaude } from '../config/env.claude';
+import { contandoTokens, type UsoDeTokens } from './correr';
 import {
   comoLineaBase,
   contarVeredictos,
@@ -89,8 +90,9 @@ async function main(): Promise<void> {
     contra = contarVeredictos(linea.registros).porLado.molde;
   }
 
-  const puertos = opciones.claude ? elJuezDeVerdad() : elManiqui();
-  if (puertos === null) return;
+  const armado = opciones.claude ? elJuezDeVerdad() : elManiqui();
+  if (armado === null) return;
+  const { puertos, tokens } = armado;
 
   const humano = !opciones.json;
   if (humano) {
@@ -116,7 +118,12 @@ async function main(): Promise<void> {
 
   if (humano) {
     console.log('');
-    console.log(formatearReporteDelJuez(registros, contra));
+    console.log(
+      formatearReporteDelJuez(registros, contra, {
+        tokens: tokens(),
+        modelo: puertos.modeloQueJuzgo,
+      }),
+    );
   } else {
     for (const registro of registros) console.log(JSON.stringify(registro));
   }
@@ -140,15 +147,26 @@ function filtrar(
   });
 }
 
-function elManiqui(): PuertosDelJuez {
-  return { juez: crearJuezManiqui(), modeloQueJuzgo: null };
+/** El juez armado, con el contador de lo que gastó colgado al lado. */
+interface ElJuezArmado {
+  puertos: PuertosDelJuez;
+  tokens: () => UsoDeTokens;
+}
+
+const SIN_GASTO: UsoDeTokens = { entrada: 0, salida: 0, cacheEscrito: 0, cacheLeido: 0 };
+
+function elManiqui(): ElJuezArmado {
+  return {
+    puertos: { juez: crearJuezManiqui(), modeloQueJuzgo: null },
+    tokens: () => ({ ...SIN_GASTO }),
+  };
 }
 
 /**
  * El juez de verdad. Devuelve `null` cuando no se puede armar, y en ese caso ya
  * dejó escrito qué falta: una clave que no está es `2` y no `1`.
  */
-function elJuezDeVerdad(): PuertosDelJuez | null {
+function elJuezDeVerdad(): ElJuezArmado | null {
   let modelo: string;
   let apiKey: string;
 
@@ -162,12 +180,20 @@ function elJuezDeVerdad(): PuertosDelJuez | null {
     return null;
   }
 
+  // El puerto del SDK va envuelto para sumar lo que gastó cada llamada, igual
+  // que en el lote (`contandoTokens`, `correr.ts`) y por el mismo motivo:
+  // `claude.client.ts` descarta `usage` porque no tiene dónde ponerlo. Acá el
+  // número no es de regalo —es RNF-6 y es lo que confirma o desmiente D12—.
+  const medido = contandoTokens(
+    crearClienteDelSdk({ apiKey, timeoutMs: TIMEOUT_DEL_JUEZ_MILISEGUNDOS }),
+  );
+
   return {
-    juez: crearJuezDeClaude({
-      mensajes: crearClienteDelSdk({ apiKey, timeoutMs: TIMEOUT_DEL_JUEZ_MILISEGUNDOS }),
-      modelo,
-    }),
-    modeloQueJuzgo: modelo,
+    puertos: {
+      juez: crearJuezDeClaude({ mensajes: medido.mensajes, modelo }),
+      modeloQueJuzgo: modelo,
+    },
+    tokens: medido.total,
   };
 }
 

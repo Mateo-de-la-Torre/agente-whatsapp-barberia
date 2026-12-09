@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import type { UsoDeTokens } from '../../src/eval/correr';
 import { contarVeredictos, type RegistroDelJuez } from '../../src/eval/juez';
 import {
   acortarMotivo,
   codigoDeSalida,
+  costoEnDolares,
   encabezado,
+  FECHA_DE_LA_LISTA,
   formatearReporteDelJuez,
   lineaDeProgreso,
+  PRECIOS_POR_MILLON,
 } from '../../src/eval/juez.reporte';
 
 /**
@@ -318,5 +322,124 @@ describe('los tres códigos de salida (DT-9)', () => {
 
   it('un código que no sea 0, 1 o 2 no existe', () => {
     expect([0, 1, 2]).toContain(codigo([registro()]));
+  });
+});
+
+/**
+ * El costo de la corrida (R6, spec 007 RNF-6 y D12).
+ *
+ * Lo que de verdad protege esta parte es que el número **no se invente**: un
+ * modelo cuyo precio no está en la tabla no se cobra a ojo, y el reporte lo
+ * dice. El costo de esta spec es lo que decide si el juez se puede correr en
+ * cada tarea o una sola vez por spec (D12), así que un peso de más o de menos
+ * no es cosmético: cambia una decisión.
+ */
+
+const SIN_GASTO: UsoDeTokens = { entrada: 0, salida: 0, cacheEscrito: 0, cacheLeido: 0 };
+
+const GASTO: UsoDeTokens = { ...SIN_GASTO, entrada: 2_151, salida: 1_000 };
+
+describe('costoEnDolares', () => {
+  it('cobra la entrada y la salida a su precio, que no es el mismo', () => {
+    // 2.151 / 1e6 * 2 + 1.000 / 1e6 * 10 = 0,004302 + 0,01
+    expect(costoEnDolares(GASTO, 'claude-sonnet-5-5')).toBeCloseTo(0.014302, 6);
+  });
+
+  it('un modelo más barato sale más barato, con la misma cuenta', () => {
+    expect(costoEnDolares(GASTO, 'claude-haiku-5-5')).toBeCloseTo(0.0007151, 7);
+  });
+
+  it('el maniquí no cuesta nada, y eso es un cero y no un desconocido', () => {
+    expect(costoEnDolares(SIN_GASTO, null)).toBe(0);
+  });
+
+  it('un modelo sin precio en la tabla devuelve `null`: no se cobra a ojo', () => {
+    expect(costoEnDolares(GASTO, 'claude-el-que-venga-en-2027')).toBeNull();
+  });
+
+  it('cero tokens con un modelo de verdad es cero y no `null`', () => {
+    expect(costoEnDolares(SIN_GASTO, 'claude-sonnet-5-5')).toBe(0);
+  });
+
+  it('los precios de la tabla son los dos que se verificaron, y están fechados', () => {
+    expect(Object.keys(PRECIOS_POR_MILLON).sort()).toEqual([
+      'claude-haiku-5-5',
+      'claude-sonnet-5-5',
+    ]);
+    expect(PRECIOS_POR_MILLON['claude-sonnet-5-5']).toEqual({ entrada: 2, salida: 10 });
+  });
+});
+
+describe('el reporte: el costo de la corrida', () => {
+  const conGasto = (tokens: UsoDeTokens, modelo: string | null) =>
+    formatearReporteDelJuez([registro()], null, { tokens, modelo });
+
+  it('con un juez de verdad dice cuánto salió', () => {
+    expect(conGasto(GASTO, 'claude-sonnet-5-5')).toMatch(/Costo\s+US\$ 0,0143/);
+  });
+
+  it('y con cuántos tokens, porque es lo que se puede volver a calcular', () => {
+    const texto = conGasto(GASTO, 'claude-sonnet-5-5');
+
+    expect(texto).toContain('2.151 de entrada');
+    expect(texto).toContain('1.000 de salida');
+  });
+
+  it('nombra el modelo y la fecha de la lista de precios', () => {
+    const texto = conGasto(GASTO, 'claude-sonnet-5-5');
+
+    expect(texto).toContain('claude-sonnet-5-5');
+    expect(texto).toContain(FECHA_DE_LA_LISTA);
+  });
+
+  it('con el maniquí no hay sección de costo: no hubo gasto', () => {
+    expect(conGasto(SIN_GASTO, null)).not.toContain('Costo');
+  });
+
+  it('sin el dato del gasto tampoco: el reporte de R5 sigue saliendo igual', () => {
+    expect(formatearReporteDelJuez([registro()], null)).not.toContain('Costo');
+  });
+
+  it('un modelo sin precio muestra los tokens y dice que no sabe cuánto costó', () => {
+    const texto = conGasto(GASTO, 'claude-el-que-venga-en-2027');
+
+    expect(texto).toContain('2.151 de entrada');
+    expect(texto).toMatch(/sin precio conocido/);
+    expect(texto).not.toContain('US$ 0,0000');
+  });
+
+  it('si aparecieran tokens de caché lo avisa, porque se cobran distinto', () => {
+    const conCache: UsoDeTokens = { ...GASTO, cacheLeido: 900 };
+
+    expect(conGasto(conCache, 'claude-sonnet-5-5')).toMatch(/caché/);
+  });
+
+  it('sin caché no mete el renglón del caché', () => {
+    expect(conGasto(GASTO, 'claude-sonnet-5-5')).not.toMatch(/caché/);
+  });
+});
+
+describe('el reporte: el puntaje por situación, que es lo que es la línea base', () => {
+  it('lista cada caso con sus dos puntajes', () => {
+    const texto = formatearReporteDelJuez(
+      [
+        registro({ caso: 'saludo-molde', naturalidad: 2, concision: 4 }),
+        registro({ caso: 'atajo-molde', naturalidad: 3, concision: 5 }),
+      ],
+      null,
+    );
+
+    expect(texto).toMatch(/saludo-molde\s+naturalidad 2 · concision 4/);
+    expect(texto).toMatch(/atajo-molde\s+naturalidad 3 · concision 5/);
+  });
+
+  it('un caso que no se midió lo dice en vez de poner un cero', () => {
+    const texto = formatearReporteDelJuez([NO_MEDIDO], null);
+
+    expect(texto).toMatch(/saludo-molde\s+sin medir/);
+  });
+
+  it('con el corpus vacío la sección no está', () => {
+    expect(formatearReporteDelJuez([], null)).not.toContain('Por situación');
   });
 });

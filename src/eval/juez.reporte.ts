@@ -1,3 +1,4 @@
+import type { UsoDeTokens } from './correr';
 import {
   contarVeredictos,
   type ConteoDeFidelidad,
@@ -122,6 +123,7 @@ export function acortarMotivo(motivo: string): string {
 export function formatearReporteDelJuez(
   registros: readonly RegistroDelJuez[],
   contra: PuntajesPromediados | null,
+  gasto?: GastoDeLaCorrida,
 ): string {
   const conteo = contarVeredictos(registros);
 
@@ -138,12 +140,37 @@ export function formatearReporteDelJuez(
     partes.push(`${SANGRIA}No medidos   ${conteo.noMedidos}          (${porMotivo(conteo)})`);
   }
 
+  // Solo cuando hubo gasto de verdad: con el maniquí un `US$ 0,0000` se lee
+  // como una medición de costo, y no se midió ningún costo.
+  if (gasto !== undefined && gasto.modelo !== null) partes.push('', ...seccionDelCosto(gasto));
+
+  if (registros.length > 0) {
+    partes.push('', 'Por situación', ...registros.map(puntajesDelCaso));
+  }
+
   const fallados = registros.filter((registro) => registro.veredicto === 'falla');
   if (fallados.length > 0) {
     partes.push('', `Los ${fallados.length} que fallaron`, ...fallados.map(detalleDelFallo));
   }
 
   return partes.join('\n');
+}
+
+/**
+ * Los dos puntajes de cada caso, que es **lo que la línea base es** (RF-6.5).
+ *
+ * El promedio de arriba sirve para la puerta; esto sirve para la comparación de
+ * R23, que es por caso. Está acá y no solo en el archivo JSON por un motivo
+ * práctico: una línea base que para leerse hay que abrir con un editor es una
+ * línea base que nadie mira.
+ */
+function puntajesDelCaso(registro: RegistroDelJuez): string {
+  const puntajes =
+    registro.naturalidad === null || registro.concision === null
+      ? `sin medir${registro.motivo === null ? '' : `: ${acortarMotivo(registro.motivo)}`}`
+      : `naturalidad ${registro.naturalidad} · concision ${registro.concision}`;
+
+  return `${SANGRIA}· ${registro.caso.padEnd(ANCHO_DEL_CASO)}  ${puntajes}`;
 }
 
 function quienJuzgo(registros: readonly RegistroDelJuez[]): string {
@@ -232,6 +259,88 @@ export function codigoDeSalida(
   return naturalidad < contra.naturalidad || concision < contra.concision ? 1 : 0;
 }
 
+/**
+ * El costo de la corrida (RNF-6).
+ *
+ * Es el dato que decide algo: D12 supuso que el juez es *"lo bastante barato
+ * para correrlo en cada tarea y no una vez por spec"*, y eso se confirma o se
+ * desmiente con este número, no con una estimación. Por eso se mide del `usage`
+ * que devuelve la API y no se calcula de los caracteres del prompt.
+ *
+ * **Un modelo cuyo precio no está en la tabla no se cobra a ojo.** El reporte
+ * muestra los tokens, que son el dato duro, y dice que no sabe cuánto costó.
+ * Inventar el precio sería peor que no darlo: el número se usaría para decidir.
+ */
+export interface PrecioPorMillon {
+  entrada: number;
+  salida: number;
+}
+
+/** Cuándo se leyó la lista de precios. Un precio sin fecha no se puede auditar. */
+export const FECHA_DE_LA_LISTA = '2026-12-08';
+
+/**
+ * Los precios verificados en la lista de ese día, en dólares por millón de
+ * tokens. Están los **dos que este repo usa** y ninguno más: el que redacta y
+ * el que juzga. `claude-opus-5-5`, que D12 deja disponible para los casos donde
+ * el builder no coincida con el juez, no está porque su precio no se verificó.
+ */
+export const PRECIOS_POR_MILLON: Readonly<Record<string, PrecioPorMillon>> = {
+  'claude-sonnet-5-5': { entrada: 2, salida: 10 },
+  'claude-haiku-5-5': { entrada: 0.1, salida: 0.5 },
+};
+
+export interface GastoDeLaCorrida {
+  tokens: UsoDeTokens;
+  /** El modelo que juzgó, o `null` con el maniquí, que no gasta. */
+  modelo: string | null;
+}
+
+/** `null` cuando no se sabe el precio; `0` cuando se sabe y no se gastó. */
+export function costoEnDolares(tokens: UsoDeTokens, modelo: string | null): number | null {
+  if (modelo === null) return 0;
+
+  const precio = PRECIOS_POR_MILLON[modelo];
+  if (precio === undefined) return null;
+
+  return (
+    (tokens.entrada / 1_000_000) * precio.entrada + (tokens.salida / 1_000_000) * precio.salida
+  );
+}
+
+function seccionDelCosto(gasto: GastoDeLaCorrida): string[] {
+  const { tokens, modelo } = gasto;
+  const costo = costoEnDolares(tokens, modelo);
+  const cuanto =
+    costo === null ? `sin precio conocido para ${modelo}` : `US$ ${conCuatroDecimales(costo)}`;
+
+  const renglones = [
+    `${SANGRIA}Costo        ${cuanto} · ${conMiles(tokens.entrada)} de entrada, ` +
+      `${conMiles(tokens.salida)} de salida`,
+  ];
+
+  if (costo !== null) {
+    const precio = PRECIOS_POR_MILLON[modelo as string];
+    renglones.push(
+      `${SANGRIA}             a US$ ${precio.entrada} y US$ ${precio.salida} por millón ` +
+        `(${modelo}, lista del ${FECHA_DE_LA_LISTA})`,
+    );
+  }
+
+  // Las escrituras y las lecturas de caché se cobran a otro precio. Hoy el juez
+  // no manda `cache_control`, así que si aparecen, el número de arriba dejó de
+  // ser exacto y eso tiene que verse.
+  if (tokens.cacheEscrito + tokens.cacheLeido > 0) {
+    renglones.push(
+      `${SANGRIA}             ${conMiles(tokens.cacheEscrito)} escritos y ` +
+        `${conMiles(tokens.cacheLeido)} leídos de caché, que se cobran distinto: ` +
+        'el total de arriba no los incluye',
+    );
+  }
+
+  return renglones;
+}
+
 /** Para que un texto largo no tape la lista de fallos. */
 function recortar(texto: string): string {
   const plano = texto.replace(/\s+/gu, ' ').trim();
@@ -246,4 +355,18 @@ function recortar(texto: string): string {
  */
 function conUnDecimal(numero: number): string {
   return numero.toFixed(1).replace('.', ',');
+}
+
+/**
+ * Cuatro decimales, como el costo de `reporte.ts`: una corrida de cinco casos
+ * sale centavos, y con dos decimales todo daría `US$ 0,01` o `US$ 0,02` y no se
+ * podría comparar una corrida con otra.
+ */
+function conCuatroDecimales(numero: number): string {
+  return numero.toFixed(4).replace('.', ',');
+}
+
+/** Miles con punto, a mano: no depende de que el Node de turno traiga ICU. */
+function conMiles(numero: number): string {
+  return String(numero).replace(/\B(?=(\d{3})+(?!\d))/gu, '.');
 }

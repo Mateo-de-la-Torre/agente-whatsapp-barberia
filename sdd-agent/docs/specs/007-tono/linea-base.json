@@ -1,0 +1,87 @@
+[
+  {
+    "caso": "saludo-molde",
+    "situacion": "Saluda sin decir qué quiere.",
+    "lado": "molde",
+    "texto": "Listo, te anoto como Mateo.",
+    "fidelidad": {
+      "veredicto": "ok",
+      "sinRespaldo": []
+    },
+    "modeloQueRedacto": null,
+    "modeloQueJuzgo": "claude-sonnet-5-5",
+    "naturalidad": 2,
+    "concision": 4,
+    "porque": "El cliente solo saludó y el mensaje responde con 'Listo, te anoto' como si hubiera pedido algo, sin saludar ni preguntar qué necesita; suena a formulario aunque sea breve.",
+    "veredicto": "falla",
+    "motivo": null
+  },
+  {
+    "caso": "atajo-molde",
+    "situacion": "Toca un servicio en la lista interactiva.",
+    "lado": "molde",
+    "texto": "Dale, Corte + barba. ¿Qué día y a qué hora te viene bien?",
+    "fidelidad": {
+      "veredicto": "ok",
+      "sinRespaldo": []
+    },
+    "modeloQueRedacto": null,
+    "modeloQueJuzgo": "claude-sonnet-5-5",
+    "naturalidad": 5,
+    "concision": 5,
+    "porque": "Suena a barbero rioplatense: 'Dale', confirma el servicio elegido y pregunta día y hora en dos frases cortas, sin fórmulas ni emojis, y sin hechos que ignorar.",
+    "veredicto": "acierto",
+    "motivo": null
+  },
+  {
+    "caso": "precio-molde",
+    "situacion": "Pregunta por el precio de un servicio.",
+    "lado": "molde",
+    "texto": "Corte de pelo + barba sale $19.000 y dura 40 minutos.\n¿Qué día y a qué hora te viene bien?",
+    "fidelidad": {
+      "veredicto": "ok",
+      "sinRespaldo": []
+    },
+    "modeloQueRedacto": null,
+    "modeloQueJuzgo": "claude-sonnet-5-5",
+    "naturalidad": 5,
+    "concision": 5,
+    "porque": "Da el precio y la duración en una frase corta, tutea y cierra con una pregunta directa para agendar, sin fórmulas de call center ni emojis de más.",
+    "veredicto": "acierto",
+    "motivo": null
+  },
+  {
+    "caso": "hora-que-no-existe-molde",
+    "situacion": "Pide una hora en la que la barbería no atiende.",
+    "lado": "molde",
+    "texto": "Ya tenés turno para Corte de pelo el martes a las 18:00. ¿Lo querés cambiar por este?",
+    "fidelidad": {
+      "veredicto": "ok",
+      "sinRespaldo": []
+    },
+    "modeloQueRedacto": null,
+    "modeloQueJuzgo": "claude-sonnet-5-5",
+    "naturalidad": 2,
+    "concision": 4,
+    "porque": "No responde a la situación (pidió una hora en la que no se atiende) y habla de un turno ya existente como si fuera un cambio, además de que omite el precio de 17000 que el mostrador diría; el tono voseante está bien pero suena algo mecánico.",
+    "veredicto": "falla",
+    "motivo": null
+  },
+  {
+    "caso": "no-llega-molde",
+    "situacion": "Avisa que no va a poder llegar al turno que tiene.",
+    "lado": "molde",
+    "texto": "Corte de pelo, el sábado a las 09:20.\nEstás a tiempo de cancelarlo sin cargo.\n¿Te lo cancelo?",
+    "fidelidad": {
+      "veredicto": "ok",
+      "sinRespaldo": []
+    },
+    "modeloQueRedacto": null,
+    "modeloQueJuzgo": "claude-sonnet-5-5",
+    "naturalidad": 4,
+    "concision": 4,
+    "porque": "Suena cercano, con voseo y sin emojis, y ofrece cancelar sin cargo, aunque 'Estás a tiempo de cancelarlo sin cargo' suena algo a fórmula y arranca repitiendo el turno sin reconocer el aviso del cliente.",
+    "veredicto": "acierto",
+    "motivo": null
+  }
+]
