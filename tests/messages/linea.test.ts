@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { componer, type SalidaDeUnEjecutor } from '../../src/messages/compose';
+import {
+  componer,
+  PREFIJO_DE_LA_REPETICION,
+  type SalidaDeUnEjecutor,
+} from '../../src/messages/compose';
+import type { MensajeAlCliente } from '../../src/messages/mensaje';
 import {
   esDeterminista,
   FALLOS_DE_LA_PRIMERA_VUELTA,
@@ -467,6 +472,92 @@ describe('la invariante: nada que se toque o que afirme una escritura va al mode
   });
 });
 
+/** Los diecinueve valores que `resultado` puede tomar, leídos del tipo. */
+type CodigoDeResultado = SalidaDeUnEjecutor['resultado'];
+
+const HORARIOS = [LAS_ONCE, { ...LAS_ONCE, hora: '11:40' }];
+
+/**
+ * Una salida por código, y más de una donde el código compone mensajes
+ * distintos.
+ *
+ * `ok` lleva **seis**, porque lo devuelven cinco ejecutores y `listar_servicios`
+ * compone dos mensajes según cuántos servicios haya. Los demás llevan dos
+ * cuando la salida tiene una variante que el texto distingue: la fecha pasada
+ * y la muy lejana, el horario que le apunta a uno de la grilla y el que no, y
+ * la cancelación con cargo y sin cargo.
+ */
+const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
+  ok: [CON_HORARIOS, PROPUESTA, CONFIRMADO, EL_NOMBRE, CATALOGO, UN_SERVICIO],
+  NEGOCIO_SIN_CONFIGURAR: [{ resultado: 'NEGOCIO_SIN_CONFIGURAR' }],
+  SERVICIO_INEXISTENTE: [{ resultado: 'SERVICIO_INEXISTENTE' }],
+  NOMBRE_INVALIDO: [{ resultado: 'NOMBRE_INVALIDO' }],
+  AGENDA_LLENA: [{ resultado: 'AGENDA_LLENA', servicio: CORTE }],
+  FECHA_FUERA_DE_VENTANA: [
+    { resultado: 'FECHA_FUERA_DE_VENTANA', cuando: 'pasada', ultimaFecha: '2026-12-05' },
+    { resultado: 'FECHA_FUERA_DE_VENTANA', cuando: 'muy_lejana', ultimaFecha: '2026-12-05' },
+  ],
+  DIA_SIN_ATENCION: [
+    {
+      resultado: 'DIA_SIN_ATENCION',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      vigente: [{ dias: [2, 3], desde: '09:20', hasta: '19:20' }],
+    },
+  ],
+  SLOT_NO_VALIDO: [
+    {
+      resultado: 'SLOT_NO_VALIDO',
+      porque: 'fuera_de_la_grilla',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      alQueApuntaba: null,
+    },
+    {
+      resultado: 'SLOT_NO_VALIDO',
+      porque: 'fuera_de_la_grilla',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      alQueApuntaba: { pedida: '10:50', horario: LAS_ONCE },
+    },
+  ],
+  SLOT_OCUPADO: [{ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: HORARIOS }],
+  YA_TIENE_TURNO: [{ resultado: 'YA_TIENE_TURNO', turno: TURNO }],
+  SIN_PROPUESTA: [{ resultado: 'SIN_PROPUESTA' }],
+  YA_CONFIRMADO: [{ resultado: 'YA_CONFIRMADO', turno: TURNO }],
+  PROPUESTA_VENCIDA: [{ resultado: 'PROPUESTA_VENCIDA', servicio: CORTE, horarios: HORARIOS }],
+  SIN_TURNO: [{ resultado: 'SIN_TURNO' }],
+  TURNO_YA_PASO: [{ resultado: 'TURNO_YA_PASO' }],
+  TURNO_ACTIVO: [{ resultado: 'TURNO_ACTIVO', turno: TURNO }],
+  AVISO_DE_CANCELACION: [
+    { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: PENALIDAD },
+    { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: SIN_CARGO },
+  ],
+  CANCELADO: [
+    { resultado: 'CANCELADO', turno: TURNO, penalidad: PENALIDAD },
+    { resultado: 'CANCELADO', turno: TURNO, penalidad: SIN_CARGO },
+  ],
+  DERIVADA: [DERIVADA],
+};
+
+/**
+ * Las veintiocho salidas con su nombre, **derivado** del código y no escrito a
+ * mano: una lista de nombres al lado de la de salidas es otra lista que
+ * envejece.
+ *
+ * Está en el módulo y no adentro de un describe porque la recorren **dos**: el
+ * de los dieciocho códigos (R14) y el del prefijo de la repetición (R15), que
+ * necesita las salidas y no los mensajes ya compuestos —compone cada una dos
+ * veces, con otro contexto—.
+ */
+const CON_NOMBRE: Array<[string, SalidaDeUnEjecutor]> = Object.entries(LAS_SALIDAS).flatMap(
+  ([codigo, salidas]) =>
+    salidas.map((salida, i): [string, SalidaDeUnEjecutor] => [
+      salidas.length === 1 ? codigo : `${codigo} #${i + 1}`,
+      salida,
+    ]),
+);
+
 /**
  * **Los dieciocho códigos, clasificados por la función y no por una lista
  * escrita acá** (RF-2.2, D4). Es el patrón de C24: se verifica, no se promete.
@@ -492,86 +583,10 @@ describe('la invariante: nada que se toque o que afirme una escritura va al mode
  * test, el de arriba podría estar verde por vacío.
  */
 describe('los dieciocho códigos (RF-2.2, D4)', () => {
-  /** Los diecinueve valores que `resultado` puede tomar, leídos del tipo. */
-  type CodigoDeResultado = SalidaDeUnEjecutor['resultado'];
-
-  const HORARIOS = [LAS_ONCE, { ...LAS_ONCE, hora: '11:40' }];
-
-  /**
-   * Una salida por código, y más de una donde el código compone mensajes
-   * distintos.
-   *
-   * `ok` lleva **seis**, porque lo devuelven cinco ejecutores y `listar_servicios`
-   * compone dos mensajes según cuántos servicios haya. Los demás llevan dos
-   * cuando la salida tiene una variante que el texto distingue: la fecha pasada
-   * y la muy lejana, el horario que le apunta a uno de la grilla y el que no, y
-   * la cancelación con cargo y sin cargo.
-   */
-  const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
-    ok: [CON_HORARIOS, PROPUESTA, CONFIRMADO, EL_NOMBRE, CATALOGO, UN_SERVICIO],
-    NEGOCIO_SIN_CONFIGURAR: [{ resultado: 'NEGOCIO_SIN_CONFIGURAR' }],
-    SERVICIO_INEXISTENTE: [{ resultado: 'SERVICIO_INEXISTENTE' }],
-    NOMBRE_INVALIDO: [{ resultado: 'NOMBRE_INVALIDO' }],
-    AGENDA_LLENA: [{ resultado: 'AGENDA_LLENA', servicio: CORTE }],
-    FECHA_FUERA_DE_VENTANA: [
-      { resultado: 'FECHA_FUERA_DE_VENTANA', cuando: 'pasada', ultimaFecha: '2026-12-05' },
-      { resultado: 'FECHA_FUERA_DE_VENTANA', cuando: 'muy_lejana', ultimaFecha: '2026-12-05' },
-    ],
-    DIA_SIN_ATENCION: [
-      {
-        resultado: 'DIA_SIN_ATENCION',
-        servicio: CORTE,
-        horarios: HORARIOS,
-        vigente: [{ dias: [2, 3], desde: '09:20', hasta: '19:20' }],
-      },
-    ],
-    SLOT_NO_VALIDO: [
-      {
-        resultado: 'SLOT_NO_VALIDO',
-        porque: 'fuera_de_la_grilla',
-        servicio: CORTE,
-        horarios: HORARIOS,
-        alQueApuntaba: null,
-      },
-      {
-        resultado: 'SLOT_NO_VALIDO',
-        porque: 'fuera_de_la_grilla',
-        servicio: CORTE,
-        horarios: HORARIOS,
-        alQueApuntaba: { pedida: '10:50', horario: LAS_ONCE },
-      },
-    ],
-    SLOT_OCUPADO: [{ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: HORARIOS }],
-    YA_TIENE_TURNO: [{ resultado: 'YA_TIENE_TURNO', turno: TURNO }],
-    SIN_PROPUESTA: [{ resultado: 'SIN_PROPUESTA' }],
-    YA_CONFIRMADO: [{ resultado: 'YA_CONFIRMADO', turno: TURNO }],
-    PROPUESTA_VENCIDA: [{ resultado: 'PROPUESTA_VENCIDA', servicio: CORTE, horarios: HORARIOS }],
-    SIN_TURNO: [{ resultado: 'SIN_TURNO' }],
-    TURNO_YA_PASO: [{ resultado: 'TURNO_YA_PASO' }],
-    TURNO_ACTIVO: [{ resultado: 'TURNO_ACTIVO', turno: TURNO }],
-    AVISO_DE_CANCELACION: [
-      { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: PENALIDAD },
-      { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: SIN_CARGO },
-    ],
-    CANCELADO: [
-      { resultado: 'CANCELADO', turno: TURNO, penalidad: PENALIDAD },
-      { resultado: 'CANCELADO', turno: TURNO, penalidad: SIN_CARGO },
-    ],
-    DERIVADA: [DERIVADA],
-  };
-
-  /**
-   * Los mensajes compuestos, con el nombre **derivado** del código y no escrito
-   * a mano: una lista de nombres al lado de la de salidas es otra lista que
-   * envejece.
-   */
-  const TODOS: Array<[string, MensajeClasificable]> = Object.entries(LAS_SALIDAS).flatMap(
-    ([codigo, salidas]) =>
-      salidas.map((salida, i): [string, MensajeClasificable] => [
-        salidas.length === 1 ? codigo : `${codigo} #${i + 1}`,
-        mensaje(salida),
-      ]),
-  );
+  const TODOS: Array<[string, MensajeClasificable]> = CON_NOMBRE.map(([nombre, salida]) => [
+    nombre,
+    mensaje(salida),
+  ]);
 
   /** Lo que la línea no deja pasar: algo que se toca, o una escritura afirmada. */
   function noLoPuedeEscribirElModelo(compuesto: MensajeClasificable): boolean {
@@ -754,5 +769,138 @@ describe('los dieciocho códigos (RF-2.2, D4)', () => {
 
     expect(losQueCaenMal(conElFicticio, () => false)).toContain('TURNO_MOVIDO');
     expect(losQueCaenMal(conElFicticio, esDeterminista)).toEqual([]);
+  });
+});
+
+/**
+ * **El prefijo de la repetición, detrás de la línea** (RF-5.3).
+ *
+ * El *"Te decía:"* de T52m existe porque el 2026-11-19 dos ciclos llegaron al
+ * mismo resultado y el cliente leyó dos veces el mismo texto, letra por letra.
+ * RF-5.3 lo deja **solo del lado determinista**, con el argumento de que del
+ * lado del modelo no hay repetición literal que tapar: dos redacciones de los
+ * mismos hechos no salen iguales.
+ *
+ * **Lo que este describe contesta es la duda abierta de la spec** —*"¿se borran
+ * o se quedan?"*— y la contesta con el dato: se compone cada una de las
+ * veintiocho salidas **dos veces**, la segunda con lo primero ya leído, y se
+ * cuenta de qué lado de la línea caen las que se prefijan.
+ *
+ * **Y `sinRepetir` no se condiciona a la línea, que es la decisión fina de esta
+ * tarea.** El prefijo se calcula sobre el molde, y el molde **es** el texto
+ * determinista: cuando el mensaje es del lado del modelo, el molde es el piso al
+ * que se cae (RF-2.3, RF-3.3), y ahí el que escribe es el código. Condicionarlo
+ * a `esDeterminista` reabriría T52m justo en ese camino: la segunda vuelta falla
+ * dos ciclos seguidos y el cliente vuelve a leer el mismo texto dos veces. Así
+ * que el prefijo queda **detrás** de la línea y no **dentro** de ella.
+ */
+describe('el prefijo de la repetición, detrás de la línea (RF-5.3)', () => {
+  /** El mismo mensaje dos veces: la segunda con el primero ya leído. */
+  function repetido(salida: SalidaDeUnEjecutor): MensajeAlCliente {
+    const primera = componer(salida, CONTEXTO);
+
+    return componer(salida, { ...CONTEXTO, ultimoQueLeyoElCliente: primera.texto });
+  }
+
+  function sePrefija(salida: SalidaDeUnEjecutor): boolean {
+    return repetido(salida).texto.startsWith(PREFIJO_DE_LA_REPETICION);
+  }
+
+  const SE_PREFIJAN = CON_NOMBRE.filter(([, salida]) => sePrefija(salida)).map(
+    ([nombre]) => nombre,
+  );
+
+  const DEL_MOLDE_Y_CON_PREFIJO = CON_NOMBRE.filter(
+    ([, salida]) => sePrefija(salida) && esDeterminista(repetido(salida)),
+  ).map(([nombre]) => nombre);
+
+  // `componer` es pura, así que el mismo contexto compone el mismo texto: los
+  // veintiocho se repiten letra por letra y el prefijo les aplica a todos. Es
+  // lo que ya decía la cura de T52m —*"también tapa los textos con datos
+  // adentro"*— ahora medido sobre los dieciocho códigos.
+  it('los veintiocho moldes se repiten letra por letra, así que el prefijo les aplica a todos', () => {
+    expect(SE_PREFIJAN).toHaveLength(28);
+  });
+
+  /**
+   * **La duda abierta, contestada: `sinRepetir` se queda.**
+   *
+   * Del lado determinista el prefijo aparece en **trece** de los veintiocho, así
+   * que no es código muerto y no se borra. La spec lo dejaba atado a este dato:
+   * *"si del lado determinista tampoco aparecen nunca, el código se va"*.
+   */
+  it('y trece son del lado del molde, así que `sinRepetir` no es código muerto', () => {
+    expect(DEL_MOLDE_Y_CON_PREFIJO).toHaveLength(13);
+    expect(DEL_MOLDE_Y_CON_PREFIJO).toContain('SIN_TURNO');
+  });
+
+  // El caso que creó el prefijo: `hola` y `tengo turno?` se juntaron, los dos
+  // ciclos llegaron a `SIN_TURNO` y el cliente leyó el mismo texto dos veces.
+  // Ese código cae del lado del molde por el término 4 —no trae un solo hecho—,
+  // así que la cura sigue cubriendo el caso que la motivó.
+  it('el caso que lo creó sigue del lado del molde: dos SIN_TURNO seguidos', () => {
+    const sinTurno = LAS_SALIDAS.SIN_TURNO[0];
+
+    expect(sePrefija(sinTurno)).toBe(true);
+    expect(esDeterminista(repetido(sinTurno))).toBe(true);
+  });
+
+  /**
+   * **El prefijo no puede aparecer en un mensaje que redactó el modelo**, y lo
+   * que lo garantiza es dónde vive: en `texto` y en ningún otro campo.
+   *
+   * La segunda vuelta recibe **los hechos** (R19) y devuelve un borrador que
+   * reemplaza `texto` entero (R20). Si el prefijo viajara en los hechos, el
+   * modelo podría copiarlo de ahí y el *"Te decía:"* saldría sobre un texto que
+   * nadie repitió. No viaja, y esto lo fija sobre las veintiocho.
+   */
+  it('no viaja en los hechos de ninguna de las veintiocho', () => {
+    for (const [nombre, salida] of CON_NOMBRE) {
+      const compuesto = repetido(salida);
+
+      expect(compuesto.texto, `${nombre} no se prefijó`).toContain(PREFIJO_DE_LA_REPETICION);
+      expect(
+        JSON.stringify(compuesto.datos ?? {}),
+        `${nombre} filtra el prefijo a los hechos`,
+      ).not.toContain(PREFIJO_DE_LA_REPETICION);
+    }
+  });
+
+  it('ni en la lista, los botones, la tarjeta o el aviso al barbero', () => {
+    for (const [nombre, salida] of CON_NOMBRE) {
+      const { lista, botones, contacto, datos, aviso } = repetido(salida);
+
+      expect(
+        JSON.stringify({ lista, botones, contacto, datos, aviso }),
+        `${nombre} lleva el prefijo fuera del texto`,
+      ).not.toContain(PREFIJO_DE_LA_REPETICION);
+    }
+  });
+
+  // Lo que R20 va a hacer cuando la segunda vuelta contesta: el borrador
+  // reemplaza `texto` y nada más. El prefijo se va con él **sin que nadie tenga
+  // que acordarse de sacarlo**, y los hechos quedan intactos para el guardia.
+  it('un borrador reemplaza el texto entero, así que el prefijo se va con él', () => {
+    const molde = repetido(LAS_SALIDAS.TURNO_ACTIVO[0]);
+    const redactado: MensajeAlCliente = {
+      ...molde,
+      texto: 'Sí, tenés el corte el sábado a las 09:20.',
+    };
+
+    expect(molde.texto).toContain(PREFIJO_DE_LA_REPETICION);
+    expect(JSON.stringify(redactado)).not.toContain(PREFIJO_DE_LA_REPETICION);
+    expect(redactado.datos).toEqual(molde.datos);
+  });
+
+  // La línea no lee el texto (R13), así que el prefijo no puede mover a nadie
+  // de lado. Vale la pena fijarlo: si alguna vez se clasificara por lo que el
+  // mensaje dice, un *"Te decía:"* adelante cambiaría la clasificación del mismo
+  // mensaje según si se repitió o no.
+  it('y no mueve a nadie de lado, porque la línea no lee el texto', () => {
+    for (const [nombre, salida] of CON_NOMBRE) {
+      expect(esDeterminista(repetido(salida)), nombre).toBe(
+        esDeterminista(componer(salida, CONTEXTO)),
+      );
+    }
   });
 });

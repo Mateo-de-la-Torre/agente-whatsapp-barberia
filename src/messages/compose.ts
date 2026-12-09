@@ -367,6 +367,35 @@ export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto)
  * falta nada más: el segundo ciclo manda el prefijado, que es distinto del
  * pelado, así que un tercero vuelve a mandar el pelado. Alterna, nunca manda
  * dos iguales seguidos, y un *"Te decía: Te decía: …"* no puede pasar.
+ *
+ * **Queda detrás de la línea, y no dentro de ella** (R15 de la 007, RF-5.3).
+ * RF-5.3 pide que el prefijo quede solo del lado determinista, y lo está sin
+ * que esta función pregunte nada: se calcula sobre el molde, y el molde **es**
+ * el texto determinista —cuando el mensaje cae del lado del modelo, el molde es
+ * el piso al que se vuelve si la segunda vuelta no contesta o el guardia la
+ * rechaza (RF-2.3, RF-3.3), y ahí el que escribe es el código—.
+ *
+ * **Condicionarlo a `esDeterminista` sería peor, y se midió antes de decidirlo.**
+ * Reabriría T52m justo en el camino de fallo: dos ciclos seguidos con la
+ * redacción caída vuelven a mandar el mismo molde, y el cliente vuelve a leer
+ * el mismo texto dos veces. De las veintiocho salidas que `linea.test.ts`
+ * recorre, **las veintiocho** se repiten letra por letra y **trece** son del
+ * lado del molde, así que esta función no es código muerto: entre ellas está
+ * `SIN_TURNO`, que es el caso del 2026-11-19 que la creó.
+ *
+ * **Lo que hace que el prefijo no pueda aparecer en un texto que redactó el
+ * modelo** es dónde vive: en `texto` y en ningún otro campo. La segunda vuelta
+ * recibe **los hechos** y devuelve un borrador que reemplaza `texto` entero, así
+ * que el prefijo se va con él sin que nadie tenga que acordarse de sacarlo. Hay
+ * un test que lo fija sobre las veintiocho.
+ *
+ * **Lo que sí queda abierto, dicho acá porque es donde se va a buscar.** El
+ * texto prefijado sí llega al modelo, pero por el **historial** y no por los
+ * hechos: `agregarLlamada` guarda lo que el cliente leyó y `claude.client.ts` lo
+ * manda como `assistant`, fiel a lo que leyó. O sea que el modelo puede ver un
+ * *"Te decía:"* en su propia boca y copiarlo. Sanear el historial no es de esta
+ * tarea —hay conversaciones de 48 h en Redis con la forma vieja—: es del prompt
+ * de la segunda vuelta (R19).
  */
 function sinRepetir(texto: string, contexto: ContextoDelTexto): string {
   if (contexto.ultimoQueLeyoElCliente !== texto) return texto;
