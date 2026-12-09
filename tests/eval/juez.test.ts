@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ErrorDeClaude } from '../../src/agent/claude.client';
 import {
+  contarVeredictos,
   juzgar,
   MINIMO_ACEPTABLE,
   parsearVeredicto,
   promptDelJuez,
   type EntradaDelJuez,
   type PuertosDelJuez,
+  type RegistroDelJuez,
 } from '../../src/eval/juez';
 
 /**
@@ -260,5 +262,236 @@ describe('promptDelJuez', () => {
   it('nombra el registro del barbero y el límite de emojis (D11)', () => {
     expect(prompt()).toMatch(/rioplatense|argentin/i);
     expect(prompt()).toMatch(/emoji/i);
+  });
+});
+
+/**
+ * La aritmética (R4).
+ *
+ * Es lo único de la tarea que puede estar mal sin que se vea: un promedio mal
+ * calculado sale igual de prolijo que uno bien calculado, y el número de RF-6
+ * es lo que va a decidir si la spec sirvió. Por eso los conteos viven en una
+ * función aparte y se prueban con registros armados a mano, sin juez.
+ */
+
+function registro(sobre: Partial<RegistroDelJuez> = {}): RegistroDelJuez {
+  return {
+    caso: 'un-caso',
+    situacion: 'una situación',
+    lado: 'modelo',
+    texto: 'un texto',
+    fidelidad: { veredicto: 'ok', sinRespaldo: [] },
+    naturalidad: 4,
+    concision: 4,
+    porque: 'bien',
+    veredicto: 'acierto',
+    motivo: null,
+    modeloQueRedacto: 'claude-haiku-5-5',
+    modeloQueJuzgo: 'claude-sonnet-5-5',
+    ...sobre,
+  };
+}
+
+/** Un caso que el juez no pudo leer: sin puntajes y con su motivo. */
+function noMedido(motivo: string, caso = 'no-medido'): RegistroDelJuez {
+  return registro({
+    caso,
+    veredicto: 'no_medido',
+    naturalidad: null,
+    concision: null,
+    porque: null,
+    motivo,
+  });
+}
+
+/** Un caso con un dato sin respaldo. Por RF-6.2 su veredicto ya es falla. */
+function conFallaDeFidelidad(naturalidad = 5, concision = 5): RegistroDelJuez {
+  return registro({
+    caso: 'sin-respaldo',
+    fidelidad: { veredicto: 'falla', sinRespaldo: ['$17.000'] },
+    naturalidad,
+    concision,
+    veredicto: 'falla',
+  });
+}
+
+describe('la fidelidad se cuenta sobre lo medido', () => {
+  /** Los cinco casos del ejemplo del plan: uno sin respaldo y uno sin medir. */
+  const DEL_PLAN: RegistroDelJuez[] = [
+    registro({ caso: 'saludo' }),
+    conFallaDeFidelidad(),
+    registro({ caso: 'no-llega' }),
+    noMedido('429 Too Many Requests', 'hora-que-no-existe'),
+    registro({ caso: 'atajo' }),
+  ];
+
+  it('dice 3 de 4 y no 4 de 5: el caso que se cayó no entra en ninguna cubeta', () => {
+    const { fidelidad } = contarVeredictos(DEL_PLAN);
+
+    expect(fidelidad).toEqual({ medidos: 4, ok: 3, fallas: 1 });
+    expect(fidelidad.medidos).not.toBe(5);
+  });
+
+  it('las dos cubetas suman exactamente lo medido', () => {
+    const { fidelidad } = contarVeredictos(DEL_PLAN);
+
+    expect(fidelidad.ok + fidelidad.fallas).toBe(fidelidad.medidos);
+  });
+
+  it('se informa en casos y no en promedio', () => {
+    // Promediar un criterio que es falla automática lo convierte en un criterio
+    // más. Con dos cincos y una falla, un promedio daría 3,33 y aprobaría.
+    const { puntajes, fidelidad } = contarVeredictos([conFallaDeFidelidad(5, 5)]);
+
+    expect(fidelidad.fallas).toBe(1);
+    // Es el mutante (g) a nivel agregado: si la fidelidad entrara en el
+    // promedio de los puntajes, esto bajaría de 5.
+    expect(puntajes.naturalidad).toBe(5);
+    expect(puntajes.concision).toBe(5);
+  });
+
+  it('una falla de fidelidad nunca cuenta como acierto', () => {
+    const conteo = contarVeredictos([registro(), conFallaDeFidelidad()]);
+
+    expect(conteo.aciertos).toBe(1);
+    expect(conteo.fallas).toBe(1);
+  });
+
+  it('sin nada medido, las cubetas quedan en cero y no mienten', () => {
+    const { fidelidad } = contarVeredictos([noMedido('sin clave')]);
+
+    expect(fidelidad).toEqual({ medidos: 0, ok: 0, fallas: 0 });
+  });
+});
+
+describe('los promedios excluyen lo no medido', () => {
+  it('un caso sin puntajes no arrastra el promedio hacia abajo', () => {
+    // Si un `no_medido` contara como 0, dos cuatros y un no medido darían 2,7.
+    const conteo = contarVeredictos([
+      registro({ naturalidad: 4, concision: 4 }),
+      registro({ naturalidad: 4, concision: 4 }),
+      noMedido('socket hang up'),
+    ]);
+
+    expect(conteo.puntajes.naturalidad).toBe(4);
+    expect(conteo.puntajes.concision).toBe(4);
+    expect(conteo.puntajes.conPuntaje).toBe(2);
+  });
+
+  it('una falla sí entra en el promedio: está medida', () => {
+    // Un caso reprobado por fidelidad tiene puntajes de verdad, y son los que
+    // R23 compara contra la línea base. Sacarlos la sesgaría.
+    const conteo = contarVeredictos([
+      registro({ naturalidad: 5, concision: 5 }),
+      conFallaDeFidelidad(1, 1),
+    ]);
+
+    expect(conteo.puntajes.naturalidad).toBe(3);
+    expect(conteo.puntajes.conPuntaje).toBe(2);
+  });
+
+  it('con cero medidos da null y no cero: un 0 de 5 mentiría', () => {
+    const conteo = contarVeredictos([noMedido('429'), noMedido('429')]);
+
+    expect(conteo.puntajes.naturalidad).toBeNull();
+    expect(conteo.puntajes.concision).toBeNull();
+  });
+
+  it('una falla medida sin puntajes no cuenta como un cero', () => {
+    // El caso que deja R3: la fidelidad falló y además el juez se trabó, así
+    // que el veredicto es `falla` —está medido— pero no hay puntajes. Por eso
+    // los dos conteos se llaman distinto: `fidelidad.medidos` son los casos con
+    // veredicto, y `puntajes.conPuntaje` son los que tienen puntaje.
+    const sinPuntajes = registro({
+      fidelidad: { veredicto: 'falla', sinRespaldo: ['$17.000'] },
+      veredicto: 'falla',
+      naturalidad: null,
+      concision: null,
+      porque: null,
+      motivo: 'el juez no contestó un objeto JSON',
+    });
+    const conteo = contarVeredictos([registro({ naturalidad: 4, concision: 4 }), sinPuntajes]);
+
+    expect(conteo.medidos).toBe(2);
+    expect(conteo.fidelidad).toEqual({ medidos: 2, ok: 1, fallas: 1 });
+    expect(conteo.puntajes.conPuntaje).toBe(1);
+    expect(conteo.puntajes.naturalidad).toBe(4);
+  });
+
+  it('sin un solo registro tampoco inventa un número', () => {
+    const conteo = contarVeredictos([]);
+
+    expect(conteo.total).toBe(0);
+    expect(conteo.puntajes.naturalidad).toBeNull();
+  });
+
+  it('redondea a un decimal, como el resto de la casa', () => {
+    const conteo = contarVeredictos([
+      registro({ naturalidad: 4, concision: 5 }),
+      registro({ naturalidad: 4, concision: 5 }),
+      registro({ naturalidad: 5, concision: 4 }),
+    ]);
+
+    expect(conteo.puntajes.naturalidad).toBe(4.3);
+    expect(conteo.puntajes.concision).toBe(4.7);
+  });
+});
+
+describe('las tres cubetas del veredicto', () => {
+  it('cuenta aciertos, fallas y no medidos, y los tres suman el total', () => {
+    const conteo = contarVeredictos([
+      registro(),
+      registro(),
+      conFallaDeFidelidad(),
+      noMedido('429'),
+    ]);
+
+    expect(conteo).toMatchObject({ total: 4, medidos: 3, aciertos: 2, fallas: 1, noMedidos: 1 });
+    expect(conteo.aciertos + conteo.fallas + conteo.noMedidos).toBe(conteo.total);
+  });
+
+  it('agrupa los no medidos por motivo, para poder decir cuántos de cada cosa', () => {
+    const conteo = contarVeredictos([
+      noMedido('429 Too Many Requests', 'uno'),
+      noMedido('429 Too Many Requests', 'dos'),
+      noMedido('socket hang up', 'tres'),
+    ]);
+
+    expect(conteo.motivos).toEqual([
+      { motivo: '429 Too Many Requests', casos: 2 },
+      { motivo: 'socket hang up', casos: 1 },
+    ]);
+  });
+
+  it('un caso medido no aporta ningún motivo', () => {
+    expect(contarVeredictos([registro()]).motivos).toEqual([]);
+  });
+});
+
+describe('molde contra modelo, que es lo que compara RF-6.5', () => {
+  const MEZCLA: RegistroDelJuez[] = [
+    registro({ lado: 'molde', naturalidad: 2, concision: 5 }),
+    registro({ lado: 'molde', naturalidad: 3, concision: 4 }),
+    registro({ lado: 'modelo', naturalidad: 4, concision: 5 }),
+    registro({ lado: 'modelo', naturalidad: 5, concision: 4 }),
+  ];
+
+  it('promedia cada lado por separado', () => {
+    const { porLado } = contarVeredictos(MEZCLA);
+
+    expect(porLado.molde).toEqual({ conPuntaje: 2, naturalidad: 2.5, concision: 4.5 });
+    expect(porLado.modelo).toEqual({ conPuntaje: 2, naturalidad: 4.5, concision: 4.5 });
+  });
+
+  it('un lado sin casos da null y no cero', () => {
+    const { porLado } = contarVeredictos([registro({ lado: 'modelo' })]);
+
+    expect(porLado.molde).toEqual({ conPuntaje: 0, naturalidad: null, concision: null });
+  });
+
+  it('el promedio general es sobre los dos lados juntos', () => {
+    // Que los dos lados se informen aparte no parte la cuenta global: el
+    // reporte muestra las tres cosas.
+    expect(contarVeredictos(MEZCLA).puntajes.naturalidad).toBe(3.5);
   });
 });

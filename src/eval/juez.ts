@@ -224,6 +224,131 @@ function primerObjeto(crudo: string): string | null {
 }
 
 /**
+ * La fidelidad, en casos y **nunca en promedio** (R4, RF-6.2).
+ *
+ * Promediar un criterio que es falla automática lo convierte en un criterio
+ * más: con dos cincos y una falla, un promedio daría 3,33 y aprobaría.
+ */
+export interface ConteoDeFidelidad {
+  /** Los casos con veredicto. Un `no_medido` no entra en ninguna cubeta. */
+  medidos: number;
+  ok: number;
+  fallas: number;
+}
+
+/** Los dos puntajes de opinión, promediados. `null` cuando no hay ninguno. */
+export interface PuntajesPromediados {
+  /**
+   * Los casos que trajeron puntaje, que **no** es lo mismo que los medidos: un
+   * caso con una falla de fidelidad y el juez trabado tiene veredicto —está
+   * medido— y no tiene puntajes. Los dos conteos se llaman distinto a propósito.
+   */
+  conPuntaje: number;
+  naturalidad: number | null;
+  concision: number | null;
+}
+
+/** Por qué no se midió y cuántos cayeron por lo mismo. */
+export interface MotivoNoMedido {
+  motivo: string;
+  casos: number;
+}
+
+export interface ConteoDelJuez {
+  total: number;
+  medidos: number;
+  aciertos: number;
+  fallas: number;
+  noMedidos: number;
+  /** Agrupados por el motivo exacto; acortarlo para mostrarlo es del CLI (R5). */
+  motivos: MotivoNoMedido[];
+  fidelidad: ConteoDeFidelidad;
+  puntajes: PuntajesPromediados;
+  /** El mismo cálculo partido por lado: es lo que compara RF-6.5. */
+  porLado: { molde: PuntajesPromediados; modelo: PuntajesPromediados };
+}
+
+/**
+ * Los conteos de una corrida.
+ *
+ * Es lo único de la tarea que puede estar mal sin que se vea: un promedio mal
+ * calculado sale igual de prolijo que uno bien calculado, y este número es el
+ * que va a decidir si la spec sirvió. Por eso vive en una función aparte y se
+ * prueba con registros armados a mano, sin juez —el mismo motivo por el que
+ * `contar` está separada de `correrLote` en `correr.ts`—.
+ *
+ * **Tres cubetas y no dos**, heredadas de `correr.ts`: un 429 o un timeout no
+ * son el agente escribiendo mal, así que los porcentajes salen sobre lo que sí
+ * se midió y los no medidos se dicen aparte con su motivo.
+ */
+export function contarVeredictos(registros: readonly RegistroDelJuez[]): ConteoDelJuez {
+  const medidos = registros.filter((registro) => registro.veredicto !== 'no_medido');
+  const sinMedir = registros.filter((registro) => registro.veredicto === 'no_medido');
+
+  return {
+    total: registros.length,
+    medidos: medidos.length,
+    aciertos: medidos.filter((registro) => registro.veredicto === 'acierto').length,
+    fallas: medidos.filter((registro) => registro.veredicto === 'falla').length,
+    noMedidos: sinMedir.length,
+    motivos: agruparMotivos(sinMedir),
+    fidelidad: {
+      medidos: medidos.length,
+      ok: medidos.filter((registro) => registro.fidelidad.veredicto === 'ok').length,
+      fallas: medidos.filter((registro) => registro.fidelidad.veredicto === 'falla').length,
+    },
+    // Los puntajes de un caso reprobado por fidelidad **sí** entran: están
+    // medidos, y son lo que R23 compara contra la línea base. Sacarlos del
+    // promedio por un caso reprobado lo sesgaría.
+    puntajes: promediar(medidos),
+    porLado: {
+      molde: promediar(medidos.filter((registro) => registro.lado === 'molde')),
+      modelo: promediar(medidos.filter((registro) => registro.lado === 'modelo')),
+    },
+  };
+}
+
+function promediar(registros: readonly RegistroDelJuez[]): PuntajesPromediados {
+  const naturalidad = registros.map((registro) => registro.naturalidad).filter(esNumero);
+  const concision = registros.map((registro) => registro.concision).filter(esNumero);
+
+  return {
+    conPuntaje: naturalidad.length,
+    naturalidad: promedio(naturalidad),
+    concision: promedio(concision),
+  };
+}
+
+function esNumero(puntaje: number | null): puntaje is number {
+  return puntaje !== null;
+}
+
+/**
+ * Con un decimal, como el `porcentaje` de `correr.ts`. **`null` y no 0 cuando no
+ * hay nada**: un 0 de 5 se lee como el peor puntaje posible, y lo que pasó es
+ * que no se midió nada.
+ */
+function promedio(puntajes: readonly number[]): number | null {
+  if (puntajes.length === 0) return null;
+
+  const suma = puntajes.reduce((total, puntaje) => total + puntaje, 0);
+
+  return Math.round((suma / puntajes.length) * 10) / 10;
+}
+
+/** En el orden en que aparecieron: el primero que falló se lee primero. */
+function agruparMotivos(sinMedir: readonly RegistroDelJuez[]): MotivoNoMedido[] {
+  const porMotivo = new Map<string, number>();
+
+  for (const registro of sinMedir) {
+    const motivo = registro.motivo ?? 'sin motivo';
+    porMotivo.set(motivo, (porMotivo.get(motivo) ?? 0) + 1);
+  }
+
+  return [...porMotivo].map(([motivo, casos]) => ({ motivo, casos }));
+}
+
+/**
  * El prompt del juez.
  *
  * Lleva los **hechos** a propósito, y no solo el texto: sin ellos no se puede
