@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MODELO_POR_OMISION } from '../../src/agent/claude.client';
+import { MODELO_POR_OMISION, TIMEOUT_MILISEGUNDOS } from '../../src/agent/claude.client';
 import {
-  MODELO_DEL_JUEZ_POR_OMISION,
   campoAnthropicModelJuez,
+  campoTimeoutDeLaRedaccion,
   leerEnvClaude,
+  MODELO_DEL_JUEZ_POR_OMISION,
+  TIMEOUT_DE_LA_REDACCION_POR_OMISION,
 } from '../../src/config/env.claude';
 
 /**
@@ -71,10 +73,89 @@ describe('campoAnthropicModelJuez', () => {
   });
 });
 
+/**
+ * El presupuesto de tiempo de la segunda vuelta (R18, spec 007 RF-7.2).
+ *
+ * **La aserción que importa es la primera**, y es la que RF-7.2 pide: el techo
+ * de la segunda vuelta tiene que ser **estrictamente menor** que el de la
+ * primera. No alcanza con escribirlo en un comentario, porque es una variable
+ * de entorno: alguien le puede poner cualquier número a mano, en un `.env` que
+ * nadie revisa. Por eso el que lo sostiene es el **esquema**, y por eso hay
+ * tests de que un valor que no cumple la relación **no arranca**.
+ */
+describe('el presupuesto de la segunda vuelta (RF-7.2)', () => {
+  it('es estrictamente menor que el techo de la primera vuelta', () => {
+    expect(TIMEOUT_DE_LA_REDACCION_POR_OMISION).toBeLessThan(TIMEOUT_MILISEGUNDOS);
+  });
+
+  it('son 3 segundos, y el de la primera vuelta sigue en 8', () => {
+    expect(TIMEOUT_DE_LA_REDACCION_POR_OMISION).toBe(3_000);
+    expect(TIMEOUT_MILISEGUNDOS).toBe(8_000);
+  });
+});
+
+describe('campoTimeoutDeLaRedaccion', () => {
+  it('usa el valor por omisión cuando no está puesta', () => {
+    const resultado = campoTimeoutDeLaRedaccion.safeParse(undefined);
+
+    expect(resultado.success).toBe(true);
+    expect(resultado.data).toBe(TIMEOUT_DE_LA_REDACCION_POR_OMISION);
+  });
+
+  it('trata la variable vacía como no puesta', () => {
+    const resultado = campoTimeoutDeLaRedaccion.safeParse('');
+
+    expect(resultado.success).toBe(true);
+    expect(resultado.data).toBe(TIMEOUT_DE_LA_REDACCION_POR_OMISION);
+  });
+
+  it('respeta el número que se le ponga, que llega como cadena', () => {
+    const resultado = campoTimeoutDeLaRedaccion.safeParse('1500');
+
+    expect(resultado.success).toBe(true);
+    expect(resultado.data).toBe(1500);
+  });
+
+  // Acá está el candado de RF-7.2: la relación entre los dos presupuestos la
+  // sostiene el esquema y no la buena memoria del que escribe el `.env`.
+  it.each([
+    ['el techo de la primera vuelta', String(TIMEOUT_MILISEGUNDOS)],
+    ['más que la primera vuelta', '9000'],
+    ['los 10 segundos de RNF-1 enteros', '10000'],
+  ])('no arranca con %s', (_caso, valor) => {
+    const resultado = campoTimeoutDeLaRedaccion.safeParse(valor);
+
+    expect(resultado.success).toBe(false);
+  });
+
+  it.each([
+    ['cero', '0'],
+    ['un negativo', '-1'],
+    ['algo que no es un número', 'tres segundos'],
+    ['un decimal, porque son milisegundos', '2500.5'],
+  ])('tampoco arranca con %s', (_caso, valor) => {
+    const resultado = campoTimeoutDeLaRedaccion.safeParse(valor);
+
+    expect(resultado.success).toBe(false);
+  });
+
+  it('el mensaje de error nombra la relación que no se cumple', () => {
+    const resultado = campoTimeoutDeLaRedaccion.safeParse('9000');
+
+    expect(resultado.success).toBe(false);
+    expect(JSON.stringify(resultado.error?.issues)).toMatch(/primera vuelta/);
+  });
+});
+
 describe('leerEnvClaude', () => {
   it('devuelve el modelo del juez por omisión sin que haya que configurar nada', () => {
     const env = conEntorno(
-      { ANTHROPIC_API_KEY: CLAVE, ANTHROPIC_MODEL: undefined, ANTHROPIC_MODEL_JUEZ: undefined },
+      {
+        ANTHROPIC_API_KEY: CLAVE,
+        ANTHROPIC_MODEL: undefined,
+        ANTHROPIC_MODEL_JUEZ: undefined,
+        TIMEOUT_REDACCION_MILISEGUNDOS: undefined,
+      },
       () => leerEnvClaude(),
     );
 
@@ -82,7 +163,34 @@ describe('leerEnvClaude', () => {
       apiKey: CLAVE,
       modelo: MODELO_POR_OMISION,
       modeloJuez: MODELO_DEL_JUEZ_POR_OMISION,
+      timeoutRedaccionMs: TIMEOUT_DE_LA_REDACCION_POR_OMISION,
     });
+  });
+
+  it('deja bajar el presupuesto de la segunda vuelta sin tocar código', () => {
+    const env = conEntorno(
+      { ANTHROPIC_API_KEY: CLAVE, TIMEOUT_REDACCION_MILISEGUNDOS: '1200' },
+      () => leerEnvClaude(),
+    );
+
+    expect(env.timeoutRedaccionMs).toBe(1200);
+  });
+
+  it('y no deja subirlo por encima de la primera vuelta', () => {
+    const error = conEntorno(
+      { ANTHROPIC_API_KEY: CLAVE, TIMEOUT_REDACCION_MILISEGUNDOS: '12000' },
+      () => {
+        try {
+          leerEnvClaude();
+          return null;
+        } catch (e) {
+          return e as Error;
+        }
+      },
+    );
+
+    expect(error).not.toBeNull();
+    expect(error?.message).toContain('TIMEOUT_REDACCION_MILISEGUNDOS');
   });
 
   it('deja cambiar el modelo del juez sin tocar el que redacta', () => {

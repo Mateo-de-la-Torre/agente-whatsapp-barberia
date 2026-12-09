@@ -89,6 +89,23 @@ export const ESFUERZO = 'low' as const;
 export const TIMEOUT_MILISEGUNDOS = 8_000;
 export const REINTENTOS = 1;
 
+/**
+ * Lo que la **segunda vuelta** no hace: reintentar (RF-7.2 de la 007).
+ *
+ * El reintento de arriba se justifica porque sin él el cliente tiene que
+ * escribir de nuevo. Acá no: cuando la segunda vuelta corre, el molde **ya está
+ * compuesto** y es correcto (RF-2.3, RF-3.3), así que reintentar es hacer
+ * esperar al cliente por el tono de un mensaje que ya está listo para salir. Si
+ * la llamada no llega a tiempo o falla, sale el molde y no se pierde nada más
+ * que la redacción.
+ *
+ * El techo de tiempo de esa vuelta **no** está acá sino en `src/config/`: es
+ * configurable porque es un número que hay que poder bajar sin tocar código
+ * cuando se mida la latencia del ciclo entero (R24). Lo único que no es
+ * configurable es este cero.
+ */
+export const REINTENTOS_DE_LA_REDACCION = 0;
+
 /** Lo que se le dice al barbero cuando el modelo se negó a contestar. */
 export const MOTIVO_RECHAZO =
   'El modelo no pudo procesar este mensaje. Lo deriva sin interpretarlo para que lo vea una persona.';
@@ -174,12 +191,27 @@ const PREFIJO_TOOL_USE = 'toolu_hist_';
 export function crearClienteDelSdk(opciones: {
   apiKey: string;
   timeoutMs?: number;
+  reintentos?: number;
 }): MensajesDeClaude {
-  return new Anthropic({
-    apiKey: opciones.apiKey,
+  return new Anthropic({ apiKey: opciones.apiKey, ...presupuestoDelSdk(opciones) }).messages;
+}
+
+/**
+ * De nuestros dos nombres a los dos del SDK, y el único lugar donde viven los
+ * valores por omisión.
+ *
+ * Está afuera de `crearClienteDelSdk` para poder probarlo: lo que el SDK
+ * recibió no se puede leer de vuelta sin meterse en sus privados, así que la
+ * traducción se prueba acá y el constructor queda con una línea sin decisiones.
+ */
+export function presupuestoDelSdk(opciones: { timeoutMs?: number; reintentos?: number }): {
+  timeout: number;
+  maxRetries: number;
+} {
+  return {
     timeout: opciones.timeoutMs ?? TIMEOUT_MILISEGUNDOS,
-    maxRetries: REINTENTOS,
-  }).messages;
+    maxRetries: opciones.reintentos ?? REINTENTOS,
+  };
 }
 
 /** El agente de verdad, el que ocupa el lugar del maniquí de T29. */

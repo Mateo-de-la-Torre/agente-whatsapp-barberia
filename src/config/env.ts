@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
-import { campoAnthropicApiKey, campoAnthropicModel } from './env.claude';
+import { campoAnthropicApiKey, campoAnthropicModel, campoTimeoutDeLaRedaccion } from './env.claude';
 import { campoDatabaseUrl } from './env.db';
 import { campoRedisUrl } from './env.redis';
 import { validarEntorno } from './validar';
@@ -20,10 +20,16 @@ const esquema = z.object({
   REDIS_URL: campoRedisUrl,
   PORT: z.coerce.number().int().positive().default(3000),
 
-  // Motor de IA. Los dos campos se definen en ./env.claude.ts, que es el que
+  // Motor de IA. Los tres campos se definen en ./env.claude.ts, que es el que
   // usa el simulador: así el nombre del modelo por omisión es uno solo.
   ANTHROPIC_API_KEY: campoAnthropicApiKey,
   ANTHROPIC_MODEL: campoAnthropicModel,
+
+  // El techo de la segunda vuelta, la que redacta (spec 007, RF-7.2). Lo valida
+  // el servidor y no solo el simulador porque el que corre esa vuelta es el
+  // ciclo: un despliegue con el número mal puesto no tiene que levantar. El
+  // esquema exige que sea menor que el techo de la primera vuelta.
+  TIMEOUT_REDACCION_MILISEGUNDOS: campoTimeoutDeLaRedaccion,
 
   // WhatsApp Cloud API. El identificador del número NO está acá: vive en la
   // tabla Barberia, porque es lo que enruta cada webhook a su barbería.
@@ -48,6 +54,7 @@ export const env = {
   redisUrl: vars.REDIS_URL,
   anthropicApiKey: vars.ANTHROPIC_API_KEY,
   anthropicModel: vars.ANTHROPIC_MODEL,
+  timeoutRedaccionMs: vars.TIMEOUT_REDACCION_MILISEGUNDOS,
   whatsapp: {
     accessToken: vars.WHATSAPP_ACCESS_TOKEN,
     verifyToken: vars.WHATSAPP_VERIFY_TOKEN,

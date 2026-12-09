@@ -33,6 +33,19 @@ describe('src/config/env.ts', () => {
   it('ya no expone un objeto google: lo que queda por barbería es el id del calendario', () => {
     expect(envTs).not.toMatch(/google:\s*\{/);
   });
+
+  // El que corre la segunda vuelta es el servidor (R20), así que el presupuesto
+  // tiene que validarse **al arrancar** y no la primera vez que se redacta: un
+  // despliegue con el número mal puesto no levanta. Se verifica leyendo el
+  // archivo, que es como este test mira el esquema sin importarlo.
+  //
+  // Se busca el **renglón del esquema** —el nombre y el campo juntos— y no el
+  // nombre suelto: el nombre aparece tres veces en este archivo, así que un
+  // `toContain` seguiría pasando con la variable sacada del esquema. Lo
+  // encontró el mutante (e), que sobrevivió hasta que este test se apretó.
+  it('declara el presupuesto de la segunda vuelta, que es del servidor (RF-7.2)', () => {
+    expect(envTs).toMatch(/TIMEOUT_REDACCION_MILISEGUNDOS:\s*campoTimeoutDeLaRedaccion/);
+  });
 });
 
 describe('.env.example', () => {

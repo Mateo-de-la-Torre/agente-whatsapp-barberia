@@ -7,6 +7,10 @@ import {
   interpretarRespuesta,
   MODELO_POR_OMISION,
   MOTIVO_RECHAZO,
+  presupuestoDelSdk,
+  REINTENTOS,
+  REINTENTOS_DE_LA_REDACCION,
+  TIMEOUT_MILISEGUNDOS,
   type DatosDeLaBarberia,
   type MensajesDeClaude,
 } from '../../src/agent/claude.client';
@@ -138,6 +142,50 @@ function agenteCon(
     }),
   };
 }
+
+/**
+ * Los dos presupuestos de tiempo (R18, spec 007 RF-7.2).
+ *
+ * El del ciclo tiene un reintento porque un 429 pasajero se arregla solo y
+ * reintentar es más rápido que pedirle a la persona que escriba de nuevo. El de
+ * la **segunda vuelta** no tiene ninguno, y el motivo es que ahí ya hay un
+ * mensaje correcto compuesto: reintentar es hacer esperar al cliente por el
+ * tono de un mensaje que ya está listo para salir (RF-3.3).
+ *
+ * Se prueba sobre `presupuestoDelSdk` y no sobre el cliente armado, porque lo
+ * que el SDK recibe no se puede leer de vuelta sin meterse en sus privados.
+ */
+describe('el presupuesto de cada vuelta (RF-7.2)', () => {
+  it('la segunda vuelta no reintenta, y la primera sí', () => {
+    expect(REINTENTOS_DE_LA_REDACCION).toBe(0);
+    expect(REINTENTOS).toBe(1);
+  });
+
+  it('por omisión son los del ciclo del cliente', () => {
+    expect(presupuestoDelSdk({})).toEqual({
+      timeout: TIMEOUT_MILISEGUNDOS,
+      maxRetries: REINTENTOS,
+    });
+  });
+
+  it('y la segunda vuelta pasa su techo y sus cero reintentos', () => {
+    expect(presupuestoDelSdk({ timeoutMs: 3_000, reintentos: REINTENTOS_DE_LA_REDACCION })).toEqual(
+      {
+        timeout: 3_000,
+        maxRetries: 0,
+      },
+    );
+  });
+
+  // El juez de la 007 pasa solo el techo: corre fuera del ciclo del cliente y
+  // el reintento le sirve igual, así que no se lo toca.
+  it('un techo sin reintentos propios deja el reintento del ciclo', () => {
+    expect(presupuestoDelSdk({ timeoutMs: 60_000 })).toEqual({
+      timeout: 60_000,
+      maxRetries: REINTENTOS,
+    });
+  });
+});
 
 describe('lo que se le manda al modelo', () => {
   it('usa el modelo que se le configuró, sin elegirlo por su cuenta', async () => {
