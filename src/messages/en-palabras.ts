@@ -75,6 +75,23 @@ export function duracionTexto(duracionMin: number): string {
 }
 
 /**
+ * El porcentaje con su signo: `50 %`.
+ *
+ * **El espacio antes del signo no es cosmético:** es la forma que ya escriben
+ * los cuatro lugares que dicen un porcentaje, y el guardia de R16 compara
+ * cadenas. Un `50%` pegado no coincidiría con el `50 %` del texto.
+ *
+ * Dos de esos cuatro lugares **no** pasan por acá: las líneas de la política,
+ * que las arma `textoPolitica` en `src/domain/policy.ts` con su propia
+ * plantilla. No se las hizo pasar porque sería `domain/` importando de
+ * `messages/`, al revés de como van las capas. Hay un test que ata las dos
+ * formas, así que si alguna deriva cae ahí y no en el guardia.
+ */
+export function porcentajeTexto(porcentaje: number): string {
+  return `${porcentaje} %`;
+}
+
+/**
  * El día como lo diría una persona: "hoy", "mañana", "el jueves".
  *
  * RF-2.3 lo pide para la oferta de horarios, y vale igual para cualquier fecha

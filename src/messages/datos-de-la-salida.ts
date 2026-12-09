@@ -13,7 +13,13 @@ import type { SalidaConsultarTurno } from '../agent/executors/consultar-turno';
 import type { SalidaCancelarTurno } from '../agent/executors/cancelar-turno';
 import type { SalidaDerivar } from '../agent/executors/derivar';
 import type { Penalidad } from '../domain/policy';
-import { diaEnPalabras, duracionTexto, enPesos, type ElInstante } from './en-palabras';
+import {
+  diaEnPalabras,
+  duracionTexto,
+  enPesos,
+  porcentajeTexto,
+  type ElInstante,
+} from './en-palabras';
 
 /**
  * Con qué se respalda, ante el modelo, el texto que ya salió (T52n).
@@ -95,11 +101,28 @@ export interface ServicioDeLosDatos {
   duracionTexto: string;
 }
 
-/** Lo que se cobra por cancelar (RF-5.1 a RF-5.3). */
+/**
+ * Lo que se cobra por cancelar (RF-5.1 a RF-5.3).
+ *
+ * **Las dos formas renderizadas entran por D10**, y no son un adorno. Mientras
+ * la línea de decisión tenía un término para el monto, un mensaje con penalidad
+ * era determinista por definición y el guardia no tenía que mirarlo. Anulado
+ * ese término (D9), estos mensajes siguen siendo deterministas **por sus
+ * botones** —y eso alcanza hoy—, pero no va a alcanzar en la **002, RF-1.2**:
+ * ahí el aviso de *"no voy a poder ir"* informa la penalidad y sale **sin
+ * botones** si es el primer mensaje de la conversación. Desde ese día el
+ * guardia es lo único que cuida ese dato, y compara cadenas.
+ *
+ * Los dos viajan **también cuando no hay cargo**, con el cero renderizado: el
+ * que decide no nombrarlo es el texto. Omitirlos obligaría al guardia a
+ * distinguir "no hay dato" de "el dato es cero".
+ */
 export interface PenalidadDeLosDatos {
   hayPenalidad: boolean;
   porcentaje: number;
+  porcentajeTexto: string;
   monto: number;
+  montoEnPesos: string;
 }
 
 /**
@@ -214,7 +237,9 @@ export function datosDeLaSalida(
     datos.penalidad = {
       hayPenalidad: penalidad.hayPenalidad,
       porcentaje: penalidad.porcentaje,
+      porcentajeTexto: porcentajeTexto(penalidad.porcentaje),
       monto: penalidad.monto,
+      montoEnPesos: enPesos(penalidad.monto),
     };
   }
 

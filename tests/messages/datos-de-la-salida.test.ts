@@ -54,6 +54,14 @@ const EL_SABADO = {
   zonaHoraria: 'America/Argentina/Cordoba',
 };
 
+/** El contexto entero del compositor, para los tests que comparan con el texto. */
+const CONTEXTO = {
+  ...EL_SABADO,
+  yaHuboOferta: false,
+  ultimoMensajeDelCliente: null,
+  ultimoQueLeyoElCliente: null,
+};
+
 /** Lo que el modelo no tiene que ver nunca, mire la salida que mire. */
 const PROHIBIDAS = ['id', 'inicio', 'expiraEn', 'telefono', 'conversacionId'];
 
@@ -408,7 +416,14 @@ describe('datosDeLaSalida: las otras funciones que dicen una fecha', () => {
     );
 
     expect(datos?.turno?.hora).toBe('09:20');
-    expect(datos?.penalidad).toEqual({ hayPenalidad: true, porcentaje: 50, monto: 8500 });
+    expect(datos?.penalidad).toEqual({
+      hayPenalidad: true,
+      porcentaje: 50,
+      // Los dos que R10 agregó, por D10.
+      porcentajeTexto: '50 %',
+      monto: 8500,
+      montoEnPesos: '$8.500',
+    });
   });
 
   it('los horarios ofrecidos van con su fecha y su hora', () => {
@@ -520,6 +535,130 @@ describe('datosDeLaSalida: las otras funciones que dicen una fecha', () => {
     const datos = datosDeLaSalida({ resultado: 'ok', nombre: 'Mateo de la Torre' }, EL_SABADO);
 
     expect(datos?.nombre).toBe('Mateo de la Torre');
+  });
+});
+
+/**
+ * Los dos campos de la penalidad (R10, D10).
+ *
+ * **Por qué hicieron falta, y por qué ahora.** Mientras la línea de decisión
+ * tenía un término para el monto, un mensaje con penalidad era determinista por
+ * definición y el guardia no tenía que mirarlo. Anulado ese término (D9), los
+ * mensajes con penalidad siguen siendo deterministas **por sus botones** —y eso
+ * alcanza hoy—, pero no va a alcanzar en la **002, RF-1.2**: ahí el aviso de
+ * *"no voy a poder ir"* informa la penalidad y sale **sin botones** si es el
+ * primer mensaje de la conversación. Con el término anulado, el guardia es lo
+ * único que cuida ese dato, y el guardia compara cadenas.
+ */
+describe('datosDeLaSalida: la penalidad renderizada', () => {
+  const PENALIDAD = {
+    hayPenalidad: true,
+    porcentaje: 50,
+    monto: 8500,
+    horasDeAnticipacion: 2.5,
+  };
+
+  it('CANCELADO lleva el monto en pesos y el porcentaje en palabras', () => {
+    const datos = datosDeLaSalida(
+      { resultado: 'CANCELADO', turno: TURNO, penalidad: PENALIDAD },
+      EL_SABADO,
+    );
+
+    expect(datos?.penalidad).toEqual({
+      hayPenalidad: true,
+      porcentaje: 50,
+      porcentajeTexto: '50 %',
+      monto: 8500,
+      montoEnPesos: '$8.500',
+    });
+  });
+
+  it('el aviso previo, que es el que la 002 va a mandar sin botones', () => {
+    const datos = datosDeLaSalida(
+      { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: PENALIDAD },
+      EL_SABADO,
+    );
+
+    expect(datos?.penalidad?.montoEnPesos).toBe('$8.500');
+    expect(datos?.penalidad?.porcentajeTexto).toBe('50 %');
+  });
+
+  it('sin cargo, los dos se renderizan igual y el que decide es el texto', () => {
+    // `calcularPenalidad` devuelve el porcentaje y el monto en 0 cuando está a
+    // tiempo. Los campos viajan igual: omitirlos obligaría al guardia a
+    // distinguir "no hay dato" de "el dato es cero".
+    const datos = datosDeLaSalida(
+      {
+        resultado: 'CANCELADO',
+        turno: TURNO,
+        penalidad: { hayPenalidad: false, porcentaje: 0, monto: 0, horasDeAnticipacion: 30 },
+      },
+      EL_SABADO,
+    );
+
+    expect(datos?.penalidad).toEqual({
+      hayPenalidad: false,
+      porcentaje: 0,
+      porcentajeTexto: '0 %',
+      monto: 0,
+      montoEnPesos: '$0',
+    });
+  });
+
+  it('un monto con centavos se escribe igual que en el texto', () => {
+    // `montoDe` redondea a dos decimales, así que el monto **puede** tener
+    // centavos: 12345 al 33 % da 4073,85. El renderizador es el mismo que el
+    // del texto, así que las dos cadenas tienen que salir iguales.
+    const datos = datosDeLaSalida(
+      {
+        resultado: 'CANCELADO',
+        turno: TURNO,
+        penalidad: { hayPenalidad: true, porcentaje: 33, monto: 4073.85, horasDeAnticipacion: 1 },
+      },
+      EL_SABADO,
+    );
+
+    expect(datos?.penalidad?.montoEnPesos).toBe('$4.073,85');
+  });
+
+  /**
+   * **El test que cierra D10**, y es el mismo criterio que R9 usó con el
+   * precio: no se compara contra un literal sino contra el texto que lee el
+   * cliente, porque lo que importa es que haya **una sola** forma de escribir
+   * un monto.
+   */
+  it('el monto y el porcentaje de los hechos son los del texto, carácter por carácter', () => {
+    const mensaje = componer(
+      { resultado: 'CANCELADO', turno: TURNO, penalidad: PENALIDAD },
+      CONTEXTO,
+    );
+
+    expect(mensaje.texto).toContain(mensaje.datos?.penalidad?.montoEnPesos);
+    expect(mensaje.texto).toContain(mensaje.datos?.penalidad?.porcentajeTexto);
+  });
+
+  it('y lo mismo en el aviso previo, que es otro texto', () => {
+    const mensaje = componer(
+      { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: PENALIDAD },
+      CONTEXTO,
+    );
+
+    expect(mensaje.texto).toContain('Cancelarlo ahora tiene un cargo de $8.500, el 50 %');
+    expect(mensaje.texto).toContain(mensaje.datos?.penalidad?.montoEnPesos);
+    expect(mensaje.texto).toContain(mensaje.datos?.penalidad?.porcentajeTexto);
+  });
+
+  it('la penalidad no arrastra las horas de anticipación, que el texto no dice', () => {
+    // `Penalidad` trae `horasDeAnticipacion`, que es de la aritmética y no de
+    // la conversación: la lista blanca lo deja afuera y esto lo fija.
+    const texto = textoDeLosDatos({
+      resultado: 'CANCELADO',
+      turno: TURNO,
+      penalidad: PENALIDAD,
+    });
+
+    expect(texto).not.toContain('horasDeAnticipacion');
+    expect(texto).not.toContain('2.5');
   });
 });
 

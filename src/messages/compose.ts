@@ -9,7 +9,7 @@ import type {
 import { datosDeLaSalida } from './datos-de-la-salida';
 import { textoPolitica } from '../domain/policy';
 import { aLocal, type Fecha, type Hora } from '../domain/time';
-import { DIAS, diaEnPalabras, duracionTexto, enPesos } from './en-palabras';
+import { DIAS, diaEnPalabras, duracionTexto, enPesos, porcentajeTexto } from './en-palabras';
 import type {
   HorarioOfrecido,
   SalidaBuscarDisponibilidad,
@@ -602,7 +602,7 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     // para que no diga que sí sin haber leído cuánto sale (RF-5.2).
     const cargo = penalidad.hayPenalidad
       ? `Cancelarlo ahora tiene un cargo de ${enPesos(penalidad.monto)}, el ` +
-        `${penalidad.porcentaje} % del servicio.`
+        `${porcentajeTexto(penalidad.porcentaje)} del servicio.`
       : 'Estás a tiempo de cancelarlo sin cargo.';
 
     return juntar([
@@ -618,7 +618,7 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     return juntar([
       `Listo, cancelé el turno: ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}.`,
       penalidad.hayPenalidad
-        ? `Queda un cargo de ${enPesos(penalidad.monto)}, el ${penalidad.porcentaje} % del servicio.`
+        ? `Queda un cargo de ${enPesos(penalidad.monto)}, el ${porcentajeTexto(penalidad.porcentaje)} del servicio.`
         : null,
       // El círculo de la mudanza, cuando esta cancelación era su primera
       // mitad (T52f). Va **después** del cargo: lo que el cliente paga no se

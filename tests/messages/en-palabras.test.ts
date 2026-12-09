@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { diaEnPalabras, duracionTexto, enPesos } from '../../src/messages/en-palabras';
+import {
+  diaEnPalabras,
+  duracionTexto,
+  enPesos,
+  porcentajeTexto,
+} from '../../src/messages/en-palabras';
+import { textoPolitica } from '../../src/domain/policy';
 
 /**
  * Los tres renderizadores, juntos y en un archivo propio (R9 de la 007).
@@ -74,6 +80,58 @@ describe('duracionTexto', () => {
    */
   it('es la forma corta, no la de la oración', () => {
     expect(duracionTexto(40)).not.toBe('40 minutos');
+  });
+});
+
+describe('porcentajeTexto', () => {
+  it('el número, un espacio y el signo', () => {
+    // El espacio no es cosmético: es la forma que ya escriben los cuatro
+    // lugares que dicen un porcentaje, y el guardia de R16 compara cadenas.
+    expect(porcentajeTexto(50)).toBe('50 %');
+  });
+
+  it('el cien, que es el de no presentarse', () => {
+    expect(porcentajeTexto(100)).toBe('100 %');
+  });
+
+  it('el cero se escribe, aunque el texto normalmente no lo diga', () => {
+    // `calcularPenalidad` devuelve `porcentaje: 0` cuando no hay cargo, así que
+    // el campo se renderiza igual: el texto es el que decide no nombrarlo.
+    expect(porcentajeTexto(0)).toBe('0 %');
+  });
+
+  it('sin el espacio no es la misma cadena', () => {
+    expect(porcentajeTexto(50)).not.toBe('50%');
+  });
+});
+
+/**
+ * **La otra forma que escribe un porcentaje, y que no pasa por acá.**
+ * `textoPolitica` vive en `src/domain/policy.ts` y arma las dos líneas de la
+ * política con su propia plantilla. No se la hizo pasar por `porcentajeTexto`
+ * porque sería `domain/` importando de `messages/`, que es al revés de como van
+ * las capas. Entonces hay dos implementaciones de la misma forma, y esto las
+ * ata: si alguna de las dos deriva, cae acá y no en el guardia.
+ */
+describe('porcentajeTexto y la política, que escriben lo mismo por caminos distintos', () => {
+  it('la política escribe el porcentaje con la misma forma', () => {
+    const texto = textoPolitica({
+      horasCancelacionSinCargo: 4,
+      pctPenalidadCancelacion: 50,
+      pctPenalidadNoShow: 100,
+    });
+
+    expect(texto).toContain(`el ${porcentajeTexto(50)} del servicio`);
+  });
+
+  it('y el de no presentarse también, cuando no es el 100', () => {
+    const texto = textoPolitica({
+      horasCancelacionSinCargo: 4,
+      pctPenalidadCancelacion: 50,
+      pctPenalidadNoShow: 80,
+    });
+
+    expect(texto).toContain(`el ${porcentajeTexto(80)} del servicio`);
   });
 });
 
