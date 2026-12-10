@@ -1201,6 +1201,110 @@ describe('orchestrator.ts', () => {
       expect(await contador()).toBe(0);
       expect((await eventos()).map((fila) => fila.funcion)).not.toContain('derivar_a_humano');
     });
+
+    /**
+     * **La segunda vuelta no es una decisión** (R21, spec 007, §5 del plan).
+     *
+     * El invariante que esta spec podía romper, y la forma de romperlo era
+     * silenciosa: la racha cuenta `decision.tipo === 'respuesta'`, o sea *otra
+     * llamada al modelo que devuelve texto*, y la redacción es exactamente eso.
+     * Si hubiera entrado por el camino de la decisión, **cada función que corre
+     * bien sumaría una repregunta** y toda conversación terminaría derivada a
+     * una persona a los `maxRepreguntas` ciclos. Nada falla, el agente contesta
+     * bien, y el cliente queda mudo doce horas.
+     *
+     * Los tres tests son las tres propiedades del plan, en orden. Cada uno mira
+     * **el contador de Postgres**, que es el único lugar donde el daño se ve.
+     */
+    describe('la segunda vuelta no es una decisión (R21, RF-6.2 de la 001)', () => {
+      prueba(
+        '1. una función que corre bien y se redacta no suma, y reinicia la racha',
+        async () => {
+          await topeEn(3);
+          // Primero una repregunta de verdad, para que haya racha que reiniciar:
+          // un cero no prueba nada si nunca hubo nada que borrar.
+          await llegaUnMensaje('mmm');
+          await correr({ agente: sinEntender() }).resultado;
+          expect(await contador()).toBe(1);
+
+          await llegaUnMensaje('tenés el viernes?', `wamid.${Date.now()}-redactado`);
+          const { redactar } = redaccionQueDevuelve(BORRADOR);
+          const { enviar, textos } = envioQueAnota();
+
+          await correr(
+            {
+              agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+              ejecutar: ejecutorDelModelo(),
+              enviar,
+              redactar,
+            },
+            { sesionNueva: false },
+          ).resultado;
+
+          // Las dos mitades: que se redactó de verdad —sin esto el test pasaría
+          // con la redacción apagada— y que la racha se reinició igual.
+          expect(textos()).toContain(BORRADOR);
+          expect(await contador()).toBe(0);
+        },
+      );
+
+      prueba('2. tres redacciones que caen al molde no suman ni derivan a nadie', async () => {
+        // El tope está en 2: si cada caída al molde contara, el tercer mensaje
+        // derivaría a una persona sin que nada haya fallado para el cliente, que
+        // leyó tres respuestas correctas. Las tres formas de caer, una por
+        // ciclo: el borrador que no llega, el que el guardia rechaza y el que
+        // pasa el techo.
+        const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const LAS_TRES_CAIDAS = [null, BORRADOR_QUE_INVENTA, `Dale, ahí te busco. `.repeat(30)];
+
+        for (const [vuelta, borrador] of LAS_TRES_CAIDAS.entries()) {
+          await llegaUnMensaje('y el viernes?', `wamid.${Date.now()}-molde-${vuelta}`);
+          const { redactar } = redaccionQueDevuelve(borrador);
+          const { enviar, textos } = envioQueAnota();
+
+          await correr(
+            {
+              agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+              ejecutar: ejecutorDelModelo(),
+              enviar,
+              redactar,
+            },
+            { sesionNueva: vuelta === 0 },
+          ).resultado;
+
+          expect(textos()).toContain(MOLDE);
+        }
+        avisos.mockRestore();
+
+        expect(await contador()).toBe(0);
+        expect((await eventos()).map((fila) => fila.funcion)).not.toContain('derivar_a_humano');
+      });
+
+      prueba(
+        '3. un ARGUMENTOS_INVALIDOS sigue sumando, y su mensaje sigue siendo determinista',
+        async () => {
+          await topeEn(3);
+          await llegaUnMensaje('para un alisado');
+          const doble = redaccionQueDevuelve('Mirá, decime bien qué querías y lo vemos juntos.');
+          const { enviar, textos } = envioQueAnota();
+          // **Con hechos a propósito**: así lo único que lo deja del lado
+          // determinista es el término 3 —el código de RF-2.4— y no el término 4.
+          // Sin los hechos, este test pasaría por el motivo equivocado.
+          const ejecutar: Ejecutor = () =>
+            Promise.resolve({
+              resultado: RESULTADO_ARGUMENTOS_INVALIDOS,
+              texto: 'No me quedó claro eso último.',
+              datos: HECHOS_DEL_VIERNES,
+            });
+
+          await correr({ ejecutar, enviar, redactar: doble.redactar }).resultado;
+
+          expect(await contador()).toBe(1);
+          expect(doble.llamadas()).toBe(0);
+          expect(textos()).toContain('No me quedó claro eso último.');
+        },
+      );
+    });
   });
 
   describe('RNF-2: ningún mensaje queda sin respuesta', () => {

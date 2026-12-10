@@ -543,6 +543,27 @@ export async function ejecutarCiclo(
  * prompt. Una caída de Postgres en ese punto mandaría al ciclo al `catch`, que
  * le contestaría al cliente *"se me complicó algo"* **teniendo el mensaje
  * correcto en la mano**. Eso sería perder una respuesta buena por el tono.
+ *
+ * **Y no es una decisión** (R21, el invariante que esta spec podía romper). La
+ * racha cuenta `decision.tipo === 'respuesta'`, o sea *otra llamada al modelo que
+ * devuelve texto*, que es exactamente lo que es esto. Si la redacción entrara por
+ * ese camino, **cada función que corre bien sumaría una repregunta** y toda
+ * conversación terminaría derivada a una persona a los `maxRepreguntas` ciclos,
+ * sin que nada falle y con el cliente leyendo respuestas correctas. Dos cosas lo
+ * sostienen, y conviene saber cuál es cuál:
+ *
+ * - **Esta función no puede contar**: no recibe la base ni el id de la
+ *   conversación, así que no tiene con qué. Es el mismo recurso que
+ *   `MensajeClasificable`, que no recibe el texto (R13): lo que no está en la
+ *   firma no se usa por descuido.
+ * - **El ciclo no toca `decision` con el borrador**: le cambia el `texto` al
+ *   mensaje y nada más. Esta es la mitad que la firma no puede garantizar, y es
+ *   la que más importa, porque el reinicio de la racha cuelga de
+ *   `decision.tipo`. Y es menos obvia de lo que parece: un conteo de más en la
+ *   redacción lo borra el reinicio del **mismo** ciclo —medido en R21—, así
+ *   que el daño no viene de sumar sino de **quedarse sin el reinicio**.
+ *
+ * Las tres propiedades están medidas en `tests/conversation/orchestrator.test.ts`.
  */
 async function segundaVuelta(
   redactar: Redaccion | undefined,
