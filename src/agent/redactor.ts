@@ -1,11 +1,14 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type { EntradaDelHistorial } from '../conversation/historial';
+import type { Redaccion } from '../conversation/orchestrator';
 import { PREFIJO_DE_LA_REPETICION } from '../messages/compose';
 import type { DatosDeLaLlamada } from '../messages/datos-de-la-salida';
 import {
   aMensajesDeClaude,
+  elPromptDeLaVuelta,
   elResultadoParaElModelo,
   ESFUERZO,
+  type LeerDatosDeLaBarberia,
   type MensajesDeClaude,
 } from './claude.client';
 
@@ -252,4 +255,55 @@ function elBorrador(respuesta: Anthropic.Message): string | null {
     .join('\n');
 
   return texto === '' ? null : texto;
+}
+
+/**
+ * Los puertos de la segunda vuelta, armada para el ciclo.
+ *
+ * Son los mismos tres que `crearAgenteDeClaude`, y por el mismo motivo: el
+ * prompt necesita los servicios y la política, que están en Postgres, y el
+ * cliente del SDK entra por parámetro para que esto se pueda probar sin red.
+ */
+export interface PuertosDeLaRedaccion {
+  /**
+   * El cliente del SDK **con el presupuesto de la segunda vuelta** (R18): el
+   * techo corto de `TIMEOUT_REDACCION_MILISEGUNDOS` y `REINTENTOS_DE_LA_REDACCION`.
+   * No es el mismo que usa la primera vuelta, y no puede serlo: ese tiene ocho
+   * segundos y un reintento.
+   */
+  mensajes: MensajesDeClaude;
+  leerDatos: LeerDatosDeLaBarberia;
+  modelo: string;
+}
+
+/**
+ * La segunda vuelta como el ciclo la necesita: el adaptador entre el puerto de
+ * `orchestrator.ts` y el redactor de acá.
+ *
+ * Lo único que agrega es **el prompt**, y lo arma con `elPromptDeLaVuelta`, la
+ * misma función que la primera vuelta. Eso es lo que hace que las dos vueltas
+ * hablen con el mismo agente: la persona, el catálogo, la política y el estado
+ * de la conversación son los de siempre, y lo único distinto es la instrucción
+ * de redactar. Cuando R22 parta el prompt en estático y dinámico, el cambio
+ * pasa por esa función y acá no hay nada que tocar.
+ *
+ * **Lee la base una vez por mensaje redactado.** Es la misma consulta que ya
+ * hace la primera vuelta —`leerDatos` por `barberiaId`— y se paga solo en los
+ * mensajes que caen del lado del modelo, porque el ciclo pregunta por la línea
+ * **antes** de llamar acá. Si falla, tira: el ciclo lo agarra y sale el molde
+ * (RF-3.3), que es por qué esa guarda está en `orchestrator.ts` y no acá.
+ */
+export function crearRedaccionDeClaude(puertos: PuertosDeLaRedaccion): Redaccion {
+  const redactar = crearRedactor({ mensajes: puertos.mensajes, modelo: puertos.modelo });
+
+  return async (pedido, contexto) => {
+    const datos = await puertos.leerDatos(contexto.barberia.id);
+
+    return redactar({
+      promptBase: elPromptDeLaVuelta(datos, contexto),
+      resultado: pedido.resultado,
+      hechos: pedido.hechos,
+      mensajes: contexto.mensajes,
+    });
+  };
 }

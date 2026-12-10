@@ -1,17 +1,21 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  elPromptDeLaVuelta,
   elResultadoParaElModelo,
   MAXIMO_DE_TOKENS,
+  type DatosDeLaBarberia,
   type MensajesDeClaude,
 } from '../../src/agent/claude.client';
 import {
+  crearRedaccionDeClaude,
   crearRedactor,
   ENCABEZADO_DE_LOS_HECHOS,
   INSTRUCCION_DE_LA_REDACCION,
   MAXIMO_DE_TOKENS_DE_LA_REDACCION,
   type PedidoDeRedaccion,
 } from '../../src/agent/redactor';
+import type { ContextoDelAgente } from '../../src/conversation/orchestrator';
 import type { EntradaDelHistorial } from '../../src/conversation/historial';
 import { PREFIJO_DE_LA_REPETICION } from '../../src/messages/compose';
 import type { DatosDeLaLlamada } from '../../src/messages/datos-de-la-salida';
@@ -461,5 +465,134 @@ describe('la instrucción de la segunda vuelta', () => {
 
   it('no repite el tono, que ya viene en el prompt base', () => {
     expect(INSTRUCCION_DE_LA_REDACCION).not.toContain('rioplatense');
+  });
+});
+
+/**
+ * El adaptador que el ciclo usa (R20).
+ *
+ * Es lo que convierte el puerto `Redaccion` de `orchestrator.ts` en una llamada
+ * al redactor de arriba, y lo único que agrega es **el prompt**. Por eso el test
+ * que importa es el primero: que ese prompt sea **el mismo** que manda la
+ * primera vuelta, atado a `elPromptDeLaVuelta` y no a un literal copiado.
+ */
+const DATOS_DE_LA_BARBERIA: DatosDeLaBarberia = {
+  barberia: {
+    nombre: 'Barbería de prueba',
+    direccion: 'San Martín 1234, Funes',
+    zonaHoraria: 'America/Argentina/Cordoba',
+    ventanaReservaDias: 14,
+    anticipacionMinimaMin: 60,
+    diasQueAtiende: [2, 3, 4, 5, 6],
+    horasCancelacionSinCargo: 4,
+    pctPenalidadCancelacion: 50,
+    pctPenalidadNoShow: 100,
+  },
+  servicios: [{ id: 'srv-corte', nombre: 'Corte de pelo', categoria: 'Cortes de pelo' }],
+};
+
+const CONTEXTO: ContextoDelAgente = {
+  barberia: {
+    id: 'barb-1',
+    telefonoAdmin: '543415550000',
+    zonaHoraria: 'America/Argentina/Cordoba',
+  },
+  cliente: { id: 'cli-1', nombre: 'Mateo' },
+  estado: {
+    id: 'conv-1',
+    derivada: false,
+    derivadaHasta: null,
+    repreguntas: 0,
+    turnoOfrecido: false,
+    propuesta: null,
+    horariosOfrecidos: null,
+    mudanza: null,
+  },
+  mensajes: HISTORIAL,
+  idRespuesta: null,
+  ahora: new Date('2026-12-09T17:30:00Z'),
+};
+
+function redaccionQueRecibe(mensaje: Anthropic.Message) {
+  const create = vi.fn(async (_parametros: Anthropic.MessageCreateParamsNonStreaming) => mensaje);
+  const leerDatos = vi.fn(async (_barberiaId: string) => DATOS_DE_LA_BARBERIA);
+
+  return {
+    redaccion: crearRedaccionDeClaude({
+      mensajes: { create } as unknown as MensajesDeClaude,
+      leerDatos,
+      modelo: MODELO,
+    }),
+    leerDatos,
+    pedido: () => create.mock.calls[0][0],
+  };
+}
+
+describe('crearRedaccionDeClaude: el adaptador del ciclo', () => {
+  it('manda el mismo prompt que la primera vuelta', async () => {
+    const { redaccion, pedido } = redaccionQueRecibe(
+      respuesta({ content: [bloqueDeTexto('Dale.')] }),
+    );
+
+    await redaccion({ resultado: 'ok', hechos: HECHOS }, CONTEXTO);
+
+    expect(bloquesDelSistema(pedido())[0]).toBe(elPromptDeLaVuelta(DATOS_DE_LA_BARBERIA, CONTEXTO));
+  });
+
+  it('lee los datos de la barbería del contexto, una sola vez', async () => {
+    const { redaccion, leerDatos } = redaccionQueRecibe(
+      respuesta({ content: [bloqueDeTexto('Dale.')] }),
+    );
+
+    await redaccion({ resultado: 'ok', hechos: HECHOS }, CONTEXTO);
+
+    expect(leerDatos).toHaveBeenCalledTimes(1);
+    expect(leerDatos).toHaveBeenCalledWith('barb-1');
+  });
+
+  it('le pasa al redactor el código, los hechos y el historial del ciclo', async () => {
+    const { redaccion, pedido } = redaccionQueRecibe(
+      respuesta({ content: [bloqueDeTexto('Dale.')] }),
+    );
+
+    await redaccion({ resultado: 'SLOT_OCUPADO', hechos: HECHOS }, CONTEXTO);
+    const bloques = bloquesDelSistema(pedido());
+
+    expect(bloques[2]).toContain(
+      elResultadoParaElModelo({ resultado: 'SLOT_OCUPADO', datos: HECHOS }),
+    );
+    expect(pedido().messages.at(-1)?.content).toBe('dale, a las 16 me va bien');
+  });
+
+  it('devuelve el borrador que escribió el modelo', async () => {
+    const { redaccion } = redaccionQueRecibe(
+      respuesta({ content: [bloqueDeTexto('Dale, te anoto a las 16:00.')] }),
+    );
+
+    expect(await redaccion({ resultado: 'ok', hechos: HECHOS }, CONTEXTO)).toBe(
+      'Dale, te anoto a las 16:00.',
+    );
+  });
+
+  // La guarda la pone el ciclo y no este archivo: `segundaVuelta` en
+  // `orchestrator.ts` agarra esto y manda el molde (RF-3.3). Acá se deja tirar a
+  // propósito, porque tapar un error de base en dos lugares es tenerlo tapado en
+  // ninguno: el que sabe que hay un molde listo es el ciclo.
+  it('si la base no contesta, tira: la guarda es del ciclo', async () => {
+    const create = vi.fn(async (_p: Anthropic.MessageCreateParamsNonStreaming) =>
+      respuesta({ content: [bloqueDeTexto('Dale.')] }),
+    );
+    const redaccion = crearRedaccionDeClaude({
+      mensajes: { create } as unknown as MensajesDeClaude,
+      leerDatos: async () => {
+        throw new Error('se cayó Postgres');
+      },
+      modelo: MODELO,
+    });
+
+    await expect(redaccion({ resultado: 'ok', hechos: HECHOS }, CONTEXTO)).rejects.toThrow(
+      'se cayó Postgres',
+    );
+    expect(create).not.toHaveBeenCalled();
   });
 });

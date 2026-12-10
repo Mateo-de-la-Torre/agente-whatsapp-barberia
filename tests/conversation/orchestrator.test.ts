@@ -9,6 +9,7 @@ import {
 } from '../../src/agent/executors';
 import {
   FUNCION_MENSAJE_ATRASADO,
+  TECHO_DE_CARACTERES_DE_LA_REDACCION,
   TEXTO_ADMINISTRADOR,
   TEXTO_ERROR,
   ejecutarCiclo,
@@ -18,7 +19,10 @@ import {
   type Ejecutor,
   type Enviar,
   type PuertosDelCiclo,
+  type Redaccion,
 } from '../../src/conversation/orchestrator';
+import { moldeDeHoy, SITUACIONES } from '../../src/eval/situaciones';
+import type { DatosDeLaLlamada } from '../../src/messages/datos-de-la-salida';
 import type { MensajeAlCliente, MensajeParaMandar } from '../../src/messages/mensaje';
 import { agenteFalso, ejecutorFalso, FUNCION_FALSA } from '../../src/agent/agente.falso';
 import {
@@ -1815,5 +1819,327 @@ describe('el turno que ya terminó deja de estar confirmado (T52q)', () => {
 
     expect(await estadoDe(suyo)).toBe('completado');
     expect(await estadoDe(ajeno)).toBe('confirmado');
+  });
+});
+
+/**
+ * La segunda vuelta cableada en el ciclo (R20, spec 007).
+ *
+ * **El orden es el requisito**: la línea decide quién escribe, la segunda vuelta
+ * redacta, el guardia verifica, y recién entonces sale el mensaje. Lo que estos
+ * tests fijan no es que el modelo escriba bien —eso lo mide el juez— sino que
+ * **ningún camino de fallo deje al cliente sin respuesta** (RF-3.3, y RNF-2 de
+ * la 001): el molde ya está compuesto antes de llamar al redactor, así que
+ * descartar un borrador cuesta cero.
+ *
+ * El redactor es un doble en los nueve tests. La llamada de verdad es de R19 y
+ * tiene sus propios tests contra un doble del SDK: acá lo que se prueba es el
+ * cableado.
+ */
+const HECHOS_DEL_VIERNES: DatosDeLaLlamada = {
+  servicio: {
+    nombre: 'Corte de pelo',
+    precio: 17000,
+    precioEnPesos: '$17.000',
+    duracionMin: 40,
+    duracionTexto: '40 min',
+  },
+  horarios: [
+    { fecha: '2027-05-07', dia: 'el viernes', hora: '16:00' },
+    { fecha: '2027-05-07', dia: 'el viernes', hora: '16:40' },
+  ],
+  escrituraConfirmada: false,
+};
+
+/** El molde de hoy, que es el piso (RF-2.3, D5). */
+const MOLDE = 'Esa hora ya está tomada. El viernes tengo 16:00 y 16:40.';
+
+/** Un borrador que el guardia aprueba: las dos horas y el día están en los hechos. */
+const BORRADOR = 'Uy, esa se me ocupó. El viernes tengo 16:00 o 16:40, ¿cuál te queda mejor?';
+
+/** Uno que el guardia rechaza: ese precio no está en ningún hecho. */
+const BORRADOR_QUE_INVENTA = 'Te lo dejo el viernes a las 16:00, y sale $25.000.';
+
+/** El mensaje que cae del lado del modelo: sin botones, sin escritura, con hechos. */
+function ejecutorDelModelo(sobre: Partial<MensajeAlCliente> = {}): Ejecutor {
+  return async () => ({
+    resultado: 'SLOT_OCUPADO',
+    texto: MOLDE,
+    datos: HECHOS_DEL_VIERNES,
+    ...sobre,
+  });
+}
+
+function redaccionQueDevuelve(borrador: string | null) {
+  const espia = vi.fn(
+    async (
+      _pedido: { resultado: string; hechos: DatosDeLaLlamada },
+      _contexto: ContextoDelAgente,
+    ) => borrador,
+  );
+
+  return {
+    redactar: espia as Redaccion,
+    pedido: () => espia.mock.calls[0][0],
+    contexto: () => espia.mock.calls[0][1],
+    llamadas: () => espia.mock.calls.length,
+  };
+}
+
+/** Lo único que este bloque necesita del agente: que haya una función que ejecutar. */
+const DECIDE_UNA_FUNCION: DecisionDelAgente = {
+  tipo: 'funcion',
+  origen: 'claude',
+  funcion: FUNCION_FALSA,
+  argumentos: {},
+};
+
+/** Un envio que anota los textos que salieron, en orden. */
+function envioQueAnota() {
+  const enviar = vi.fn(async (_telefono: string, _mensaje: MensajeParaMandar) => {});
+
+  return { enviar, textos: () => enviar.mock.calls.map((llamada) => llamada[1].texto) };
+}
+
+describe('la segunda vuelta en el ciclo (RF-3.1)', () => {
+  prueba('el borrador reemplaza al molde cuando pasa el guardia', async () => {
+    await llegaUnMensaje('tenés el viernes a las 16?');
+    const { redactar } = redaccionQueDevuelve(BORRADOR);
+    const { enviar, textos } = envioQueAnota();
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      enviar,
+      redactar,
+    }).resultado;
+
+    expect(textos()).toContain(BORRADOR);
+  });
+
+  prueba('el orden es línea, redacción y después enviar', async () => {
+    await llegaUnMensaje();
+    const orden: string[] = [];
+    const redactar: Redaccion = vi.fn(async () => {
+      orden.push('redactar');
+      return BORRADOR;
+    });
+    const enviar: Enviar = vi.fn(async () => {
+      orden.push('enviar');
+    });
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      enviar,
+      redactar,
+    }).resultado;
+
+    expect(orden).toEqual(['redactar', 'enviar']);
+  });
+
+  prueba('a la redacción le llegan el código y los hechos del mensaje compuesto', async () => {
+    await llegaUnMensaje();
+    const doble = redaccionQueDevuelve(BORRADOR);
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      redactar: doble.redactar,
+    }).resultado;
+
+    expect(doble.pedido()).toEqual({ resultado: 'SLOT_OCUPADO', hechos: HECHOS_DEL_VIERNES });
+    // Y el contexto del ciclo, que es de donde sale el prompt de la segunda
+    // vuelta: el mismo historial que vio la primera.
+    expect(doble.contexto().mensajes.at(-1)?.texto).toBe('hola');
+  });
+
+  prueba('un mensaje determinista no pasa por la segunda vuelta', async () => {
+    await llegaUnMensaje();
+    const doble = redaccionQueDevuelve(BORRADOR);
+    const { enviar, textos } = envioQueAnota();
+
+    // Botones: término 1 de la línea. El molde sale tal cual y nadie redacta.
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo({ botones: [{ id: 'confirmar', titulo: 'Confirmar' }] }),
+      enviar,
+      redactar: doble.redactar,
+    }).resultado;
+
+    expect(doble.llamadas()).toBe(0);
+    expect(textos()).toContain(MOLDE);
+  });
+
+  prueba('sin puerto de redacción sale el molde, como antes de esta spec', async () => {
+    await llegaUnMensaje();
+    const { enviar, textos } = envioQueAnota();
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      enviar,
+    }).resultado;
+
+    expect(textos()).toContain(MOLDE);
+  });
+});
+
+/**
+ * Los cuatro caminos de RF-3.3, que terminan todos en el molde.
+ *
+ * Son el motivo por el que esta spec es segura: el mensaje correcto ya está
+ * compuesto y mandarlo no depende de que la segunda vuelta funcione.
+ */
+describe('cuando la segunda vuelta no sirve, sale el molde (RF-3.3)', () => {
+  prueba('el borrador en null —timeout, rechazo, texto vacío— deja el molde', async () => {
+    await llegaUnMensaje();
+    const { redactar } = redaccionQueDevuelve(null);
+    const { enviar, textos } = envioQueAnota();
+
+    const resultado = await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      enviar,
+      redactar,
+    }).resultado;
+
+    expect(textos()).toContain(MOLDE);
+    expect(resultado.tipo).toBe('respondido');
+  });
+
+  // El que más importa: el redactor de R19 no tira, pero el adaptador de verdad
+  // lee la base para armar el prompt. Si eso explotara acá, el ciclo entraría al
+  // catch y le mandaría TEXTO_ERROR a un cliente que tenía su molde listo.
+  prueba('una segunda vuelta que explota deja el molde, y no el aviso de error', async () => {
+    await llegaUnMensaje();
+    const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const redactar: Redaccion = vi.fn(async () => {
+      throw new Error('se cayó la base al armar el prompt');
+    });
+    const { enviar, textos } = envioQueAnota();
+
+    const resultado = await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      enviar,
+      redactar,
+    }).resultado;
+
+    expect(textos()).toContain(MOLDE);
+    expect(textos()).not.toContain(TEXTO_ERROR);
+    expect(resultado.tipo).toBe('respondido');
+    expect(avisos).toHaveBeenCalled();
+  });
+
+  // El mutante (c) del plan: el borrador reemplaza al molde aunque la fidelidad
+  // lo rechace. Sin el guardia cableado, este cliente lee un precio inventado.
+  prueba('un borrador que el guardia rechaza no sale (RF-3.2)', async () => {
+    await llegaUnMensaje();
+    const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { redactar } = redaccionQueDevuelve(BORRADOR_QUE_INVENTA);
+    const { enviar, textos } = envioQueAnota();
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      enviar,
+      redactar,
+    }).resultado;
+
+    expect(textos()).toContain(MOLDE);
+    expect(textos()).not.toContain(BORRADOR_QUE_INVENTA);
+    // El aviso lleva la clave sin respaldo, que es lo único con lo que se puede
+    // diagnosticar por qué un borrador se cayó.
+    expect(String(avisos.mock.calls[0]?.[0])).toContain('precio:25000');
+  });
+
+  prueba('un borrador que pasa el techo de caracteres no sale', async () => {
+    await llegaUnMensaje();
+    const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Fiel —no afirma ninguna cifra— y largo: lo único que lo descarta es el techo.
+    const larguisimo = 'Dale, ahí te busco. '.repeat(30);
+    const { redactar } = redaccionQueDevuelve(larguisimo);
+    const { enviar, textos } = envioQueAnota();
+
+    expect(larguisimo.length).toBeGreaterThan(TECHO_DE_CARACTERES_DE_LA_REDACCION);
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      enviar,
+      redactar,
+    }).resultado;
+
+    expect(textos()).toContain(MOLDE);
+    expect(avisos).toHaveBeenCalled();
+  });
+});
+
+/**
+ * El techo de caracteres, que **sale de medir los moldes** y no de una opinión
+ * (plan, §12: *"poner un número antes de medirlo sería inventarlo"*).
+ *
+ * **El candado de verdad no está acá sino en `tests/messages/linea.test.ts`**,
+ * que es donde viven los veintiocho moldes: ahí se mide que ninguno pase el
+ * techo y que quede holgura sobre el más largo del lado del modelo. Lo que se
+ * fija acá es el número y que los cinco del corpus de R2 —los mismos que el
+ * juez puntúa— entren cómodos, que es la otra punta: el techo no puede estar
+ * por debajo de lo que la línea base ya mide.
+ */
+describe('el techo de caracteres de la redacción', () => {
+  it('son 350 caracteres', () => {
+    expect(TECHO_DE_CARACTERES_DE_LA_REDACCION).toBe(350);
+  });
+
+  it('deja entrar a los cinco moldes del corpus de R2 con holgura', () => {
+    const largos = SITUACIONES.map((situacion) => moldeDeHoy(situacion).texto.length);
+
+    expect(Math.max(...largos) * 2).toBeLessThan(TECHO_DE_CARACTERES_DE_LA_REDACCION);
+  });
+});
+
+/**
+ * RF-3.5: la redacción cambia lo que lee el cliente, **no la contabilidad**.
+ */
+describe('lo que queda registrado con la redacción puesta (RF-3.5)', () => {
+  prueba('`EventoAgente` guarda el código del resultado y no el texto redactado', async () => {
+    await llegaUnMensaje();
+    const { redactar } = redaccionQueDevuelve(BORRADOR);
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      redactar,
+    }).resultado;
+
+    const filas = await eventos();
+
+    expect(filas).toHaveLength(1);
+    expect(filas[0].resultado).toBe('SLOT_OCUPADO');
+    expect(filas[0].funcion).toBe(FUNCION_FALSA);
+    // Ni el borrador ni el molde: en esta fila no va texto del cliente.
+    expect(JSON.stringify(filas[0])).not.toContain('cuál te queda mejor');
+    expect(JSON.stringify(filas[0])).not.toContain('ya está tomada');
+  });
+
+  prueba('el historial guarda lo que el cliente leyó, que es el borrador', async () => {
+    await llegaUnMensaje();
+    const { redactar } = redaccionQueDevuelve(BORRADOR);
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      redactar,
+    }).resultado;
+
+    const { mensajes } = await leerHistorial(clave());
+    const llamada = mensajes.find((entrada) => entrada.rol === 'herramienta');
+
+    expect(llamada?.texto).toBe(BORRADOR);
+    // Y el resultado y los hechos siguen siendo los del ejecutor: lo que cambió
+    // es cómo se lo dijo, no qué pasó.
+    expect(llamada?.resultado).toBe('SLOT_OCUPADO');
+    expect(llamada?.datos).toEqual(HECHOS_DEL_VIERNES);
   });
 });

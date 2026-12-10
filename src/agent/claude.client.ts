@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { Prisma } from '@prisma/client';
 import type { EntradaDelHistorial, LlamadaDelHistorial } from '../conversation/historial';
-import type { Agente, DecisionDelAgente } from '../conversation/orchestrator';
+import type { Agente, ContextoDelAgente, DecisionDelAgente } from '../conversation/orchestrator';
 import { armarSystemPrompt, type BarberiaDelPrompt, type ServicioDelPrompt } from './systemPrompt';
 import { esNombreDeHerramienta, HERRAMIENTAS, HERRAMIENTAS_POR_NOMBRE } from './tools';
 
@@ -223,28 +223,7 @@ export function crearAgenteDeClaude(puertos: PuertosDelAgente): Agente {
       model: puertos.modelo,
       max_tokens: MAXIMO_DE_TOKENS,
       output_config: { effort: ESFUERZO },
-      // El prompt se arma en cada llamada porque lleva la hora de la barbería:
-      // es lo que hace que el modelo pueda resolver "mañana a la tarde"
-      // (RF-2.15, D7). `ahora` viene del ciclo, no de un reloj de acá.
-      system: armarSystemPrompt({
-        barberia: datos.barberia,
-        servicios: datos.servicios,
-        ahora: contexto.ahora,
-        // La propuesta que dejó `preparar_turno`, si todavía no venció. El
-        // ciclo ya la leyó de Postgres: es un dato de estado como la hora, y
-        // sin él el modelo no sabe que hay algo esperando el sí.
-        propuesta: contexto.estado.propuesta,
-        // La marca de RF-6.10, del mismo estado y por el mismo motivo: sin
-        // ella el modelo vuelve a ofrecer el turno en una `respuesta_directa`,
-        // donde ningún ejecutor puede frenarlo.
-        turnoOfrecido: contexto.estado.turnoOfrecido,
-        // Quién escribe (T52j). El ciclo ya lo tenía y los ejecutores ya lo
-        // usaban; lo que faltaba era que llegara hasta acá.
-        cliente: contexto.cliente,
-        // El cambio de turno a medio hacer (T52f): el viejo ya se canceló y el
-        // sí del cliente tiene que encontrar un modelo que sepa qué preparar.
-        mudanza: contexto.estado.mudanza,
-      }),
+      system: elPromptDeLaVuelta(datos, contexto),
       tools: HERRAMIENTAS_DEL_SDK,
       // Una función por mensaje, que es lo que el ciclo ejecuta. Sin esto el
       // modelo puede pedir tres de una y dos se descartarían en silencio.
@@ -257,6 +236,43 @@ export function crearAgenteDeClaude(puertos: PuertosDelAgente): Agente {
 
     return interpretarRespuesta(respuesta);
   };
+}
+
+/**
+ * El prompt de **esta** vuelta: la persona y los datos de la barbería, con el
+ * estado del ciclo adentro.
+ *
+ * Se arma en cada llamada porque lleva la hora de la barbería: es lo que hace
+ * que el modelo pueda resolver *"mañana a la tarde"* (RF-2.15, D7). `ahora`
+ * viene del ciclo, no de un reloj de acá.
+ *
+ * **Exportada desde R20 de la 007**, que es la que cablea la segunda vuelta: esa
+ * vuelta manda **el mismo bloque**. Si cada una armara el suyo, el día que
+ * alguien le agregue un dato al prompt —otro campo de estado, otra regla— la
+ * redacción se quedaría sin él y nadie se enteraría hasta que el juez bajara sin
+ * motivo visible. Es el mismo criterio que `elResultadoParaElModelo`: una sola
+ * función, dos lugares que la llaman.
+ */
+export function elPromptDeLaVuelta(datos: DatosDeLaBarberia, contexto: ContextoDelAgente): string {
+  return armarSystemPrompt({
+    barberia: datos.barberia,
+    servicios: datos.servicios,
+    ahora: contexto.ahora,
+    // La propuesta que dejó `preparar_turno`, si todavía no venció. El ciclo ya
+    // la leyó de Postgres: es un dato de estado como la hora, y sin él el modelo
+    // no sabe que hay algo esperando el sí.
+    propuesta: contexto.estado.propuesta,
+    // La marca de RF-6.10, del mismo estado y por el mismo motivo: sin ella el
+    // modelo vuelve a ofrecer el turno en una `respuesta_directa`, donde ningún
+    // ejecutor puede frenarlo.
+    turnoOfrecido: contexto.estado.turnoOfrecido,
+    // Quién escribe (T52j). El ciclo ya lo tenía y los ejecutores ya lo usaban;
+    // lo que faltaba era que llegara hasta acá.
+    cliente: contexto.cliente,
+    // El cambio de turno a medio hacer (T52f): el viejo ya se canceló y el sí
+    // del cliente tiene que encontrar un modelo que sepa qué preparar.
+    mudanza: contexto.estado.mudanza,
+  });
 }
 
 /**

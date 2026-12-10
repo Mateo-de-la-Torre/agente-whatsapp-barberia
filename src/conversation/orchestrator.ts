@@ -9,6 +9,8 @@ import {
 import type { AvisoAParte, MensajeAlCliente, MensajeParaMandar } from '../messages/mensaje';
 import { textoMensajeAtrasado } from '../messages/compose';
 import { datosDelAtajo, type DatosDeLaLlamada } from '../messages/datos-de-la-salida';
+import { fidelidad } from '../messages/fidelidad';
+import { esDeterminista } from '../messages/linea';
 import { RESULTADO_DERIVADA } from '../agent/executors/derivar';
 import { RESULTADO_ARGUMENTOS_INVALIDOS } from '../agent/executors';
 import { catalogoDelSaludo, type BaseDeBienvenida, type CicloDelSaludo } from './bienvenida';
@@ -156,12 +158,63 @@ export type Ejecutor = (
  */
 export type Enviar = (telefono: string, mensaje: MensajeParaMandar) => Promise<void>;
 
+/**
+ * La **segunda vuelta** (RF-3.1 de la 007), vista desde el ciclo: el mensaje ya
+ * compuesto entra, y sale el borrador que lo reemplaza o `null`.
+ *
+ * El ciclo no sabe que adentro hay una llamada al modelo, y por eso el puerto no
+ * habla de prompts ni de tokens: recibe **el código del resultado y los hechos**
+ * —lo mismo que viaja al `tool_result`— y el contexto que ya tenía armado. Quien
+ * lo cumple de verdad es `crearRedaccionDeClaude` (R19 + R20); los tests del
+ * ciclo le pasan un doble.
+ *
+ * **Devolver `null` no es un error, es el camino previsto** (RF-3.3): el molde
+ * ya está compuesto, así que descartar el borrador no cuesta nada.
+ */
+export type Redaccion = (
+  pedido: { resultado: string; hechos: DatosDeLaLlamada },
+  contexto: ContextoDelAgente,
+) => Promise<string | null>;
+
 export interface PuertosDelCiclo {
   db: BaseDelCiclo;
   agente: Agente;
   ejecutar: Ejecutor;
   enviar: Enviar;
+  /**
+   * La segunda vuelta, si está puesta. **Opcional a propósito**: sin ella el
+   * ciclo manda el molde, que es exactamente lo que hacía antes de esta spec.
+   * Es lo que le deja al simulador correr con el maniquí y sin gastar un token,
+   * y lo que hace que los tests que no son de la redacción no se enteren.
+   */
+  redactar?: Redaccion;
 }
+
+/**
+ * El techo de caracteres del borrador. **Medido, no inventado** (plan, §12).
+ *
+ * Los veintiocho moldes de R14, medidos el 2026-12-09: el más largo de los que
+ * caen del lado del modelo tiene **169** caracteres —`DIA_SIN_ATENCION`, que
+ * dicta el horario de la semana— con una mediana de **101**, y el más largo de
+ * los veintiocho, contando los deterministas, tiene **274**. El techo es
+ * **350**: le deja a la redacción el doble del molde más largo que puede
+ * reemplazar, que es lo que permite reaccionar a lo que el cliente trajo antes
+ * de ir al trámite (RF-1.3), y queda por encima de **todos** los moldes de hoy,
+ * que es la propiedad que un test fija. Si quedara por debajo de un molde, el
+ * propio molde sería ilegal.
+ *
+ * **Para qué está.** No para que el mensaje sea corto —eso lo pide el prompt
+ * (RNF-4) y lo mide el juez en concisión— sino para frenar una generación que se
+ * va de las manos: un modelo que explica la política entera en cinco párrafos.
+ * Y el freno es gratis, porque sale el molde.
+ *
+ * **No es configurable por barbería** (RNF-3), por lo mismo que `MAXIMO_MENSAJES`
+ * del historial: no es una regla del negocio, es cuánto texto tiene sentido
+ * mandar por WhatsApp. El tope real de la plataforma —4096 para un mensaje de
+ * texto— no sirve de referencia: la propia `restricciones-whatsapp.md` lo anota
+ * como un número sin fuente oficial, y ningún texto del agente se le acerca.
+ */
+export const TECHO_DE_CARACTERES_DE_LA_REDACCION = 350;
 
 export type ResultadoDelCiclo =
   | { tipo: 'administrador' }
@@ -348,13 +401,20 @@ export async function ejecutarCiclo(
             datos: await hechosDeLaRespuesta(db, barberia.id, decision),
           }
         : await ejecutar(decision, contexto);
-    const { resultado, texto } = mensaje;
+
+    // La segunda vuelta de la 007: la línea, la redacción y el guardia, entre
+    // `ejecutar` y `enviar`. Si no devuelve nada, sale el molde tal cual, que es
+    // lo único que pasaba antes de esta spec.
+    const borrador = await segundaVuelta(puertos.redactar, mensaje, contexto);
+    const paraMandar: MensajeAlCliente =
+      borrador === null ? mensaje : { ...mensaje, texto: borrador };
+    const { resultado, texto } = paraMandar;
 
     // Primero se contesta y después se registra: lo que no puede faltar es la
     // respuesta. Si el registro falla, el catch lo anota como error y el cliente
     // ya tiene lo suyo.
     // El mensaje entero: si trae lista o botones, salen con él (T42, T43).
-    await enviar(telefono, mensaje);
+    await enviar(telefono, paraMandar);
     respondido = true;
 
     // La lista de servicios abajo del saludo (T52l). Va **después** de
@@ -375,7 +435,7 @@ export async function ejecutarCiclo(
     if (resultado === RESULTADO_DERIVADA) {
       await volcar(db, { barberiaId: barberia.id, conversacionId: estado.id, mensajes });
     }
-    await avisarAlOtro(enviar, mensaje.aviso);
+    await avisarAlOtro(enviar, paraMandar.aviso);
     await ajustarRacha(db, estado.id, { decision, resultado, repreguntas });
 
     // Si hubo función, al historial va la llamada completa y no solo el texto:
@@ -391,7 +451,7 @@ export async function ejecutarCiclo(
         // Con qué se respalda ese texto ante el modelo (T52n): sin esto, en el
         // mensaje siguiente una fecha que compuso el código le aparece como
         // algo que se inventó él, y se retracta.
-        datos: mensaje.datos,
+        datos: paraMandar.datos,
       });
     } else {
       await agregarDelAgente(clave, texto);
@@ -457,6 +517,82 @@ export async function ejecutarCiclo(
  * salió perfecta. Lo mismo vale para la transcripción: no la lee nadie en la
  * spec 001, así que no vale una respuesta.
  */
+/**
+ * La segunda vuelta: línea → redacción → guardia → techo (RF-3.1 a RF-3.3).
+ *
+ * Devuelve el borrador que va a reemplazar al molde, o `null` para que salga el
+ * molde. **Hay cinco formas de devolver `null` y todas son normales**, porque el
+ * mensaje correcto ya está compuesto: no hace falta construir nada para caer.
+ *
+ * El orden es el del pseudocódigo del plan y no es arbitrario:
+ *
+ * 1. **La línea primero** (R13), porque es pura y gratis: si el mensaje lo
+ *    escribe el código, no hay que gastar una llamada para enterarse. Es lo que
+ *    hace que un mensaje con botones no cueste ni un token.
+ * 2. **La redacción después**, con su presupuesto propio (R18, R19).
+ * 3. **El guardia al final** (R16), sobre el borrador y contra **los mismos
+ *    hechos** que se le pasaron. Esta es la línea que sostiene el principio 3 de
+ *    la constitución: lo que el cliente lee no afirma un dato que nadie
+ *    calculó. Es código y no prompt, y por eso se puede verificar.
+ * 4. **El techo**, lo último porque es lo más barato de los dos rechazos y el
+ *    menos informativo: un borrador larguísimo que además inventa un precio
+ *    conviene que se registre por lo que inventó.
+ *
+ * **Nada de acá puede tirar.** El `try` no es por el redactor —R19 no tira
+ * nunca— sino por lo que el adaptador hace adentro: leer la base para armar el
+ * prompt. Una caída de Postgres en ese punto mandaría al ciclo al `catch`, que
+ * le contestaría al cliente *"se me complicó algo"* **teniendo el mensaje
+ * correcto en la mano**. Eso sería perder una respuesta buena por el tono.
+ */
+async function segundaVuelta(
+  redactar: Redaccion | undefined,
+  mensaje: MensajeAlCliente,
+  contexto: ContextoDelAgente,
+): Promise<string | null> {
+  if (redactar === undefined) return null;
+  if (esDeterminista(mensaje)) return null;
+
+  // La línea ya garantizó que hay hechos —su término 4 es justamente *"sin
+  // hechos no hay nada que redactar"* (RF-4.5)—, así que esto no puede pasar.
+  // Está para el tipo, y si alguna vez pasara, sale el molde.
+  const hechos = mensaje.datos;
+  if (hechos === undefined) return null;
+
+  let borrador: string | null;
+  try {
+    borrador = await redactar({ resultado: mensaje.resultado, hechos }, contexto);
+  } catch (error) {
+    console.warn(
+      `[orchestrator] la segunda vuelta falló (${mensaje.resultado}); sale el molde`,
+      error,
+    );
+    return null;
+  }
+
+  if (borrador === null) return null;
+
+  const veredicto = fidelidad(borrador, hechos);
+  if (veredicto.veredicto === 'falla') {
+    // Las claves y no el borrador: alcanzan para saber qué afirmó sin respaldo
+    // —`precio:25000`— y no arrastran a un log el nombre de nadie.
+    console.warn(
+      `[orchestrator] el borrador afirma datos que no están en los hechos ` +
+        `(${veredicto.sinRespaldo.join(', ')}); sale el molde`,
+    );
+    return null;
+  }
+
+  if (borrador.length > TECHO_DE_CARACTERES_DE_LA_REDACCION) {
+    console.warn(
+      `[orchestrator] el borrador mide ${borrador.length} caracteres y el techo es ` +
+        `${TECHO_DE_CARACTERES_DE_LA_REDACCION}; sale el molde`,
+    );
+    return null;
+  }
+
+  return borrador;
+}
+
 /**
  * Los hechos de una respuesta directa, que hoy son los del atajo de la lista.
  *

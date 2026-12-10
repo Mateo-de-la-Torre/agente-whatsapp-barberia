@@ -11,6 +11,7 @@ import {
   type MensajeClasificable,
 } from '../../src/messages/linea';
 import { RESULTADO_ARGUMENTOS_INVALIDOS } from '../../src/agent/executors';
+import { TECHO_DE_CARACTERES_DE_LA_REDACCION } from '../../src/conversation/orchestrator';
 
 /**
  * La línea entre el molde y el modelo (RF-2.1), que es **puramente
@@ -794,6 +795,42 @@ describe('los dieciocho códigos (RF-2.2, D4)', () => {
  * dos ciclos seguidos y el cliente vuelve a leer el mismo texto dos veces. Así
  * que el prefijo queda **detrás** de la línea y no **dentro** de ella.
  */
+/**
+ * El techo de caracteres de la redacción (R20), medido **acá** porque es acá
+ * donde están los veintiocho moldes.
+ *
+ * **La propiedad: ningún molde de hoy pasa el techo.** Si uno lo pasara, el
+ * código estaría escribiendo algo que a la redacción le estaría prohibido
+ * decir, y el molde —que es el piso, RF-2.3— sería ilegal. El número salió de
+ * medir esta misma población el 2026-12-09: el más largo de los veintiocho tiene
+ * **274** caracteres y el más largo de los que caen del lado del modelo, **169**.
+ *
+ * El test se calcula sobre los moldes y no contra un literal, así que el día que
+ * un molde crezca —o que alguien baje el techo— se entera sin que nadie tenga
+ * que volver a medir a mano.
+ */
+describe('el techo de la redacción contra los moldes de hoy (R20)', () => {
+  const LARGOS = CON_NOMBRE.map(([nombre, salida]): [string, number] => [
+    nombre,
+    texto(salida).length,
+  ]);
+
+  it.each(LARGOS)('el molde de %s entra en el techo (%i caracteres)', (_nombre, largo) => {
+    expect(largo).toBeLessThanOrEqual(TECHO_DE_CARACTERES_DE_LA_REDACCION);
+  });
+
+  it('y el techo le deja lugar al más largo que la redacción puede reemplazar', () => {
+    const delModelo = CON_NOMBRE.filter(([, salida]) => !esDeterminista(mensaje(salida))).map(
+      ([, salida]) => texto(salida).length,
+    );
+
+    // Holgura de sobra sobre el molde más largo del lado del modelo: es lo que
+    // le deja reaccionar a lo que el cliente trajo antes de ir al trámite
+    // (RF-1.3) en vez de obligarla a ser más corta que el código.
+    expect(Math.max(...delModelo) * 1.5).toBeLessThan(TECHO_DE_CARACTERES_DE_LA_REDACCION);
+  });
+});
+
 describe('el prefijo de la repetición, detrás de la línea (RF-5.3)', () => {
   /** El mismo mensaje dos veces: la segunda con el primero ya leído. */
   function repetido(salida: SalidaDeUnEjecutor): MensajeAlCliente {

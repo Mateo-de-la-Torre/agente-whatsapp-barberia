@@ -1,5 +1,10 @@
 import express from 'express';
-import { crearAgenteDeClaude, crearClienteDelSdk } from './agent/claude.client';
+import {
+  crearAgenteDeClaude,
+  crearClienteDelSdk,
+  REINTENTOS_DE_LA_REDACCION,
+} from './agent/claude.client';
+import { crearRedaccionDeClaude } from './agent/redactor';
 import { leerDatosDeLaBarberia } from './agent/datos';
 import { crearEjecutor } from './agent/executors';
 import {
@@ -81,6 +86,23 @@ const agente = crearAgenteConAtajos(
 );
 
 /**
+ * La segunda vuelta, la que redacta (spec 007, R20). Armada una sola vez y
+ * aparte del agente, porque **su cliente del SDK es otro**: el techo corto de
+ * `TIMEOUT_REDACCION_MILISEGUNDOS` y cero reintentos (RF-7.2). Con los 8
+ * segundos y el reintento de la primera vuelta, dos llamadas no entran en los
+ * 10 de RNF-1.
+ */
+const redactar = crearRedaccionDeClaude({
+  mensajes: crearClienteDelSdk({
+    apiKey: env.anthropicApiKey,
+    timeoutMs: env.timeoutRedaccionMs,
+    reintentos: REINTENTOS_DE_LA_REDACCION,
+  }),
+  leerDatos: leerDatosDeLaBarberia(prisma),
+  modelo: env.anthropicModel,
+});
+
+/**
  * Un ciclo para la conversación que el worker levantó de la cola.
  *
  * Acá se juntan las dos mitades: el job trae la conversación —barbería y
@@ -124,6 +146,7 @@ async function correrCiclo(
     {
       db: prisma,
       agente,
+      redactar,
       ejecutar: crearEjecutor(prisma, {
         espejo: { encolarCreacion, encolarActualizacion, encolarBorrado },
         // La única llamada sincrónica a Google del sistema (RF-6.2, C21). Las

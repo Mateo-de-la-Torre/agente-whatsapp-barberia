@@ -6,14 +6,19 @@
 import 'dotenv/config';
 import { createInterface } from 'node:readline';
 import { agenteFalso } from '../agent/agente.falso';
-import { crearAgenteDeClaude, crearClienteDelSdk } from '../agent/claude.client';
+import {
+  crearAgenteDeClaude,
+  crearClienteDelSdk,
+  REINTENTOS_DE_LA_REDACCION,
+} from '../agent/claude.client';
+import { crearRedaccionDeClaude } from '../agent/redactor';
 import { crearEjecutor } from '../agent/executors';
 import { encolarActualizacion, encolarBorrado, encolarCreacion } from '../calendar/cola';
 import { verificacionApagada } from '../calendar/verificacion-previa';
 import { leerDatosDeLaBarberia } from '../agent/datos';
 import { leerEnvClaude } from '../config/env.claude';
 import type { Agente } from '../conversation/orchestrator';
-import { ejecutarCiclo } from '../conversation/orchestrator';
+import { ejecutarCiclo, type Redaccion } from '../conversation/orchestrator';
 import { esAdministrador } from '../conversation/remitente';
 import { crearAgenteConAtajos } from '../conversation/shortcuts';
 import { contandoTokens, type UsoDeTokens } from '../eval/correr';
@@ -84,11 +89,15 @@ async function conversar(): Promise<void> {
   // variable falta, no treinta líneas de pila.
   let armado;
   try {
-    armado = claude ? agenteDeClaude() : { agente: agenteFalso(), modelo: null, tokens: undefined };
+    armado = claude
+      ? agenteDeClaude()
+      : // Sin `--claude` no hay segunda vuelta y salen los moldes: es lo que
+        // hace que el simulador arranque sin clave y sin gastar un token.
+        { agente: agenteFalso(), redactar: undefined, modelo: null, tokens: undefined };
   } catch (error) {
     return fallar(error instanceof Error ? error.message : String(error));
   }
-  const { agente, modelo, tokens } = armado;
+  const { agente, redactar, modelo, tokens } = armado;
 
   const elegida = elegirBarberia(
     await prisma.barberia.findMany({
@@ -148,6 +157,9 @@ async function conversar(): Promise<void> {
         // y `/lista srv:<id>` tienen que hacer acá lo mismo que en el
         // teléfono, o el simulador mentiría (D16).
         agente: crearAgenteConAtajos(agente),
+        // La segunda vuelta (spec 007). Solo con `--claude`: con el maniquí no
+        // hay a quién pedirle un borrador, y el molde es lo que sale.
+        redactar,
         // Encola de verdad: el simulador escribe en la base de verdad, así que
         // a un turno real le corresponde su evento. Sin un worker arriba el job
         // espera en la cola, que es lo mismo que le pasa a un turno confirmado
@@ -225,8 +237,13 @@ async function conversar(): Promise<void> {
  * la bienvenida: a partir de acá cada mensaje que se escriba es una llamada a
  * la API, y eso tiene que estar a la vista.
  */
-function agenteDeClaude(): { agente: Agente; modelo: string; tokens: () => UsoDeTokens } {
-  const { apiKey, modelo } = leerEnvClaude();
+function agenteDeClaude(): {
+  agente: Agente;
+  redactar: Redaccion;
+  modelo: string;
+  tokens: () => UsoDeTokens;
+} {
+  const { apiKey, modelo, timeoutRedaccionMs } = leerEnvClaude();
 
   // El puerto del SDK va envuelto para sumar lo que gastó cada llamada. Es la
   // única forma de saber el costo sin tocar `claude.client.ts`, que descarta
@@ -234,14 +251,43 @@ function agenteDeClaude(): { agente: Agente; modelo: string; tokens: () => UsoDe
   // nada más. En la consola el contador no se mira; en el lote es el dato.
   const medido = contandoTokens(crearClienteDelSdk({ apiKey }));
 
+  // **Dos clientes y dos contadores** (spec 007, R20). Dos porque el
+  // presupuesto de la segunda vuelta es otro —el techo corto de R18 y cero
+  // reintentos— y eso se fija al armar el cliente. Dos contadores porque cada
+  // uno cuenta lo suyo, y lo que el simulador muestra es la suma: lo que cuesta
+  // un mensaje ahora son **las dos llamadas**, y mostrar solo la primera
+  // escondería justo lo que R24 tiene que medir.
+  const medidoDeLaRedaccion = contandoTokens(
+    crearClienteDelSdk({
+      apiKey,
+      timeoutMs: timeoutRedaccionMs,
+      reintentos: REINTENTOS_DE_LA_REDACCION,
+    }),
+  );
+
   return {
     modelo,
-    tokens: medido.total,
+    tokens: () => sumarUsos(medido.total(), medidoDeLaRedaccion.total()),
     agente: crearAgenteDeClaude({
       mensajes: medido.mensajes,
       leerDatos: leerDatosDeLaBarberia(prisma),
       modelo,
     }),
+    redactar: crearRedaccionDeClaude({
+      mensajes: medidoDeLaRedaccion.mensajes,
+      leerDatos: leerDatosDeLaBarberia(prisma),
+      modelo,
+    }),
+  };
+}
+
+/** Lo gastado por las dos vueltas, campo por campo. */
+function sumarUsos(primera: UsoDeTokens, segunda: UsoDeTokens): UsoDeTokens {
+  return {
+    entrada: primera.entrada + segunda.entrada,
+    salida: primera.salida + segunda.salida,
+    cacheEscrito: primera.cacheEscrito + segunda.cacheEscrito,
+    cacheLeido: primera.cacheLeido + segunda.cacheLeido,
   };
 }
 
