@@ -3,6 +3,9 @@ import { NOMBRES_DE_HERRAMIENTAS } from '../../src/agent/tools';
 import {
   armarSystemPrompt,
   type BarberiaDelPrompt,
+  bloquesDinamicos,
+  bloquesEstaticos,
+  elPromptEstatico,
   type ServicioDelPrompt,
 } from '../../src/agent/systemPrompt';
 
@@ -1317,5 +1320,164 @@ describe('los mensajes seguidos son uno solo (T52c)', () => {
   it('no trae un ejemplo de conversación', () => {
     const soloElRenglon = prompt.match(renglon)?.[0] ?? '';
     expect(soloElRenglon).not.toMatch(/a okey|14:00/i);
+  });
+});
+/**
+ * El prompt partido en **estático** y **dinámico** (R22, RNF-4, DT-12).
+ *
+ * Qué separa qué: estático es lo que es igual para **todos los mensajes de esa
+ * barbería** —quién sos, los servicios, la política, el cómo trabajás— y
+ * dinámico es lo que cambia con el mensaje —el reloj, quién escribe, lo que
+ * está esperando—. La partición sirve por sí sola (DT-12: se lee la persona sin
+ * el ruido del *ahora*) y es la precondición del caché de RNF-4, que **todavía
+ * no está medido**: `cache_control` es R25 y el descuento es R24.
+ *
+ * **El orden de hoy no se toca**, y es intercalado: el bloque del reloj va
+ * segundo, entre la persona y los servicios. Un prefijo estático de verdad
+ * pediría mover bloques, o sea **cambiar el prompt**, y esta tarea dice
+ * explícitamente *sin cambiar ni una palabra de lo que dice*. Reordenar es una
+ * decisión de R25 y tiene que pasar por el juez, no por un refactor.
+ *
+ * El candado de la partición es la **firma**: `bloquesEstaticos` no recibe el
+ * `ahora` ni el estado de la conversación, así que no puede contener la hora
+ * **ni por descuido**. Es el mismo recurso que `segundaVuelta`, que no recibe la
+ * base (R21), y que `MensajeClasificable`, que no recibe el texto (R13).
+ */
+describe('el prompt partido: estático y dinámico (R22)', () => {
+  const PROPUESTA = {
+    servicioId: SERVICIOS[0]?.id ?? '',
+    inicio: new Date('2026-10-20T15:00:00.000Z'),
+    nombreTercero: null,
+    expiraEn: new Date(AHORA.getTime() + 10 * 60 * 1000),
+  };
+  const MUDANZA = { ...PROPUESTA, turnoId: 'trn-el-que-bloquea' };
+
+  /** Todas las piezas a la vez, que es el único caso donde se ven las nueve. */
+  const TODO = {
+    barberia: FUNES,
+    servicios: SERVICIOS,
+    ahora: AHORA,
+    cliente: { nombre: 'Mateo' },
+    propuesta: PROPUESTA,
+    mudanza: MUDANZA,
+    turnoOfrecido: true,
+  };
+
+  const LO_DINAMICO = [
+    ['la hora', '14:30'],
+    ['la fecha de hoy', 'domingo 18 de octubre'],
+    ['el nombre de quien escribe', 'Mateo'],
+    ['la propuesta pendiente', 'ESPERANDO'],
+    ['el turno ya ofrecido', 'YA LE OFRECISTE'],
+  ] as const;
+
+  it('el prompt de hoy son las nueve piezas, en el orden de hoy', () => {
+    // La regresión estructural: el envoltorio no agrega, no saca y no reordena.
+    // El **orden lo escribe este test** y el contenido de cada pieza lo fijan
+    // los ciento dieciséis tests de arriba; una pieza nueva que el envoltorio
+    // mande sin pasar por ninguno de los dos registros cae acá.
+    const estaticos = bloquesEstaticos(TODO);
+    const dinamicos = bloquesDinamicos(TODO);
+    const enElOrdenDeHoy = [
+      estaticos.persona,
+      dinamicos.ahora,
+      dinamicos.cliente,
+      estaticos.servicios,
+      estaticos.cancelaciones,
+      estaticos.como,
+      dinamicos.esperando,
+      dinamicos.mudando,
+      dinamicos.yaSeLeOfrecio,
+    ];
+
+    expect(armarSystemPrompt(TODO)).toBe(
+      enElOrdenDeHoy.filter((bloque): bloque is string => bloque !== null).join('\n\n'),
+    );
+  });
+
+  it('las piezas son cuatro y cinco, y ninguna vacía', () => {
+    // Si no, el test de arriba pasaría con la mitad de las piezas en `null`.
+    // **Contadas por registro y no sobre la unión**: una pieza que saliera por
+    // los dos lados se pisaría al mezclarlos y la cuenta daría nueve igual. No
+    // es una precaución teórica: la primera versión de este test mezclaba los
+    // dos registros y el mutante (l) la pasó de largo.
+    const estaticos = bloquesEstaticos(TODO);
+    const dinamicos = bloquesDinamicos(TODO);
+
+    expect(Object.keys(estaticos)).toHaveLength(4);
+    expect(Object.keys(dinamicos)).toHaveLength(5);
+    for (const [nombre, pieza] of [...Object.entries(estaticos), ...Object.entries(dinamicos)]) {
+      expect(pieza, nombre).not.toBeNull();
+      expect((pieza ?? '').length, nombre).toBeGreaterThan(0);
+    }
+  });
+
+  it.each(LO_DINAMICO)('el bloque estático no tiene %s', (_que, dato) => {
+    // El **mutante (h)** del plan: el estático con la hora adentro. Si la
+    // tuviera, el caché no acertaría nunca —cambia en cada mensaje— y la
+    // partición no serviría para nada.
+    expect(elPromptEstatico(TODO)).not.toContain(dato);
+  });
+
+  it('el mismo estático para dos instantes distintos', () => {
+    // La propiedad que el caché necesita, escrita como propiedad y no como
+    // literal: lo estático no se mueve con el reloj.
+    const unaHoraDespues = { ...TODO, ahora: new Date(AHORA.getTime() + 60 * 60 * 1000) };
+
+    expect(elPromptEstatico(unaHoraDespues)).toBe(elPromptEstatico(TODO));
+  });
+
+  it('el mismo estático para dos conversaciones distintas', () => {
+    const otraConversacion = {
+      barberia: FUNES,
+      servicios: SERVICIOS,
+      ahora: AHORA,
+      cliente: { nombre: 'Juana' },
+      propuesta: null,
+      mudanza: null,
+      turnoOfrecido: false,
+    };
+
+    expect(elPromptEstatico(otraConversacion)).toBe(elPromptEstatico(TODO));
+  });
+
+  it('pero cambia con la barbería, que es de lo que se trata (RNF-3)', () => {
+    // Estático es *por inquilino*, no global: un literal en el código pasaría
+    // los dos tests de arriba y rompería el principio 5.
+    const otra = { ...FUNES, nombre: 'Barbería del Centro', horasCancelacionSinCargo: 8 };
+    const laDelCentro = { ...TODO, barberia: otra };
+
+    expect(elPromptEstatico(laDelCentro)).not.toBe(elPromptEstatico(TODO));
+  });
+
+  it('lo único que el reloj mueve es el primer renglón del bloque AHORA', () => {
+    // La medición que justifica la deuda de R25: el bloque dinámico también
+    // arrastra texto que no cambia —las reglas de lo relativo, los días, la
+    // ventana—, y está ahí porque sacarlo cambiaría el prompt.
+    const despues = bloquesDinamicos({ ...TODO, ahora: new Date(AHORA.getTime() + 3_600_000) });
+    const renglones = bloquesDinamicos(TODO).ahora.split('\n');
+    const renglonesDespues = despues.ahora.split('\n');
+
+    expect(renglonesDespues).toHaveLength(renglones.length);
+    const distintos = renglones.filter((renglon, i) => renglon !== renglonesDespues[i]);
+    expect(distintos).toHaveLength(1);
+    expect(distintos[0]).toContain('Son las');
+  });
+
+  it('el estático es la mayor parte del prompt, y eso es lo que el caché podría leer', () => {
+    // Medido el 2026-12-09 y escrito como cota: 7.678 de 10.078 caracteres con
+    // todas las piezas puestas, 7.678 de 8.636 con un prompt pelado. La cota
+    // vale como dato de entrada de R24, no como promesa de descuento: el caché
+    // cobra por tokens y tiene un mínimo para activarse (DT-10).
+    const porcion = elPromptEstatico(TODO).length / armarSystemPrompt(TODO).length;
+
+    expect(porcion).toBeGreaterThan(0.7);
+    expect(porcion).toBeLessThan(1);
+  });
+
+  it('el estático son los cuatro bloques unidos, y nada más', () => {
+    const { persona, servicios, cancelaciones, como } = bloquesEstaticos(TODO);
+
+    expect(elPromptEstatico(TODO)).toBe([persona, servicios, cancelaciones, como].join('\n\n'));
   });
 });
