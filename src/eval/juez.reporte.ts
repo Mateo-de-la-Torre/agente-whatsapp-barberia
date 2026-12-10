@@ -146,6 +146,44 @@ export function elLadoQueSeMide(conteo: ConteoDelJuez): PuntajesPromediados {
   return conteo.porLado.modelo.conPuntaje > 0 ? conteo.porLado.modelo : conteo.puntajes;
 }
 
+/** Contra qué compara la puerta: el control de la corrida o el archivo de R6. */
+export type Vara = 'control' | 'archivo';
+
+/**
+ * **Contra qué se mide el lado del modelo** (D15, decidida el 2026-12-10).
+ *
+ * Contra los moldes de **su propia corrida**, no contra el archivo que dejó
+ * R6. El motivo es una deriva medida, y queda escrita acá porque es lo único
+ * que explica por qué esta función existe. Los **mismos cuatro moldes**, con el
+ * mismo modelo juez:
+ *
+ * | Corrida | Naturalidad | Concision |
+ * | :-- | --: | --: |
+ * | R6, el archivo | 4,0 | 4,5 |
+ * | R23, primera | 3,2 | 4,4 |
+ * | R23, segunda | 3,2 | 4,6 |
+ * | R23, tercera | 3,4 | 4,4 |
+ *
+ * Entre corridas del mismo día el instrumento se mueve ±0,2; contra R6, casi
+ * un punto. Sobre **textos idénticos**: ningún prompt cambió entre esas filas.
+ * Así que un *“la naturalidad no subió”* contra el archivo puede ser cierto y no
+ * significar nada, y eso es exactamente lo que una puerta no puede hacer.
+ *
+ * El archivo **no se borra**: sigue impreso al lado de cada puntaje y sigue
+ * siendo lo que delata que un molde cambió de texto. Deja de ser la puerta.
+ *
+ * Se cae al archivo en dos casos, y los dos son el mismo: **no hay control**.
+ * Una corrida sin lado del modelo es la que **arma** la línea base —compararla
+ * contra sus propios moldes sería compararla contra sí misma, que pasa
+ * siempre—, y un control sin un solo puntaje no es un control de cero: es
+ * ninguno.
+ */
+export function laVara(conteo: ConteoDelJuez): Vara {
+  if (conteo.porLado.modelo.conPuntaje === 0) return 'archivo';
+
+  return conteo.porLado.molde.conPuntaje > 0 ? 'control' : 'archivo';
+}
+
 export function formatearReporteDelJuez(
   registros: readonly RegistroDelJuez[],
   contra: PuntajesPromediados | null,
@@ -170,10 +208,16 @@ export function formatearReporteDelJuez(
   // juez de una corrida a otra, y eso es lo que separa *"mejoró el prompt"* de
   // *"hoy el juez está generoso"*.
   if (hayDosLados) {
+    // Cuál de los dos renglones es la puerta (R26). Sin esta marca, un
+    // `(−0,5)` contra el archivo al lado de un código 0 se lee como un bug:
+    // el número está bien y la puerta mira el otro.
+    const esLaVara = contra !== null && laVara(conteo) === 'control';
+
     partes.push(
       `${SANGRIA}Control      los moldes de esta corrida: naturalidad ` +
         `${conUnDecimal(control.naturalidad ?? 0)} · concision ` +
-        `${conUnDecimal(control.concision ?? 0)}`,
+        `${conUnDecimal(control.concision ?? 0)}` +
+        `${esLaVara ? '  ← la vara (D15)' : ''}`,
     );
   }
 
@@ -281,6 +325,11 @@ function sinRespaldo(registro: RegistroDelJuez): string {
  * comparación contra la línea base. Un texto que inventó un precio no se salva
  * por haber subido el promedio, que es exactamente lo que pasaría si la
  * comparación se evaluara primero.
+ *
+ * Contra qué se compara lo decide `laVara` (R26). Lo que **no** cambió es
+ * *cuándo* se compara: sigue haciendo falta `--comparar`, o sea un `contra` que
+ * no sea nulo. Una corrida suelta mide y no reprueba, que es lo que el comando
+ * promete y lo que deja medir sin que un rojo de tono tape la medición.
  */
 export function codigoDeSalida(
   conteo: ConteoDelJuez,
@@ -298,10 +347,12 @@ export function codigoDeSalida(
   // El lado del modelo cuando la corrida lo tiene (R23): es lo que el cliente
   // leería, y es lo único que un prompt puede cambiar.
   const { naturalidad, concision } = elLadoQueSeMide(conteo);
-  if (naturalidad === null || concision === null) return 2;
-  if (contra.naturalidad === null || contra.concision === null) return 2;
+  const vara = laVara(conteo) === 'control' ? conteo.porLado.molde : contra;
 
-  return naturalidad < contra.naturalidad || concision < contra.concision ? 1 : 0;
+  if (naturalidad === null || concision === null) return 2;
+  if (vara.naturalidad === null || vara.concision === null) return 2;
+
+  return naturalidad < vara.naturalidad || concision < vara.concision ? 1 : 0;
 }
 
 /** Lo que gastó **un** modelo, que es la unidad en la que se puede cobrar. */

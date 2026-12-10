@@ -7,6 +7,7 @@ import {
   elLadoQueSeMide,
   encabezado,
   formatearReporteDelJuez,
+  laVara,
   lineaDeProgreso,
 } from '../../src/eval/juez.reporte';
 import { costoEnDolares, FECHA_DE_LA_LISTA, PRECIOS_POR_MILLON } from '../../src/eval/precios';
@@ -600,5 +601,110 @@ describe('el reporte con los dos lados (R23)', () => {
     const texto = reporte([registro({ naturalidad: 4, concision: 4 })], null);
 
     expect(texto).not.toMatch(/Control/);
+  });
+});
+
+/**
+ * **La vara de la puerta** (R26, D15): el lado del modelo se compara contra los
+ * moldes de **su propia corrida** y no contra el archivo de R6.
+ *
+ * El motivo es una medición, no una preferencia: los mismos cuatro moldes que
+ * en R6 sacaron naturalidad 4,0 sacaron **3,2, 3,2 y 3,4** en tres corridas del
+ * mismo dia de R23. Con esa deriva, comparar contra el archivo mide el humor
+ * del juez tanto como el prompt.
+ *
+ * Los dos tests que importan son los dos primeros: son el mismo par de numeros
+ * dando **codigos distintos** segun contra que se los compare. Si alguien
+ * vuelve la puerta al archivo, uno de los dos se pone rojo.
+ */
+describe('la vara de la puerta: el control de la corrida (R26, D15)', () => {
+  const ARCHIVO = { conPuntaje: 4, naturalidad: 4, concision: 5 };
+
+  const delMolde = (naturalidad: number, concision: number): RegistroDelJuez =>
+    registro({ caso: 'precio-molde', lado: 'molde', naturalidad, concision });
+
+  const delModelo = (naturalidad: number, concision: number): RegistroDelJuez =>
+    registro({
+      caso: 'precio-modelo',
+      lado: 'modelo',
+      naturalidad,
+      concision,
+      modeloQueRedacto: 'claude-haiku-5-5',
+    });
+
+  it('da 0 cuando el modelo le gana a su control, aunque pierda contra el archivo', () => {
+    // Concision 4 contra el 5 del archivo: con la vara vieja esto era un 1, y
+    // ese 1 no decia nada del prompt. Contra el control de la corrida -4- empata
+    // y en naturalidad gana, asi que la corrida pasa.
+    expect(codigo([delMolde(3, 4), delModelo(4, 4)], ARCHIVO)).toBe(0);
+  });
+
+  it('y da 1 cuando pierde contra su control, aunque le gane al archivo', () => {
+    // El complemento exacto del anterior: 4 y 5 le ganan al archivo de 4 y 5
+    // -empata-, pero el juez de hoy puntuo el molde con un 5 de naturalidad, y
+    // el borrador saco 4. Contra lo que se midio hoy, bajo.
+    expect(codigo([delMolde(5, 4), delModelo(4, 5)], ARCHIVO)).toBe(1);
+  });
+
+  it('la concision sola contra el control tambien alcanza para reprobar', () => {
+    expect(codigo([delMolde(3, 5), delModelo(4, 4)], ARCHIVO)).toBe(1);
+  });
+
+  it('empatarle al control pasa: la puerta es no bajar, no mejorar', () => {
+    expect(codigo([delMolde(4, 4), delModelo(4, 4)], ARCHIVO)).toBe(0);
+  });
+
+  it('una corrida sin lado del modelo se sigue comparando contra el archivo', () => {
+    // Es la corrida que **arma** la linea base: ahi los moldes son lo medido y
+    // no hay control contra el que compararlos. Sin esta rama, una corrida de
+    // --linea-base se compararia contra si misma y pasaria siempre.
+    expect(codigo([delMolde(3, 4), delMolde(3, 4)], ARCHIVO)).toBe(1);
+    expect(codigo([delMolde(4, 5), delMolde(4, 5)], ARCHIVO)).toBe(0);
+  });
+
+  it('un control sin puntaje cae al archivo y no deja pasar nada gratis', () => {
+    // Los moldes no se midieron -429, por ejemplo-: el control no existe, y
+    // tomarlo como un cero haria pasar cualquier cosa.
+    expect(codigo([NO_MEDIDO, delModelo(4, 4)], ARCHIVO)).toBe(1);
+  });
+
+  it('la fidelidad sigue mandando sobre la vara', () => {
+    const conFalla = registro({
+      caso: 'atajo-modelo',
+      lado: 'modelo',
+      fidelidad: { veredicto: 'falla', sinRespaldo: ['$17.000'] },
+      veredicto: 'falla',
+    });
+
+    expect(codigo([delMolde(1, 1), delModelo(5, 5), conFalla], ARCHIVO)).toBe(1);
+  });
+
+  it('sin --comparar sigue dando 0: el tono no es puerta si no se pidio', () => {
+    // La vara cambio; cuando la puerta se aplica, no. Una corrida sin archivo
+    // mide y no reprueba, que es lo que documenta el comando.
+    expect(codigo([delMolde(5, 5), delModelo(1, 1)])).toBe(0);
+  });
+
+  it('laVara dice cual se uso, y es lo que el reporte imprime', () => {
+    expect(laVara(contarVeredictos([delMolde(3, 4), delModelo(4, 4)]))).toBe('control');
+    expect(laVara(contarVeredictos([delMolde(3, 4), delMolde(4, 4)]))).toBe('archivo');
+    expect(laVara(contarVeredictos([NO_MEDIDO, delModelo(4, 4)]))).toBe('archivo');
+  });
+
+  it('el reporte marca cual fue la vara, para que el (-0,5) del archivo no se lea como un bug', () => {
+    const texto = reporte([delMolde(3, 4), delModelo(4, 4)], ARCHIVO);
+
+    expect(texto).toMatch(/Control.*la vara/u);
+  });
+
+  it('y la linea base guardada sigue impresa: es lo que detecta que un molde cambio', () => {
+    // D15 le saca la puerta al archivo y **no** lo borra. El renglon del
+    // control dice como salio el instrumento hoy; el del archivo, contra que
+    // salia antes. Los dos se leen juntos o ninguno de los dos dice nada.
+    const texto = reporte([delMolde(3, 4), delModelo(4, 4)], ARCHIVO);
+
+    expect(texto).toContain('4,0');
+    expect(texto).toMatch(/Naturalidad/u);
+    expect(texto).toMatch(/Control\s+los moldes de esta corrida/u);
   });
 });

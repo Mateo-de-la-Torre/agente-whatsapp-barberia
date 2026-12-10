@@ -73,8 +73,8 @@ async function main(): Promise<void> {
 
   // La línea base se lee **antes** de gastar: si falta, la corrida no va a
   // poder comparar, y enterarse después de pagar los tokens es tarde. El
-  // promedio, en cambio, se saca **después** (R23): la vara tiene que ser la de
-  // los casos que la corrida midió, y cuáles fueron se sabe al terminar.
+  // promedio, en cambio, se saca **después** (R23): tiene que salir de los
+  // casos que la corrida midió, y cuáles fueron se sabe al terminar.
   let laLineaBase: readonly RegistroDelJuez[] | null = null;
   if (opciones.comparar) {
     const linea = await leerLaLineaBase();
@@ -122,8 +122,10 @@ async function main(): Promise<void> {
     laLineaBase === null
       ? null
       : lineaBaseComparable(laLineaBase, situaciones, {
-          // La vara sigue al lado que se mide: si la corrida dejó borradores
-          // puntuados, se compara contra los moldes de **esas** situaciones.
+          // El promedio del archivo sigue al lado que se mide: si la corrida
+          // dejó borradores puntuados, se promedian los moldes de **esas**
+          // situaciones. Contra qué compara la **puerta** ya no lo decide esto,
+          // sino `laVara` (R26): el archivo quedó como contexto impreso.
           conRedaccion: conteo.porLado.modelo.conPuntaje > 0,
         });
 
