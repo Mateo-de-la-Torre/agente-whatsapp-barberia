@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import type { EntradaDelHistorial, LlamadaDelHistorial } from '../conversation/historial';
 import type { Agente, ContextoDelAgente, DecisionDelAgente } from '../conversation/orchestrator';
 import { armarSystemPrompt, type BarberiaDelPrompt, type ServicioDelPrompt } from './systemPrompt';
+import { conElCorteDelCache } from './cache';
 import { esNombreDeHerramienta, HERRAMIENTAS, HERRAMIENTAS_POR_NOMBRE } from './tools';
 
 /**
@@ -132,6 +133,15 @@ const HERRAMIENTAS_DEL_SDK: Anthropic.Tool[] = HERRAMIENTAS.map((herramienta) =>
   },
 }));
 
+/**
+ * Las mismas ocho con el corte del caché en la última (R25, RNF-4).
+ *
+ * Armada una sola vez: es constante, y rearmarla por llamada no cambiaría nada
+ * salvo el trabajo. El por qué el corte va acá y no en el `system` está en
+ * `cache.ts`.
+ */
+const HERRAMIENTAS_CON_CACHE: Anthropic.Tool[] = conElCorteDelCache(HERRAMIENTAS_DEL_SDK);
+
 /** Un problema con lo que la API devolvió, no con la API. */
 export class ErrorDeClaude extends Error {
   constructor(mensaje: string) {
@@ -164,6 +174,15 @@ export interface PuertosDelAgente {
   leerDatos: LeerDatosDeLaBarberia;
   /** El id exacto, de `ANTHROPIC_MODEL` o de `MODELO_POR_OMISION`. */
   modelo: string;
+  /**
+   * Si las herramientas viajan con el corte del caché (R25, RNF-4).
+   *
+   * **Sin valor por omisión a propósito**: quien arma el agente tiene que
+   * decir qué quiere. Las dos corridas que RNF-4 compara se distinguen solo en
+   * esto, y un `undefined` que cayera del lado equivocado las volvería la
+   * misma corrida sin que nadie lo note.
+   */
+  cache: boolean;
 }
 
 /**
@@ -223,8 +242,11 @@ export function crearAgenteDeClaude(puertos: PuertosDelAgente): Agente {
       model: puertos.modelo,
       max_tokens: MAXIMO_DE_TOKENS,
       output_config: { effort: ESFUERZO },
+      // Una cadena y no bloques: para marcar un corte acá el prefijo tendría
+      // que ser idéntico entre llamadas, y el reloj va en el segundo bloque
+      // del prompt. El por qué completo está en `cache.ts`.
       system: elPromptDeLaVuelta(datos, contexto),
-      tools: HERRAMIENTAS_DEL_SDK,
+      tools: puertos.cache ? HERRAMIENTAS_CON_CACHE : HERRAMIENTAS_DEL_SDK,
       // Una función por mensaje, que es lo que el ciclo ejecuta. Sin esto el
       // modelo puede pedir tres de una y dos se descartarían en silencio.
       tool_choice: { type: 'auto', disable_parallel_tool_use: true },

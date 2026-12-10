@@ -118,6 +118,28 @@ export const campoTimeoutDeLaRedaccion = z.preprocess(
     .default(TIMEOUT_DE_LA_REDACCION_POR_OMISION),
 );
 
+/**
+ * El interruptor del caché de prompt (R25, RNF-4).
+ *
+ * **Existe para poder medir**, igual que el modelo del juez: las dos corridas
+ * que RNF-4 pide —con y sin `cache_control`— son el mismo comando con esta
+ * variable cambiada. Y sirve después: si el caché se comportara raro en
+ * producción, se apaga sin desplegar código.
+ *
+ * **Solo `0` y `1`, y cualquier otra cosa corta el arranque.** Un
+ * `ANTHROPIC_CACHE=false` interpretado como verdadero haría que la corrida
+ * *sin* caché midiera *con* caché, y las dos corridas saldrían idénticas sin
+ * que nadie se entere. Es el mismo criterio que el resto del archivo: lo que
+ * no se entiende no se adivina.
+ */
+export const campoDelCache = z.preprocess(
+  (valor) => (valor === '' ? undefined : valor),
+  z
+    .enum(['0', '1'], { error: 'el caché de prompt se prende con 1 y se apaga con 0' })
+    .default('1')
+    .transform((valor) => valor === '1'),
+);
+
 export interface EnvDeClaude {
   apiKey: string;
   modelo: string;
@@ -125,6 +147,8 @@ export interface EnvDeClaude {
   modeloJuez: string;
   /** El techo de la segunda vuelta (RF-7.2). Los reintentos son cero y no se configuran. */
   timeoutRedaccionMs: number;
+  /** Si las herramientas viajan con el corte del caché (R25). */
+  cache: boolean;
 }
 
 export function leerEnvClaude(): EnvDeClaude {
@@ -134,6 +158,7 @@ export function leerEnvClaude(): EnvDeClaude {
       ANTHROPIC_MODEL: campoAnthropicModel,
       ANTHROPIC_MODEL_JUEZ: campoAnthropicModelJuez,
       TIMEOUT_REDACCION_MILISEGUNDOS: campoTimeoutDeLaRedaccion,
+      ANTHROPIC_CACHE: campoDelCache,
     }),
     'la conexión con Claude',
   );
@@ -143,5 +168,6 @@ export function leerEnvClaude(): EnvDeClaude {
     modelo: vars.ANTHROPIC_MODEL,
     modeloJuez: vars.ANTHROPIC_MODEL_JUEZ,
     timeoutRedaccionMs: vars.TIMEOUT_REDACCION_MILISEGUNDOS,
+    cache: vars.ANTHROPIC_CACHE,
   };
 }

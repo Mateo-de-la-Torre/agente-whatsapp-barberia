@@ -453,6 +453,7 @@ describe('formatearGastoDeLaConversacion', () => {
       decision: DECISION,
       redaccion: REDACCION,
       modelo: 'claude-haiku-5-5',
+      cacheando: false,
     });
 
     // 60.000 de entrada a US$ 0,1 y 3.000 de salida a US$ 0,5 el millón.
@@ -467,6 +468,7 @@ describe('formatearGastoDeLaConversacion', () => {
       decision: DECISION,
       redaccion: REDACCION,
       modelo: 'claude-haiku-5-5',
+      cacheando: false,
     });
 
     expect(salida).toMatch(/sin la segunda vuelta/);
@@ -480,6 +482,7 @@ describe('formatearGastoDeLaConversacion', () => {
       decision: DECISION,
       redaccion: { entrada: 0, salida: 0, cacheEscrito: 0, cacheLeido: 0 },
       modelo: 'claude-haiku-5-5',
+      cacheando: false,
     });
 
     expect(salida).not.toMatch(/%/);
@@ -491,10 +494,81 @@ describe('formatearGastoDeLaConversacion', () => {
       decision: DECISION,
       redaccion: REDACCION,
       modelo: 'claude-el-que-venga-en-2027',
+      cacheando: false,
     });
 
     expect(salida).toMatch(/sin precio conocido/);
     expect(salida).toContain('60.000');
     expect(salida).not.toContain('US$ 0,0000');
+  });
+});
+
+/**
+ * El caché en el gasto de la conversación (R25, RNF-4).
+ *
+ * Lo que esta sección tiene que poder decir son **tres** cosas distintas, y
+ * confundirlas es lo que hace que un caché se dé por bueno sin medirlo: que
+ * rindió, que se escribió y no se llegó a leer —y entonces salió más caro—, y
+ * que estaba puesto y **nunca se activó**, que es el caso que la API no avisa.
+ */
+describe('formatearGastoDeLaConversacion y el caché', () => {
+  const VUELTA = { entrada: 10_000, salida: 500, cacheEscrito: 0, cacheLeido: 0 };
+
+  it('cuando se leyó, dice cuánto ahorró contra no cachear', () => {
+    const salida = formatearGastoDeLaConversacion({
+      decision: { ...VUELTA, cacheEscrito: 2_000, cacheLeido: 10_000 },
+      redaccion: VUELTA,
+      modelo: 'claude-haiku-5-5',
+      cacheando: true,
+    });
+
+    expect(salida).toMatch(/caché/);
+    expect(salida).toContain('2.000');
+    expect(salida).toContain('10.000');
+    expect(salida).toMatch(/ahorr/);
+    // 10.000 leídos ahorran 0,0009 —el 0,9 de lo que habrían costado— y las
+    // 2.000 escrituras se comen 0,00005 de eso.
+    expect(salida).toContain('0,0009');
+  });
+
+  it('y cuando se escribió sin leer, que salió más caro', () => {
+    // El caso que importa: la conversación de un solo mensaje paga el 25 % de
+    // más y nadie lee esa entrada antes de que venza a los 5 minutos. Si esto
+    // dijera “ahorró US$ 0,0000”, el caché parecería gratis.
+    const salida = formatearGastoDeLaConversacion({
+      decision: { ...VUELTA, cacheEscrito: 2_000 },
+      redaccion: VUELTA,
+      modelo: 'claude-haiku-5-5',
+      cacheando: true,
+    });
+
+    expect(salida).toMatch(/de más/);
+    expect(salida).not.toMatch(/ahorr/);
+  });
+
+  it('el caché puesto que no se activó lo dice, porque la API no lo avisa', () => {
+    // Los dos contadores en cero con el caché puesto quiere decir que el
+    // prefijo no llegó al mínimo del modelo. Sin este renglón, esa corrida se
+    // lee igual que una sin caché y la medición de RNF-4 compararía dos
+    // corridas idénticas.
+    const salida = formatearGastoDeLaConversacion({
+      decision: VUELTA,
+      redaccion: VUELTA,
+      modelo: 'claude-haiku-5-5',
+      cacheando: true,
+    });
+
+    expect(salida).toMatch(/no se activó/);
+  });
+
+  it('y con el caché apagado no se nombra el caché en ninguna parte', () => {
+    const salida = formatearGastoDeLaConversacion({
+      decision: VUELTA,
+      redaccion: VUELTA,
+      modelo: 'claude-haiku-5-5',
+      cacheando: false,
+    });
+
+    expect(salida).not.toMatch(/caché/);
   });
 });

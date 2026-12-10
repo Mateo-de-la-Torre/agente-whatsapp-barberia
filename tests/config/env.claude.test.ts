@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MODELO_POR_OMISION, TIMEOUT_MILISEGUNDOS } from '../../src/agent/claude.client';
 import {
   campoAnthropicModelJuez,
+  campoDelCache,
   campoTimeoutDeLaRedaccion,
   leerEnvClaude,
   MODELO_DEL_JUEZ_POR_OMISION,
@@ -164,6 +165,7 @@ describe('leerEnvClaude', () => {
       modelo: MODELO_POR_OMISION,
       modeloJuez: MODELO_DEL_JUEZ_POR_OMISION,
       timeoutRedaccionMs: TIMEOUT_DE_LA_REDACCION_POR_OMISION,
+      cache: true,
     });
   });
 
@@ -219,5 +221,48 @@ describe('leerEnvClaude', () => {
     expect(error).not.toBeNull();
     expect(error?.message).toContain('ANTHROPIC_API_KEY');
     expect(error?.message).toContain('.env.example');
+  });
+});
+
+/**
+ * El interruptor del caché de prompt (R25, RNF-4).
+ *
+ * Existe por la misma razón que el modelo del juez es configurable: para poder
+ * **medir** sin tocar código. Las dos corridas que RNF-4 pide —con y sin
+ * `cache_control`— son el mismo comando con esta variable cambiada, que es la
+ * única forma de que sean comparables.
+ */
+describe('campoDelCache', () => {
+  it('por omisión el caché está puesto', () => {
+    expect(campoDelCache.parse(undefined)).toBe(true);
+  });
+
+  it('la variable vacía cuenta como no puesta, como los demás campos', () => {
+    expect(campoDelCache.parse('')).toBe(true);
+  });
+
+  it('se apaga con un 0 y se prende con un 1', () => {
+    expect(campoDelCache.parse('0')).toBe(false);
+    expect(campoDelCache.parse('1')).toBe(true);
+  });
+
+  it('y cualquier otra cosa corta el arranque en vez de adivinar', () => {
+    // Un `ANTHROPIC_CACHE=false` que se interpretara como `true` haría que la
+    // corrida sin caché midiera con caché, y las dos corridas de RNF-4
+    // quedarían idénticas sin que nadie se entere.
+    const resultado = campoDelCache.safeParse('false');
+
+    expect(resultado.success).toBe(false);
+    expect(JSON.stringify(resultado.error?.issues)).toMatch(/0|1/);
+  });
+});
+
+describe('leerEnvClaude y el caché', () => {
+  it('lo deja apagar sin tocar código, que es lo que hace la medición posible', () => {
+    const env = conEntorno({ ANTHROPIC_API_KEY: CLAVE, ANTHROPIC_CACHE: '0' }, () =>
+      leerEnvClaude(),
+    );
+
+    expect(env.cache).toBe(false);
   });
 });

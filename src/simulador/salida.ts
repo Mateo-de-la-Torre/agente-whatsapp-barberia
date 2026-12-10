@@ -1,6 +1,6 @@
 import type { LatenciasDelCiclo } from '../conversation/orchestrator';
 import type { UsoDeTokens } from '../eval/correr';
-import { costoEnDolares } from '../eval/precios';
+import { ahorroDelCache, comoSalioElCache, costoEnDolares } from '../eval/precios';
 import type { MensajeParaMandar } from '../messages/mensaje';
 import type { ResultadoDeLaSesion } from './sesion';
 
@@ -166,6 +166,12 @@ export function formatearGastoDeLaConversacion(gasto: {
   decision: UsoDeTokens;
   redaccion: UsoDeTokens;
   modelo: string;
+  /**
+   * Si el caché estaba puesto (R25). Hace falta además de los contadores
+   * porque **los dos en cero es ambiguo**: puede ser que no se haya pedido o
+   * que se haya pedido y no se activara, y lo segundo la API no lo avisa.
+   */
+  cacheando: boolean;
 }): string {
   const { decision, redaccion, modelo } = gasto;
   const entrada = decision.entrada + redaccion.entrada;
@@ -201,7 +207,55 @@ export function formatearGastoDeLaConversacion(gasto: {
     );
   }
 
+  renglones.push(...renglonesDelCache(gasto));
+
   return renglones.join('\n');
+}
+
+/**
+ * El caché de prompt de la conversación, con el ahorro **y su signo** (R25).
+ *
+ * Tres estados y no dos, porque confundirlos es lo que hace que un caché se dé
+ * por bueno sin medirlo:
+ *
+ * - **Rindió**: se leyó más de lo que costó escribir.
+ * - **Se escribió y no se leyó**: la entrada vive 5 minutos y la conversación
+ *   terminó antes de volver a usarla. Salió **más caro** que no cachear, y
+ *   decir *“ahorró US$ 0,0000”* ahí sería mentir con un cero.
+ * - **No se activó**: los dos contadores en cero con el caché puesto. El
+ *   prefijo no llegó al mínimo del modelo, y la API **no devuelve ningún
+ *   error**: sin este renglón, la corrida con caché se lee igual que la
+ *   corrida sin caché y la comparación de RNF-4 no compara nada.
+ */
+function renglonesDelCache(gasto: {
+  decision: UsoDeTokens;
+  redaccion: UsoDeTokens;
+  modelo: string;
+  cacheando: boolean;
+}): string[] {
+  if (!gasto.cacheando) return [];
+
+  const { decision, redaccion, modelo } = gasto;
+  const escrito = decision.cacheEscrito + redaccion.cacheEscrito;
+  const leido = decision.cacheLeido + redaccion.cacheLeido;
+  const juntos: UsoDeTokens = { entrada: 0, salida: 0, cacheEscrito: escrito, cacheLeido: leido };
+
+  if (comoSalioElCache(juntos) === 'no_se_activo') {
+    return [
+      `${SANGRIA}caché puesto y **no se activó**: ni un token cacheado. El prefijo no llegó ` +
+        'al mínimo del modelo, o no se repitió ninguna llamada.',
+    ];
+  }
+
+  const ahorro = ahorroDelCache(juntos, modelo);
+  const cuanto =
+    ahorro === null
+      ? `sin precio conocido para ${modelo}`
+      : ahorro >= 0
+        ? `ahorró US$ ${conCuatroDecimales(ahorro)} contra no cachear`
+        : `costó US$ ${conCuatroDecimales(-ahorro)} de más: se escribió y no se llegó a leer`;
+
+  return [`${SANGRIA}caché: ${conMiles(escrito)} escritos y ${conMiles(leido)} leídos · ${cuanto}`];
 }
 
 /** Cuatro decimales y coma, como el costo del juez: una conversación sale centavos. */

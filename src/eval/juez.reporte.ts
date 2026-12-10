@@ -1,5 +1,11 @@
 import type { UsoDeTokens } from './correr';
-import { costoEnDolares, FECHA_DE_LA_LISTA, PRECIOS_POR_MILLON } from './precios';
+import {
+  costoEnDolares,
+  FACTOR_DE_ESCRIBIR,
+  FACTOR_DE_LEER,
+  FECHA_DE_LA_LISTA,
+  PRECIOS_POR_MILLON,
+} from './precios';
 import {
   contarVeredictos,
   type ConteoDeFidelidad,
@@ -391,17 +397,20 @@ function renglonesDeUnModelo(uno: GastoDeUnModelo, encabezado: string): string[]
 }
 
 /**
- * Las escrituras y las lecturas de caché se cobran a otro precio. Hoy ninguna de
- * las dos llamadas manda `cache_control`, así que si aparecen, el número de
- * arriba dejó de ser exacto y eso tiene que verse.
+ * Las escrituras y las lecturas de caché, que se cobran a otro precio.
+ *
+ * **Desde R25 están adentro del total**, cada una a su factor —1,25 escribir,
+ * 0,1 leer—. El renglón sigue porque los tokens son el dato duro y porque la
+ * proporción entre lo escrito y lo leído es lo que dice si el caché rindió:
+ * mucho escrito y poco leído es haber pagado el 25 % de más por nada.
  */
 function renglonDelCache(tokens: UsoDeTokens): string[] {
   if (tokens.cacheEscrito + tokens.cacheLeido === 0) return [];
 
   return [
     `${COLUMNA_DEL_COSTO}${conMiles(tokens.cacheEscrito)} escritos y ` +
-      `${conMiles(tokens.cacheLeido)} leídos de caché, que se cobran distinto: ` +
-      'el total de arriba no los incluye',
+      `${conMiles(tokens.cacheLeido)} leídos de caché, a ${FACTOR_DE_ESCRIBIR} y ` +
+      `${FACTOR_DE_LEER} del precio de entrada: ya están en el total`,
   ];
 }
 

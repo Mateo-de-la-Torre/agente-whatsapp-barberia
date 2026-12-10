@@ -82,6 +82,7 @@ const agente = crearAgenteConAtajos(
     mensajes: crearClienteDelSdk({ apiKey: env.anthropicApiKey }),
     leerDatos: leerDatosDeLaBarberia(prisma),
     modelo: env.anthropicModel,
+    cache: env.cacheDePrompt,
   }),
 );
 

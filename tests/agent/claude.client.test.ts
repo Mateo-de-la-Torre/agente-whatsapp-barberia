@@ -14,6 +14,7 @@ import {
   type DatosDeLaBarberia,
   type MensajesDeClaude,
 } from '../../src/agent/claude.client';
+import { CORTE_DEL_CACHE } from '../../src/agent/cache';
 import { HERRAMIENTAS, HERRAMIENTAS_POR_NOMBRE } from '../../src/agent/tools';
 import type { EntradaDelHistorial } from '../../src/conversation/historial';
 import type { ContextoDelAgente } from '../../src/conversation/orchestrator';
@@ -127,7 +128,7 @@ function modeloQueContesta(mensaje: Anthropic.Message) {
 
 function agenteCon(
   mensaje: Anthropic.Message,
-  opciones: { datos?: DatosDeLaBarberia; modelo?: string } = {},
+  opciones: { datos?: DatosDeLaBarberia; modelo?: string; cache?: boolean } = {},
 ) {
   const modelo = modeloQueContesta(mensaje);
   const leerDatos = vi.fn(async () => opciones.datos ?? DATOS);
@@ -139,6 +140,9 @@ function agenteCon(
       mensajes: modelo.mensajes,
       leerDatos,
       modelo: opciones.modelo ?? MODELO,
+      // Apagado salvo que el test diga lo contrario: así los tests de T32
+      // siguen comparando las herramientas tal cual las declara `tools.ts`.
+      cache: opciones.cache ?? false,
     }),
   };
 }
@@ -273,6 +277,49 @@ describe('lo que se le manda al modelo', () => {
     for (const herramienta of pedido().tools ?? []) {
       expect('description' in herramienta ? herramienta.description : '').not.toBe('');
     }
+  });
+
+  // R25, RNF-4: las herramientas son lo único cacheable sin reordenar el
+  // prompt, porque el prefijo se arma `tools` -> `system` -> `messages` y ellas
+  // son iguales en todas las llamadas de todas las conversaciones.
+  it('con el caché puesto, la última herramienta lleva el corte', async () => {
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }), {
+      cache: true,
+    });
+
+    await agente(CONTEXTO);
+    const herramientas = pedido().tools ?? [];
+
+    expect(herramientas[herramientas.length - 1]?.cache_control).toEqual(CORTE_DEL_CACHE);
+    expect(herramientas.filter((h) => h.cache_control !== undefined)).toHaveLength(1);
+  });
+
+  it('y sin el caché no viaja ningún corte', async () => {
+    // El otro brazo de la medición de R25, y el que deja comparables las dos
+    // corridas: apagarlo tiene que dejar el pedido **exactamente** como estaba
+    // antes de esta tarea.
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }), {
+      cache: false,
+    });
+
+    await agente(CONTEXTO);
+
+    for (const herramienta of pedido().tools ?? []) {
+      expect(herramienta.cache_control).toBeUndefined();
+    }
+  });
+
+  it('el corte no se le pone al system, porque hoy no tiene prefijo estático', async () => {
+    // Si alguna vez el `system` viaja como bloques con un corte, el prefijo
+    // tiene que ser idéntico entre llamadas, y hoy no lo es: el reloj va
+    // segundo. Mientras eso siga así, el `system` viaja como una cadena.
+    const { agente, pedido } = agenteCon(respuesta({ content: [bloqueDeTexto('hola!')] }), {
+      cache: true,
+    });
+
+    await agente(CONTEXTO);
+
+    expect(typeof pedido().system).toBe('string');
   });
 
   it('el esfuerzo es el bajo: cada nivel de más son segundos que el cliente espera', async () => {
@@ -987,6 +1034,7 @@ describe('el contrato con el ciclo', () => {
       mensajes: { create } as unknown as MensajesDeClaude,
       leerDatos: async () => DATOS,
       modelo: MODELO,
+      cache: false,
     });
 
     await expect(agente(CONTEXTO)).rejects.toThrow('529 overloaded');

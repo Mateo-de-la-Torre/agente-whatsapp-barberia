@@ -104,11 +104,12 @@ async function conversar(): Promise<void> {
           modelo: null,
           tokens: undefined,
           gasto: undefined,
+          cache: false,
         };
   } catch (error) {
     return fallar(error instanceof Error ? error.message : String(error));
   }
-  const { agente, redactar, modelo, tokens, gasto } = armado;
+  const { agente, redactar, modelo, tokens, gasto, cache: cacheando } = armado;
 
   const elegida = elegirBarberia(
     await prisma.barberia.findMany({
@@ -244,7 +245,7 @@ async function conversar(): Promise<void> {
     // conversación entera (RF-7.1), y renglón por renglón taparía el mensaje.
     // Con el maniquí no se imprime nada: no hubo gasto que cobrar.
     if (gasto !== undefined && modelo !== null) {
-      console.log(formatearGastoDeLaConversacion({ ...gasto(), modelo }));
+      console.log(formatearGastoDeLaConversacion({ ...gasto(), modelo, cacheando }));
     }
   }
 }
@@ -261,8 +262,11 @@ function agenteDeClaude(): {
   tokens: () => UsoDeTokens;
   /** Las dos vueltas por separado, que es lo que se cobra al cerrar (R24). */
   gasto: () => { decision: UsoDeTokens; redaccion: UsoDeTokens };
+  /** Si el caché va puesto (R25). Lo necesita el cierre: los dos contadores en
+   * cero no distinguen *no se pidió* de *se pidió y no se activó*. */
+  cache: boolean;
 } {
-  const { apiKey, modelo, timeoutRedaccionMs } = leerEnvClaude();
+  const { apiKey, modelo, timeoutRedaccionMs, cache } = leerEnvClaude();
 
   // El puerto del SDK va envuelto para sumar lo que gastó cada llamada. Es la
   // única forma de saber el costo sin tocar `claude.client.ts`, que descarta
@@ -291,10 +295,14 @@ function agenteDeClaude(): {
     // lo que RF-7.1 pregunta es cuánto puso **cada** vuelta, porque la primera
     // es la línea base de la segunda.
     gasto: () => ({ decision: medido.total(), redaccion: medidoDeLaRedaccion.total() }),
+    cache,
     agente: crearAgenteDeClaude({
       mensajes: medido.mensajes,
       leerDatos: leerDatosDeLaBarberia(prisma),
       modelo,
+      // El interruptor de R25: con `ANTHROPIC_CACHE=0` esta misma
+      // conversación se vuelve a correr sin caché, y las dos son comparables.
+      cache,
     }),
     redactar: crearRedaccionDeClaude({
       mensajes: medidoDeLaRedaccion.mensajes,

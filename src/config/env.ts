@@ -1,6 +1,11 @@
 import 'dotenv/config';
 import { z } from 'zod';
-import { campoAnthropicApiKey, campoAnthropicModel, campoTimeoutDeLaRedaccion } from './env.claude';
+import {
+  campoAnthropicApiKey,
+  campoAnthropicModel,
+  campoDelCache,
+  campoTimeoutDeLaRedaccion,
+} from './env.claude';
 import { campoDatabaseUrl } from './env.db';
 import { campoRedisUrl } from './env.redis';
 import { validarEntorno } from './validar';
@@ -31,6 +36,10 @@ const esquema = z.object({
   // esquema exige que sea menor que el techo de la primera vuelta.
   TIMEOUT_REDACCION_MILISEGUNDOS: campoTimeoutDeLaRedaccion,
 
+  // El caché de prompt (spec 007, R25). Lo valida el servidor por lo mismo que
+  // el techo de la redacción: el que hace las llamadas es el ciclo.
+  ANTHROPIC_CACHE: campoDelCache,
+
   // WhatsApp Cloud API. El identificador del número NO está acá: vive en la
   // tabla Barberia, porque es lo que enruta cada webhook a su barbería.
   WHATSAPP_ACCESS_TOKEN: z.string({ error: 'falta el token de la Graph API' }).min(1),
@@ -55,6 +64,7 @@ export const env = {
   anthropicApiKey: vars.ANTHROPIC_API_KEY,
   anthropicModel: vars.ANTHROPIC_MODEL,
   timeoutRedaccionMs: vars.TIMEOUT_REDACCION_MILISEGUNDOS,
+  cacheDePrompt: vars.ANTHROPIC_CACHE,
   whatsapp: {
     accessToken: vars.WHATSAPP_ACCESS_TOKEN,
     verifyToken: vars.WHATSAPP_VERIFY_TOKEN,
