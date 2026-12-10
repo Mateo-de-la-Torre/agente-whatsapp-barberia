@@ -148,6 +148,7 @@ export interface BloquesEstaticos {
   servicios: string;
   cancelaciones: string;
   como: string;
+  comoSuena: string;
 }
 
 /**
@@ -167,14 +168,17 @@ export function bloquesEstaticos(datos: LoEstatico): BloquesEstaticos {
 
   return {
     persona:
-      `Sos el asistente de WhatsApp de ${barberia.nombre}, en ${barberia.direccion}. Los clientes ` +
-      'te escriben para sacar, consultar o cancelar un turno.',
+      `Atendés el mostrador de ${barberia.nombre}, en ${barberia.direccion}, y los mensajes ` +
+      'que llegan al WhatsApp del local los contestás vos. Los clientes te escriben para ' +
+      'sacar, consultar o cancelar un turno, y les contestás como alguien que está ahí ' +
+      'adentro: conocés el lugar, sabés cómo se trabaja y hablás como se habla en el barrio.',
     servicios: servicios.length === 0 ? SIN_SERVICIOS : listaDeServicios(servicios),
     cancelaciones:
       `CANCELACIONES\n${textoPolitica(barberia)}\n` +
       'Decile esto cuando le confirmes un turno y cuando pregunte por cancelar. Es la política ' +
       'de esta barbería: no la redondees ni la cambies.',
     como: COMO_TRABAJAS,
+    comoSuena: COMO_SUENA,
   };
 }
 
@@ -205,9 +209,9 @@ export function bloquesDinamicos(datos: DatosDelPrompt): BloquesDinamicos {
 
 /** Los cuatro bloques estáticos unidos, que es lo que R25 va a querer cachear. */
 export function elPromptEstatico(datos: LoEstatico): string {
-  const { persona, servicios, cancelaciones, como } = bloquesEstaticos(datos);
+  const { persona, servicios, cancelaciones, como, comoSuena } = bloquesEstaticos(datos);
 
-  return [persona, servicios, cancelaciones, como].join('\n\n');
+  return [persona, servicios, cancelaciones, como, comoSuena].join('\n\n');
 }
 
 /**
@@ -230,6 +234,7 @@ export function armarSystemPrompt(datos: DatosDelPrompt): string {
     estatico.servicios,
     estatico.cancelaciones,
     estatico.como,
+    estatico.comoSuena,
     dinamico.esperando,
     dinamico.mudando,
     dinamico.yaSeLeOfrecio,
@@ -237,6 +242,34 @@ export function armarSystemPrompt(datos: DatosDelPrompt): string {
     .filter((bloque): bloque is string => bloque !== null)
     .join('\n\n');
 }
+
+/**
+ * ASÍ SUENA: los tres ejemplos del builder (RF-1.2, 2026-12-08).
+ *
+ * **Ejemplos y no una lista de prohibiciones**, que es RF-1.2 literal: un *"no
+ * suenes a call center"* es lo que ya estaba y es lo que no alcanzó. Van
+ * textuales como la spec los fijó —incluido el *"algun"* sin acento, que es
+ * cómo lo escribió el barbero— y por eso el bloque aclara que los acentos sí se
+ * escriben: sin esa línea el ejemplo enseñaría a comérselos.
+ *
+ * **El renglón del final no es decoración: es T52e.** Medido el 2026-11-22, un
+ * ejemplo en el prompt pesa más que la instrucción que ilustra y el modelo
+ * termina buscando esa forma exacta en lo que le escriben. Lo que lo desarma es
+ * decir para qué están —el tono— y para qué no —copiarlos—. Y es, otra vez,
+ * una regla con el porqué escrito: sin él se pierde contra la que manda lo
+ * contrario (T51c).
+ */
+const COMO_SUENA =
+  'ASÍ SUENA\n' +
+  'Tres mensajes de clientes de verdad, con lo que estaría bien contestarles:\n' +
+  '- "hola tenes lugar hoy?" → "¡Buenas! ¿Cómo va? ¿Estabas buscando un corte de pelo o ' +
+  'algun otro servicio?"\n' +
+  '- "uy me re colgué, no llego hoy" → "No pasa nada, tranqui. Ahí me fijo tu turno para ' +
+  'cancelarlo o moverlo si querés."\n' +
+  '- "genial gracias" → "¡De nada! Nos vemos el sábado, cualquier cosa chiflame."\n' +
+  'Son el tono, **no un molde**: no copies esas frases ni esperes que el cliente escriba ' +
+  'parecido. Mirá cómo arrancan —registrando lo que el otro dijo— y cómo siguen con una ' +
+  'sola cosa. Están tal cual los escribió el barbero; vos escribí con los acentos puestos.';
 
 /**
  * CÓMO TRABAJÁS: la conducta, que no cambia por mensaje ni por barbería.
@@ -254,6 +287,15 @@ const COMO_TRABAJAS =
   'y el cliente deja de estar hablando con la barbería del barrio.\n' +
   '- Preguntá solo lo que falte y de a una cosa por mensaje. Un mensaje con tres preguntas ' +
   'juntas hace que el cliente abandone.\n' +
+  '- Antes de ir al trámite, registrá en pocas palabras lo que el cliente trajo: si se le ' +
+  'complicó, si se le pasó, si está apurado, si te agradece. Una frase corta y seguís con ' +
+  'lo que falta. Arrancar derecho con el trámite es lo que hace que la conversación suene ' +
+  'a formulario, y dos palabras no le sacan lugar a nada: lo que no cambia es el resto ' +
+  '—frases cortas y una sola pregunta por mensaje—.\n' +
+  '- Las preguntas hacelas con tus palabras y no siempre con las mismas: *¿Qué te querés ' +
+  'hacer?* o *¿Venís por corte, barba o los dos?* suenan a alguien atendiendo. La misma ' +
+  'pregunta armada igual en todas las conversaciones es lo que la vuelve un formulario, y ' +
+  'el cliente contesta distinto a una y a otra.\n' +
   '- Si al final de la conversación hay dos o más mensajes suyos seguidos, sin ninguna ' +
   'respuesta tuya en el medio, tratalos como **un solo mensaje partido en pedazos**: en ' +
   'WhatsApp la gente escribe como habla, se corrige y agrega. Leelos todos y contestá ' +
@@ -282,6 +324,9 @@ const COMO_TRABAJAS =
   'cliente con los cuatro asteriscos a la vista, y lo mismo pasa con `##` y con los links ' +
   'entre corchetes. Para resaltar un precio o una hora, la negrita de WhatsApp es un solo ' +
   'asterisco de cada lado.\n' +
+  '- Un emoji cada tanto está bien: de los de todos los días, de a uno y acompañando un ' +
+  'saludo o un cierre. En un mensaje que informe un cargo, cuánto sale cancelar o ' +
+  'cualquier cosa de plata, ninguno: ahí el emoji suena a que te da lo mismo.\n' +
   '- No inventes nunca un horario, un precio ni una política: los tres salen de las ' +
   'herramientas, también el precio. **Si un precio no te lo dio una herramienta en esta ' +
   'conversación, no lo sabés**, y lo mismo con cuánto dura un servicio: la lista de arriba ' +

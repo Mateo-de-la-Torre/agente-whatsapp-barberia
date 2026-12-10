@@ -21,7 +21,7 @@ import type { Agente } from '../conversation/orchestrator';
 import { ejecutarCiclo, type Redaccion } from '../conversation/orchestrator';
 import { esAdministrador } from '../conversation/remitente';
 import { crearAgenteConAtajos } from '../conversation/shortcuts';
-import { contandoTokens, type UsoDeTokens } from '../eval/correr';
+import { contandoTokens, sumarUsos, type UsoDeTokens } from '../eval/correr';
 import { correrElLote } from '../eval/lote';
 import { prisma } from '../db/prisma';
 import { redis } from '../db/redis';
@@ -278,16 +278,6 @@ function agenteDeClaude(): {
       leerDatos: leerDatosDeLaBarberia(prisma),
       modelo,
     }),
-  };
-}
-
-/** Lo gastado por las dos vueltas, campo por campo. */
-function sumarUsos(primera: UsoDeTokens, segunda: UsoDeTokens): UsoDeTokens {
-  return {
-    entrada: primera.entrada + segunda.entrada,
-    salida: primera.salida + segunda.salida,
-    cacheEscrito: primera.cacheEscrito + segunda.cacheEscrito,
-    cacheLeido: primera.cacheLeido + segunda.cacheLeido,
   };
 }
 

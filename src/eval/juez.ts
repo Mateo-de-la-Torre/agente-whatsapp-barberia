@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ErrorDeClaude, type MensajesDeClaude } from '../agent/claude.client';
 import type { DatosDeLaLlamada } from '../messages/datos-de-la-salida';
 import type { Veredicto } from './correr';
-import { moldeDeHoy, type SituacionMedida } from './situaciones';
+import { moldeDeHoy, type MoldeDeHoy, type SituacionMedida } from './situaciones';
 
 /**
  * El juez de la redacción: su prompt y el parseo de lo que contesta (R3, spec
@@ -503,8 +503,30 @@ export function crearJuezManiqui(): Juez {
  */
 export type GuardiaDeFidelidad = (texto: string, hechos: DatosDeLaLlamada | undefined) => Fidelidad;
 
+/**
+ * La **segunda vuelta para el corpus** (R23): el borrador que el cliente
+ * leería, o `null` cuando no llegó.
+ *
+ * Entra por parámetro por lo mismo que el juez y el guardia: así un test
+ * provoca cualquier caso sin la red, y así la corrida con maniquí no gasta un
+ * token. Recibe el molde ya derivado para no volver a calcularlo —y para que
+ * los hechos que viajan al modelo sean **los mismos** que el guardia va a
+ * verificar—.
+ */
+export type RedaccionDelCorpus = (
+  situacion: SituacionMedida,
+  molde: MoldeDeHoy,
+) => Promise<string | null>;
+
 export interface PuertosDeLaCorrida extends PuertosDelJuez {
   fidelidadDe: GuardiaDeFidelidad;
+  /**
+   * La segunda vuelta. **Sin esto sale solo el molde**, que es la corrida de R6
+   * y sigue siendo la que arma la línea base.
+   */
+  redactar?: RedaccionDelCorpus;
+  /** El id del modelo que redacta, para el registro. */
+  modeloQueRedacto?: string | null;
   /** Caso por caso mientras corre: sin esto son minutos de consola muda. */
   avisar?: (registro: RegistroDelJuez, hechos: number, total: number) => void;
 }
@@ -512,10 +534,16 @@ export interface PuertosDeLaCorrida extends PuertosDelJuez {
 /**
  * El corpus juzgado, de a un caso por vez.
  *
- * **Hoy sale un solo caso por situación, el del molde**, y es lo que tiene que
- * salir: la redacción del modelo entra en R18 a R21, y el lado `modelo` del
- * registro aparece cuando haya qué poner ahí. Eso hace que esta corrida sea
- * exactamente la línea base de RF-6.5 y de R6.
+ * **Uno o dos casos por situación**: el del **molde**, siempre —es la línea base
+ * de RF-6.5 y de R6, y en una corrida con redacción es además el control—, y
+ * el del **modelo** cuando hay redactor y la línea manda ese mensaje al modelo.
+ * Sin redactor, la corrida es exactamente la de R6.
+ *
+ * **El borrador se juzga crudo, y es una decisión.** En producción un borrador
+ * que el guardia rechaza se descarta y sale el molde (R20); acá queda
+ * registrado con su falla. Si el corpus lo tapara con el molde, la columna de
+ * fidelidad del lado del modelo no podría dar una falla **nunca**, y es justo
+ * la que el *Hecho cuando* de R23 mira.
  *
  * De a uno y no en paralelo, por lo mismo que `correrLote`: el progreso tiene
  * que significar algo mientras corre, y cinco llamadas simultáneas a un modelo
@@ -525,32 +553,110 @@ export async function juzgarElCorpus(
   situaciones: readonly SituacionMedida[],
   puertos: PuertosDeLaCorrida,
 ): Promise<RegistroDelJuez[]> {
+  // El texto y los hechos se **derivan** del código de verdad, no se copian: es
+  // la regla que gobierna `situaciones.ts` y acá se respeta sola.
+  const planeadas = situaciones.map((situacion) => ({ situacion, molde: moldeDeHoy(situacion) }));
+  const redactar = puertos.redactar;
+  const total = cuantosCasos(situaciones, { conRedaccion: redactar !== undefined });
+
   const registros: RegistroDelJuez[] = [];
 
-  for (const situacion of situaciones) {
-    // El texto y los hechos se **derivan** del código de verdad, no se copian:
-    // es la regla que gobierna `situaciones.ts` y acá se respeta sola.
-    const molde = moldeDeHoy(situacion);
+  const anotar = (registro: RegistroDelJuez): void => {
+    registros.push(registro);
+    puertos.avisar?.(registro, registros.length, total);
+  };
 
-    const registro = await juzgar(
-      {
-        caso: `${situacion.id}-molde`,
-        situacion: situacion.situacion,
-        lado: 'molde',
-        texto: molde.texto,
-        hechos: molde.hechos,
-        fidelidad: puertos.fidelidadDe(molde.texto, molde.hechos),
-        // Un molde no lo escribió ningún modelo, y el registro lo dice.
-        modeloQueRedacto: null,
-      },
-      puertos,
+  for (const { situacion, molde } of planeadas) {
+    anotar(
+      await juzgar(
+        {
+          caso: `${situacion.id}-molde`,
+          situacion: situacion.situacion,
+          lado: 'molde',
+          texto: molde.texto,
+          hechos: molde.hechos,
+          fidelidad: puertos.fidelidadDe(molde.texto, molde.hechos),
+          // Un molde no lo escribió ningún modelo, y el registro lo dice.
+          modeloQueRedacto: null,
+        },
+        puertos,
+      ),
     );
 
-    registros.push(registro);
-    puertos.avisar?.(registro, registros.length, situaciones.length);
+    if (redactar === undefined || !molde.redactable) continue;
+
+    const borrador = await redactar(situacion, molde);
+    const modeloQueRedacto = puertos.modeloQueRedacto ?? null;
+
+    if (borrador === null) {
+      anotar(sinBorrador(situacion, { modeloQueRedacto, modeloQueJuzgo: puertos.modeloQueJuzgo }));
+      continue;
+    }
+
+    anotar(
+      await juzgar(
+        {
+          caso: `${situacion.id}-modelo`,
+          situacion: situacion.situacion,
+          lado: 'modelo',
+          texto: borrador,
+          hechos: molde.hechos,
+          fidelidad: puertos.fidelidadDe(borrador, molde.hechos),
+          modeloQueRedacto,
+        },
+        puertos,
+      ),
+    );
   }
 
   return registros;
+}
+
+/**
+ * Cuántos casos va a correr, **antes** de correrlos.
+ *
+ * Lo necesita el encabezado de RNF-5: el aviso de que la corrida gasta tokens
+ * tiene que decir cuántas llamadas van a salir, y con la redacción puesta no es
+ * una por situación. La cuenta vive acá y no en el CLI para que sea la misma
+ * que usa la corrida.
+ */
+export function cuantosCasos(
+  situaciones: readonly SituacionMedida[],
+  opciones: { conRedaccion: boolean },
+): number {
+  if (!opciones.conRedaccion) return situaciones.length;
+
+  return (
+    situaciones.length + situaciones.filter((situacion) => moldeDeHoy(situacion).redactable).length
+  );
+}
+
+/**
+ * El caso del modelo cuando la segunda vuelta no devolvió nada.
+ *
+ * **No se saltea**, y es lo mismo que hace `juzgar` con un juez trabado: si
+ * desapareciera, el promedio del lado del modelo subiría justo cuando al modelo
+ * le fue mal. La fidelidad va en `ok` porque no hay texto que verificar, y eso
+ * no infla ninguna cuenta: un `no_medido` no entra en ninguna cubeta de
+ * `contarVeredictos`.
+ */
+function sinBorrador(
+  situacion: SituacionMedida,
+  modelos: { modeloQueRedacto: string | null; modeloQueJuzgo: string | null },
+): RegistroDelJuez {
+  return {
+    caso: `${situacion.id}-modelo`,
+    situacion: situacion.situacion,
+    lado: 'modelo',
+    texto: '',
+    fidelidad: { veredicto: 'ok', sinRespaldo: [] },
+    naturalidad: null,
+    concision: null,
+    porque: null,
+    veredicto: 'no_medido',
+    motivo: 'la segunda vuelta no devolvió borrador: en producción sale el molde',
+    ...modelos,
+  };
 }
 
 /**
@@ -619,6 +725,37 @@ export function leerLineaBase(crudo: string): LecturaDeLaLineaBase {
   }
 
   return { ok: true, registros: resultado.data };
+}
+
+/**
+ * La línea base recortada a los casos que la corrida mide (R23).
+ *
+ * **Lo mismo contra lo mismo, y por eso existe.** La línea base de R6 son los
+ * **cinco** moldes; el lado del modelo solo puede tener **cuatro**, porque el
+ * `saludo` es determinista (RF-4.5) y no se redacta. Y el `saludo` es el peor
+ * caso de la línea base —naturalidad 2—, así que promediarlo en la vara la
+ * baja de 4,0 a 3,6 y le regala a la redacción cuatro décimas que no ganó.
+ * Con `--situacion` el desajuste es peor todavía: un caso contra el promedio de
+ * cinco.
+ *
+ * Lo mismo vale sin redacción: el recorte es a las situaciones que **corrieron**,
+ * que con el corpus entero son las cinco y la vara no se mueve.
+ */
+export function lineaBaseComparable(
+  registros: readonly RegistroDelJuez[],
+  situaciones: readonly SituacionMedida[],
+  opciones: { conRedaccion: boolean },
+): PuntajesPromediados {
+  const medidas = situaciones.filter(
+    (situacion) => !opciones.conRedaccion || moldeDeHoy(situacion).redactable,
+  );
+  const suyos = new Set(medidas.map((situacion) => `${situacion.id}-molde`));
+  const recortada = registros.filter((registro) => suyos.has(registro.caso));
+
+  // Un recorte vacío es una línea base de otro corpus. Se compara contra todo
+  // —lo que hacía antes de R23— en vez de no comparar contra nada; el reporte
+  // imprime los casos, así que el desajuste se ve.
+  return contarVeredictos(recortada.length > 0 ? recortada : registros).porLado.molde;
 }
 
 /** El JSON que se guarda como línea base, con el salto final que espera prettier. */

@@ -455,6 +455,37 @@ describe('los hechos que viajan (RF-4.3)', () => {
  * hasta que el juez lo mida: lo que estos tests fijan no es que el modelo
  * obedezca, es que el renglón no se borre sin que nadie se entere.
  */
+/**
+ * El renglón de la concisión (R23), que entró **después de medir**.
+ *
+ * La corrida del 2026-12-09 bajó dos casos de concisión 5 a 3 con el mismo
+ * motivo del juez: *"repite todos los datos del turno que el cliente ya
+ * conoce"*. Como todo renglón de prompt, **no cuenta como hecho hasta que el
+ * juez lo mida** (RF-1.6); lo que estos tests fijan es que no se borre y que
+ * siga **acá y no en el prompt compartido**, porque el defecto es solo de la
+ * segunda vuelta: los moldes de la primera no repiten nada.
+ */
+describe('el renglón de la concisión (R23)', () => {
+  it('le pide no repetir lo que el cliente ya leyó', () => {
+    expect(INSTRUCCION_DE_LA_REDACCION).toContain('No le repitas lo que ya sabe');
+  });
+
+  it('y aclara que los datos se dicen cuando hacen falta, no todos', () => {
+    expect(INSTRUCCION_DE_LA_REDACCION).toContain('**cuando hacen falta**');
+  });
+
+  it('vive en la instrucción y no en el prompt base, que es de las dos vueltas', () => {
+    // El prompt compartido gobierna también la primera vuelta, que decide
+    // funciones: un renglón de redacción ahí le cambia el comportamiento a
+    // algo que no tiene el defecto.
+    // `elPromptDeLaVuelta` es la función que arma el prompt de las **dos**
+    // vueltas desde R20: si el renglón estuviera ahí, estaría en las dos.
+    expect(elPromptDeLaVuelta(DATOS_DE_LA_BARBERIA, CONTEXTO)).not.toContain(
+      'No le repitas lo que ya sabe',
+    );
+  });
+});
+
 describe('la instrucción de la segunda vuelta', () => {
   // La deuda que R15 le dejó a esta tarea: el prefijo llega al modelo por el
   // historial, en su propia boca, y puede copiarlo. Acá queda nombrado, y con

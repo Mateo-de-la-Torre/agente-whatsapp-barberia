@@ -4,6 +4,9 @@ import {
   type ContextoDelTexto,
   type SalidaDeUnEjecutor,
 } from '../messages/compose';
+import type { BarberiaDelPrompt, ServicioDelPrompt } from '../agent/systemPrompt';
+import { datosDelAtajo } from '../messages/datos-de-la-salida';
+import { esDeterminista } from '../messages/linea';
 import type { DatosDeLaLlamada } from '../messages/datos-de-la-salida';
 
 /**
@@ -53,10 +56,25 @@ export type OrigenDelMolde =
   | { via: 'componer'; salida: SalidaDeUnEjecutor }
   /**
    * Por el atajo de T45, que **no pasa por `componer`**: `textoPedirCuando`
-   * devuelve una cadena pelada. De ahí sale que esta situación no tenga hechos,
-   * que es justamente el agujero que R11 va a tapar.
+   * devuelve una cadena pelada.
+   *
+   * **La `fila` entró en R23 y es R11 llegando al corpus.** Hasta R11 este
+   * mensaje viajaba sin un solo hecho —el agujero medido del Anexo 3— y el
+   * corpus lo registraba así. R11 le dio hechos en producción: el ciclo lee la
+   * fila del servicio tocado y `datosDelAtajo` la convierte. Acá se pone **la
+   * misma fila que leyó ese ciclo**, para que el corpus mida lo que el código
+   * hace hoy y no lo que hacía en noviembre. El **texto no cambia**: sigue
+   * siendo el que se comía el precio, y eso es lo que la redacción viene a
+   * arreglar.
    */
-  | { via: 'atajo'; servicio: string };
+  | { via: 'atajo'; servicio: string; fila: FilaDelServicio };
+
+/** Lo que `datosDelAtajo` necesita de la fila de `Servicio`. */
+export interface FilaDelServicio {
+  nombre: string;
+  precio: number;
+  duracionMin: number;
+}
 
 /** El recorrido del que sale la situación, para poder ir a buscarlo. */
 export interface RecorridoMedido {
@@ -91,6 +109,16 @@ export interface MoldeDeHoy {
   hechos: DatosDeLaLlamada | undefined;
   /** Si lleva botones, lista o tarjeta: el término 1 de la línea de R13. */
   interactivo: boolean;
+  /** El código con el que el mensaje salió: `ok`, `YA_TIENE_TURNO`… */
+  resultado: string;
+  /**
+   * Si la **línea** manda este mensaje al modelo (R13, RF-2.1).
+   *
+   * Sale de `esDeterminista` y no de una lista escrita acá: el corpus tiene que
+   * medir lo que producción redacta, y si los dos criterios vivieran en dos
+   * lugares la medición se despegaría del código sin que nadie se enterara.
+   */
+  redactable: boolean;
 }
 
 export const CANTIDAD_DE_SITUACIONES = 5;
@@ -106,7 +134,19 @@ export function moldeDeHoy(situacion: SituacionMedida): MoldeDeHoy {
   const { molde, contexto } = situacion;
 
   if (molde.via === 'atajo') {
-    return { texto: textoPedirCuando(molde.servicio), hechos: undefined, interactivo: false };
+    // El atajo no pasa por `componer`, así que el mensaje se arma con las dos
+    // mitades que el ciclo junta: el texto de `textoPedirCuando` y los hechos
+    // de `datosDelAtajo` (R11). La línea se le pregunta igual que a los otros.
+    const texto = textoPedirCuando(molde.servicio);
+    const hechos = datosDelAtajo(molde.fila);
+
+    return {
+      texto,
+      hechos,
+      interactivo: false,
+      resultado: 'ok',
+      redactable: !esDeterminista({ resultado: 'ok', datos: hechos }),
+    };
   }
 
   const mensaje = componer(molde.salida, contexto);
@@ -118,6 +158,8 @@ export function moldeDeHoy(situacion: SituacionMedida): MoldeDeHoy {
       mensaje.botones !== undefined ||
       mensaje.lista !== undefined ||
       mensaje.contacto !== undefined,
+    resultado: mensaje.resultado,
+    redactable: !esDeterminista(mensaje),
   };
 }
 
@@ -126,12 +168,79 @@ function instante(fecha: string, hora: string): Date {
   return new Date(`${fecha}T${hora}-03:00`);
 }
 
+/**
+ * El servicio del Anexo 3, el que el cliente tocó a las 18:23:52.
+ *
+ * El `nombre` es el de la fila y no el título que se tocó —*"Corte + barba"* es
+ * el `nombreCorto`, que es lo que entra en una fila de WhatsApp—: en
+ * producción los hechos salen de la consulta del ciclo, que lee `nombre`.
+ */
+const CORTE_Y_BARBA: FilaDelServicio = {
+  nombre: 'Corte de pelo + barba',
+  precio: 19000,
+  duracionMin: 40,
+};
+
 const CORTE: { id: string; nombre: string; precio: number; duracionMin: number } = {
   id: 'servicio-corte-de-pelo',
   nombre: 'Corte de pelo',
   precio: 17000,
   duracionMin: 40,
 };
+
+/**
+ * La barbería contra la que se midieron las cinco, como dato del corpus.
+ *
+ * **Para qué está:** desde R23 el juez no solo puntúa el molde, también le pide
+ * al modelo el borrador que el cliente leería, y para eso hace falta el system
+ * prompt —que es por inquilino—. `npm run juez` **no toca Postgres**
+ * (`AGENTS.md`), así que la fila entra acá, al lado de las situaciones y de los
+ * precios de los servicios, que ya estaban por el mismo motivo.
+ *
+ * **No es configuración y no rompe RNF-3:** es el registro de lo que había en
+ * la base el día del recorrido, igual que el `$19.000` del Anexo 3. Lo que
+ * gobierna la barbería de verdad sigue siendo su fila en Postgres; esto es
+ * evidencia, y si cambia la fila esto **no** tiene que seguirla: el corpus mide
+ * lo que se midió.
+ *
+ * Los valores son los de `docs/datos-barberia.md` y del seed: martes a sábado,
+ * una hora de anticipación, catorce días de ventana, 4 h sin cargo y 50/100 %.
+ */
+export const BARBERIA_DEL_CORPUS: BarberiaDelPrompt = {
+  nombre: "Suncho's BarberStudio",
+  direccion: 'Guayacán 2271, S2132 Funes, Santa Fe',
+  zonaHoraria: ZONA,
+  ventanaReservaDias: 14,
+  anticipacionMinimaMin: 60,
+  diasQueAtiende: [2, 3, 4, 5, 6],
+  horasCancelacionSinCargo: 4,
+  pctPenalidadCancelacion: 50,
+  pctPenalidadNoShow: 100,
+};
+
+/**
+ * Los ocho servicios del piloto como los ve el prompt: **nombre, id y
+ * categoría, sin precio ni duración** (T51b). El precio no va al prompt porque
+ * ahí invita a inventarlo; viaja en los hechos, donde el guardia lo verifica.
+ */
+export const SERVICIOS_DEL_CORPUS: ServicioDelPrompt[] = [
+  { id: 'servicio-corte-de-pelo', nombre: 'Corte de pelo', categoria: 'Cortes de pelo' },
+  { id: 'servicio-corte-tijera', nombre: 'Corte de pelo a tijera', categoria: 'Cortes de pelo' },
+  { id: 'servicio-corte-y-barba', nombre: 'Corte de pelo + barba', categoria: 'Cortes de pelo' },
+  {
+    id: 'servicio-perfilado',
+    nombre: 'Perfilado y arreglo de barba',
+    categoria: 'Emprolijamiento de barba',
+  },
+  {
+    id: 'servicio-afeitado',
+    nombre: 'Afeitado de barba',
+    categoria: 'Emprolijamiento de barba',
+  },
+  { id: 'servicio-global', nombre: 'Global', categoria: 'Tintura' },
+  { id: 'servicio-mechas-blancas', nombre: 'Mechas blancas/grises', categoria: 'Tintura' },
+  { id: 'servicio-mechas-rubias', nombre: 'Mechas rubias', categoria: 'Tintura' },
+];
 
 export const SITUACIONES: SituacionMedida[] = [
   // ─── Anexo 3, el recorrido del 2026-11-24 ─────────────────────────────────
@@ -170,7 +279,7 @@ export const SITUACIONES: SituacionMedida[] = [
       'importaba. Dos ciclos después el modelo tapó el hueco disculpándose por un ' +
       'error que no había cometido. El texto fijo no solo suena a molde: pierde el ' +
       'dato, y el modelo improvisa para cubrirlo.',
-    molde: { via: 'atajo', servicio: 'Corte + barba' },
+    molde: { via: 'atajo', servicio: 'Corte + barba', fila: CORTE_Y_BARBA },
     contexto: {
       ahora: instante('2026-11-24', '18:23:52'),
       zonaHoraria: ZONA,

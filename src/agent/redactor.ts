@@ -96,6 +96,17 @@ export const INSTRUCCION_DE_LA_REDACCION =
   'falta no te sirve de nada.\n' +
   '- Si algo no está en esos datos, no lo pidas ni lo prometas: decile lo que sí sabés.\n' +
   '- No le preguntes nada que esos datos ya contesten.\n' +
+  // El renglón de la concisión, agregado **después de medir** (R23): el juez
+  // bajó dos casos de 5 a 3 con el mismo motivo —*"repite todos los datos del
+  // turno que el cliente ya conoce"*—. Va en la instrucción y no en el prompt
+  // compartido porque el problema es solo de esta vuelta: los moldes de la
+  // primera no repiten nada, y tocar el prompt de las dos sería cambiarle el
+  // comportamiento a la primera por un defecto que no tiene.
+  '- No le repitas lo que ya sabe. Si del turno ya hablaron más arriba, nombralo con lo ' +
+  'justo para que se entienda de cuál hablás —el día y la hora— y no vuelvas a listar el ' +
+  'servicio, el precio y la duración: volver a decirle lo que acaba de leer alarga el ' +
+  'mensaje y no le agrega nada. Los datos de abajo están para decirlos **cuando hacen ' +
+  'falta**, no para que entren todos.\n' +
   '- No nombres los códigos, los nombres de los campos ni el JSON: eso es para vos.\n' +
   `- Si más arriba hay un mensaje tuyo que arranca con "${PREFIJO_DE_LA_REPETICION}", eso lo ` +
   'escribió el sistema para repetirle algo que había quedado sin contestar. **No lo copies** ' +

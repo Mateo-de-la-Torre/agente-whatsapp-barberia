@@ -5,10 +5,10 @@ import { z } from 'zod';
 import { componer, textoPedirCuando, type SalidaDeUnEjecutor } from '../../src/messages/compose';
 import { datosDelAtajo, type DatosDeLaLlamada } from '../../src/messages/datos-de-la-salida';
 import { afirmaciones, fidelidad, type VeredictoDeFidelidad } from '../../src/messages/fidelidad';
-import { esDeterminista, type MensajeClasificable } from '../../src/messages/linea';
+import { esDeterminista } from '../../src/messages/linea';
 import { esquemaDelRegistro, type GuardiaDeFidelidad } from '../../src/eval/juez';
 import { RUTA_DE_LA_LINEA_BASE } from '../../src/eval/juez.entrada';
-import { moldeDeHoy, SITUACIONES, type SituacionMedida } from '../../src/eval/situaciones';
+import { moldeDeHoy, SITUACIONES } from '../../src/eval/situaciones';
 
 /**
  * La tasa de falsos positivos del guardia, medida (R17, RF-3.2).
@@ -426,47 +426,48 @@ describe('por forma: cuál genera los falsos positivos', () => {
 /**
  * De qué lado cae una situación del corpus.
  *
- * Las cuatro que pasan por `componer` las clasifica la línea sobre el mensaje
- * real. El atajo no pasa por ahí —`textoPedirCuando` devuelve una cadena
- * pelada— así que se lo clasifica por lo que `moldeDeHoy` entrega hoy, que es
- * sin hechos: el término 4.
+ * Desde R23 lo contesta **el propio corpus**: `moldeDeHoy().redactable` aplica
+ * la línea de R13 sobre el mensaje de cada situación, el atajo incluido. Antes
+ * acá había una copia de esa clasificación —con un caso especial para el
+ * atajo, que no pasa por `componer`— y era justo donde se escondía el hallazgo
+ * de R17: el atajo clasificaba como determinista porque el corpus no le ponía
+ * los hechos de R11.
  */
-function alModelo(situacion: SituacionMedida): boolean {
-  if (situacion.molde.via === 'atajo') {
-    const sinPasarPorElCompositor: MensajeClasificable = {
-      resultado: 'ok',
-      datos: moldeDeHoy(situacion).hechos,
-    };
-
-    return !esDeterminista(sinPasarPorElCompositor);
-  }
-
-  return !esDeterminista(componer(situacion.molde.salida, situacion.contexto));
-}
-
 const EL_CORPUS: Mirado[] = SITUACIONES.map((situacion) => {
   const molde = moldeDeHoy(situacion);
 
-  return mirar(situacion.id, molde.texto, molde.hechos, alModelo(situacion));
+  return mirar(situacion.id, molde.texto, molde.hechos, molde.redactable);
 });
 
 describe('la tasa sobre el corpus de R2: texto que un cliente leyó (RF-6.4)', () => {
-  it('las cinco, y las tres que el guardia mira', () => {
+  it('las cinco, y las cuatro que el guardia mira', () => {
+    // Eran tres cuando se midió en R17 y son **cuatro** desde R23, que le puso
+    // al atajo del corpus los hechos que producción ya le manda (R11). El
+    // número cambió porque cambió la población, no el guardia: hay que volver
+    // a medir y anotar, que es lo que dice el encabezado de este archivo.
     expect(EL_CORPUS).toHaveLength(5);
     expect(EL_CORPUS.filter((mirado) => mirado.alModelo).map((mirado) => mirado.nombre)).toEqual([
+      'atajo',
       'precio',
       'hora-que-no-existe',
       'no-llega',
     ]);
   });
 
-  it('cero rechazados, y las tres que mira afirman cifras', () => {
+  it('cero rechazados, y tres de las cuatro que mira afirman cifras', () => {
     expect(rechazados(EL_CORPUS)).toHaveLength(0);
     expect(tasa(EL_CORPUS)).toBe(0);
 
-    for (const mirado of EL_CORPUS.filter((uno) => uno.alModelo)) {
-      expect(mirado.afirma).toBeGreaterThan(0);
-    }
+    const conCifra = EL_CORPUS.filter((uno) => uno.alModelo && uno.afirma > 0);
+    const sinCifra = EL_CORPUS.filter((uno) => uno.alModelo && uno.afirma === 0);
+
+    // La anti-vacuidad: tres de los cuatro textos **sí** afirman cifras, así
+    // que el cero de rechazos no lo da un guardia que no mira nada.
+    expect(conCifra.map((uno) => uno.nombre)).toEqual(['precio', 'hora-que-no-existe', 'no-llega']);
+    // Y el cuarto es el atajo, cuyo **molde** no dice el precio aunque los
+    // hechos lo lleven: es exactamente el agujero que el *Hecho cuando* de R23
+    // mide del lado del modelo —*"sale con el precio"*—.
+    expect(sinCifra.map((uno) => uno.nombre)).toEqual(['atajo']);
   });
 
   /**
@@ -486,6 +487,8 @@ describe('la tasa sobre el corpus de R2: texto que un cliente leyó (RF-6.4)', (
    * afirma una sola cifra, así que el veredicto es `ok` con hechos y sin ellos.
    */
   it('el atajo da ok con los hechos de R11 y sin ellos: la tasa no se mueve', () => {
+    // Lo que R17 anticipó y R23 confirmó: el corpus ganó un caso del lado del
+    // modelo y la **tasa no se movió**, porque ese texto no afirma una cifra.
     const texto = textoPedirCuando('Corte + barba');
     const comoViajaHoy = datosDelAtajo({ nombre: 'Corte + barba', precio: 19000, duracionMin: 70 });
 

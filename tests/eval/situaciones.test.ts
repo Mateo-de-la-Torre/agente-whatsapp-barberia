@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  BARBERIA_DEL_CORPUS,
   CANTIDAD_DE_SITUACIONES,
   moldeDeHoy,
+  SERVICIOS_DEL_CORPUS,
   SITUACIONES,
   type SituacionMedida,
 } from '../../src/eval/situaciones';
@@ -176,11 +178,36 @@ describe('el agujero medido del atajo', () => {
     expect(atajo().texto).not.toContain('$');
   });
 
-  it('y no lleva hechos: el atajo no pasa por componer', () => {
-    // `textoPedirCuando` devuelve una cadena pelada, sin `datos`. Esto se
-    // invierte en R11, y cuando se invierta este test tiene que cambiar de
-    // signo a propósito y no por descuido.
-    expect(atajo().hechos).toBeUndefined();
+  it('pero sí lleva hechos, desde que R11 le dio la fila del servicio tocado', () => {
+    // **El cambio de signo anunciado.** La versión de R2 de este test exigía
+    // `hechos === undefined` y dejaba escrito que *"esto se invierte en R11, y
+    // cuando se invierta este test tiene que cambiar de signo a propósito y no
+    // por descuido"*. R11 le dio hechos al atajo en producción y R23 trajo esa
+    // fila al corpus, que es lo que hace que el caso del Anexo 3 tenga de dónde
+    // sacar el precio cuando lo redacte el modelo.
+    const hechos = atajo().hechos;
+
+    expect(hechos).toBeDefined();
+    expect(hechos?.servicio).toEqual({
+      nombre: 'Corte de pelo + barba',
+      precio: 19000,
+      precioEnPesos: '$19.000',
+      duracionMin: 40,
+      duracionTexto: '40 min',
+    });
+  });
+
+  it('y el mensaje no afirma ninguna escritura: tocar una fila no agenda nada', () => {
+    // Si entrara por el término 2 de la línea no se redactaría nunca y el
+    // precio seguiría sin decirse, que es el agujero entero.
+    expect(atajo().hechos?.escrituraConfirmada).toBe(false);
+  });
+
+  it('el molde seguía sin hechos hasta R11, y eso quedó medido acá', () => {
+    // El registro de por qué este describe existe: el texto es el mismo de
+    // noviembre y los hechos son nuevos. Lo único que falta es que alguien los
+    // use para escribir la oración, que es R23 y lo mide el juez.
+    expect(atajo().texto).toBe('Dale, Corte + barba. ¿Qué día y a qué hora te viene bien?');
   });
 
   it('no abre botones ni lista', () => {
@@ -240,5 +267,99 @@ describe('lo que no puede viajar en los hechos', () => {
     // solo los hechos, porque lo que se commitea es el archivo.
     expect(fuente).not.toMatch(/\+?54\s?9?\s?\d{6,}/);
     expect(fuente).not.toMatch(/\d{10,}/);
+  });
+});
+/**
+ * Qué situaciones puede redactar el modelo, y cuál no (R23).
+ *
+ * **Lo contesta la línea de R13 y no una lista escrita acá**: `moldeDeHoy`
+ * llama a `esDeterminista`, así que el corpus mide exactamente lo que
+ * producción redacta. El hallazgo que esto destapa es grande y está anotado en
+ * la tarea: **el `saludo`, que es la tesis de la spec y el peor puntaje de la
+ * línea base, cae del lado del código** —afirma una escritura que ya ocurrió,
+ * el nombre quedó en Postgres— y por lo tanto RF-1 no lo puede mejorar.
+ */
+describe('qué se redacta del corpus (R23, RF-2.1)', () => {
+  const LA_LINEA: Array<[string, boolean]> = [
+    ['saludo', false],
+    ['atajo', true],
+    ['precio', true],
+    ['hora-que-no-existe', true],
+    ['no-llega', true],
+  ];
+
+  it.each(LA_LINEA)('%s: redactable %s', (id, redactable) => {
+    expect(moldeDeHoy(porId(id)).redactable).toBe(redactable);
+  });
+
+  it('cuatro de las cinco van al modelo', () => {
+    const redactables = SITUACIONES.filter((s) => moldeDeHoy(s).redactable);
+
+    expect(redactables).toHaveLength(4);
+  });
+
+  it('el saludo no se redacta porque afirma una escritura, no por ser corto', () => {
+    // El motivo importa: si fuera por el largo, R23 podría discutirlo. Es el
+    // término 2 de la línea, que es una garantía y no una preferencia.
+    expect(moldeDeHoy(porId('saludo')).hechos?.escrituraConfirmada).toBe(true);
+  });
+
+  it('todo lo redactable trae hechos: sin hechos no hay nada que redactar', () => {
+    // El término 4 de la línea, visto desde el corpus (RF-4.5).
+    for (const situacion of SITUACIONES) {
+      const molde = moldeDeHoy(situacion);
+      if (molde.redactable) expect(molde.hechos, situacion.id).toBeDefined();
+    }
+  });
+
+  it('el resultado sale del código y no de una copia', () => {
+    expect(moldeDeHoy(porId('hora-que-no-existe')).resultado).toBe('YA_TIENE_TURNO');
+    expect(moldeDeHoy(porId('no-llega')).resultado).toBe('AVISO_DE_CANCELACION');
+  });
+});
+
+/**
+ * La barbería del corpus (R23): con qué se arma el prompt cuando el juez le
+ * pide un borrador al modelo.
+ *
+ * `npm run juez` **no toca Postgres** —está escrito en `AGENTS.md` y es lo que
+ * lo vuelve corrible en cualquier máquina—, así que la barbería contra la que
+ * se midieron las cinco situaciones entra como dato del corpus, igual que los
+ * precios de los servicios. **No es configuración**: es el registro de lo que
+ * había en la base el día del recorrido, y por eso vive al lado de las
+ * situaciones y no en `src/config/`.
+ */
+describe('la barbería del corpus (R23)', () => {
+  it('es la del piloto, en la zona en que se midieron las cinco', () => {
+    expect(BARBERIA_DEL_CORPUS.zonaHoraria).toBe('America/Argentina/Cordoba');
+    for (const situacion of SITUACIONES) {
+      expect(situacion.contexto.zonaHoraria, situacion.id).toBe(BARBERIA_DEL_CORPUS.zonaHoraria);
+    }
+  });
+
+  it('trae los dos servicios de los que hablan las cinco situaciones', () => {
+    const nombres = SERVICIOS_DEL_CORPUS.map((servicio) => servicio.nombre);
+
+    expect(nombres).toContain('Corte de pelo');
+    expect(nombres).toContain('Corte de pelo + barba');
+  });
+
+  it('los servicios del prompt van sin precio ni duración (T51b)', () => {
+    // La regla del prompt: el precio no se nombra ahí porque ahí invita a
+    // inventarlo. Los hechos lo traen por el `tool_result`, que es verificable.
+    for (const servicio of SERVICIOS_DEL_CORPUS) {
+      expect(Object.keys(servicio).sort()).toEqual(['categoria', 'id', 'nombre']);
+    }
+  });
+
+  it('la política es la del piloto: 4 horas, 50 % y 100 %', () => {
+    expect(BARBERIA_DEL_CORPUS.horasCancelacionSinCargo).toBe(4);
+    expect(BARBERIA_DEL_CORPUS.pctPenalidadCancelacion).toBe(50);
+    expect(BARBERIA_DEL_CORPUS.pctPenalidadNoShow).toBe(100);
+  });
+
+  it('ni un teléfono adentro', () => {
+    // El mismo candado que el resto del archivo: esto se commitea.
+    expect(JSON.stringify(BARBERIA_DEL_CORPUS)).not.toMatch(/\d{10,}/);
   });
 });

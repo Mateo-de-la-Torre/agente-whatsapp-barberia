@@ -4,6 +4,7 @@ import { contarVeredictos, type RegistroDelJuez } from '../../src/eval/juez';
 import {
   acortarMotivo,
   codigoDeSalida,
+  elLadoQueSeMide,
   costoEnDolares,
   encabezado,
   FECHA_DE_LA_LISTA,
@@ -133,10 +134,12 @@ describe('el progreso, caso por caso mientras corre', () => {
     expect(lineaDeProgreso(NO_MEDIDO, 3, 5)).toContain('429');
   });
 
-  it('un id más largo que la columna no se pega con el detalle', () => {
-    const largo = registro({ ...NO_MEDIDO, caso: 'hora-que-no-existe-molde' });
+  it('el id más largo del corpus no se pega con el detalle', () => {
+    // Desde R23 el más largo es el del lado del modelo, y es exactamente el
+    // ancho de la columna: el caso que se pegaría sin los dos espacios.
+    const largo = registro({ ...NO_MEDIDO, caso: 'hora-que-no-existe-modelo' });
 
-    expect(lineaDeProgreso(largo, 4, 5)).toContain('hora-que-no-existe-molde  no medido');
+    expect(lineaDeProgreso(largo, 7, 9)).toContain('hora-que-no-existe-modelo  no medido');
   });
 
   it('un caso sin detalle no deja la línea terminada en espacios', () => {
@@ -441,5 +444,119 @@ describe('el reporte: el puntaje por situación, que es lo que es la línea base
 
   it('con el corpus vacío la sección no está', () => {
     expect(formatearReporteDelJuez([], null)).not.toContain('Por situación');
+  });
+});
+
+/**
+ * Qué lado se compara contra la línea base (R23).
+ *
+ * La línea base de R6 son **moldes**, y lo que R23 cambia es **lo que el
+ * cliente leería**: el lado del modelo. Comparar el promedio de los dos lados
+ * juntos contra esa línea base sería mezclar lo que no cambió con lo que sí, y
+ * el ruido taparía el resultado en los dos sentidos —una redacción peor
+ * quedaría disimulada por los moldes, y una mejor se vería más chica—.
+ *
+ * Una corrida **sin** redacción sigue comparándose como en R6: es la que arma
+ * la línea base, y ahí el lado del modelo no existe.
+ */
+describe('qué lado se mide (R23)', () => {
+  const delMolde = (naturalidad: number, concision: number): RegistroDelJuez =>
+    registro({ caso: 'precio-molde', lado: 'molde', naturalidad, concision });
+
+  const delModelo = (naturalidad: number, concision: number): RegistroDelJuez =>
+    registro({
+      caso: 'precio-modelo',
+      lado: 'modelo',
+      naturalidad,
+      concision,
+      modeloQueRedacto: 'claude-opus-5-5',
+    });
+
+  it('con los dos lados se mide el del modelo', () => {
+    const conteo = contarVeredictos([delMolde(3, 4), delModelo(5, 5)]);
+
+    expect(elLadoQueSeMide(conteo).naturalidad).toBe(5);
+  });
+
+  it('sin lado del modelo se mide el promedio de siempre', () => {
+    const conteo = contarVeredictos([delMolde(3, 4), delMolde(4, 4)]);
+
+    expect(elLadoQueSeMide(conteo).naturalidad).toBe(3.5);
+  });
+
+  it('un lado del modelo sin puntajes no cuenta como lado', () => {
+    // Cuatro borradores que no llegaron son cuatro `no_medido` sin puntaje: ahí
+    // no hay nada que comparar y la corrida vuelve a su promedio.
+    const conteo = contarVeredictos([
+      delMolde(4, 4),
+      { ...NO_MEDIDO, caso: 'precio-modelo', lado: 'modelo' },
+    ]);
+
+    expect(elLadoQueSeMide(conteo).naturalidad).toBe(4);
+  });
+
+  it('el código mira el modelo y no el promedio: una redacción peor no se disimula', () => {
+    // El caso que justifica todo esto. La línea base de R6 es 3,6 · 4,4; los
+    // moldes de esta corrida salen igual y el borrador sale **peor**. El
+    // promedio de los dos lados (3,8) pasaría por arriba de 3,6 y el código
+    // daría 0: *"mejoró"*, con el cliente leyendo algo peor.
+    const corrida = [delMolde(4, 5), delModelo(3, 4)];
+    const lineaBase = { conPuntaje: 5, naturalidad: 3.6, concision: 4.4 };
+
+    expect(contarVeredictos(corrida).puntajes.naturalidad).toBe(3.5);
+    expect(codigo(corrida, lineaBase)).toBe(1);
+  });
+
+  it('y da 0 cuando el borrador sube de verdad', () => {
+    const corrida = [delMolde(3, 4), delModelo(5, 5)];
+
+    expect(codigo(corrida, { conPuntaje: 5, naturalidad: 3.6, concision: 4.4 })).toBe(0);
+  });
+
+  it('la fidelidad sigue mandando sobre la comparación', () => {
+    const corrida = [
+      delMolde(5, 5),
+      registro({
+        caso: 'precio-modelo',
+        lado: 'modelo',
+        naturalidad: 5,
+        concision: 5,
+        fidelidad: { veredicto: 'falla', sinRespaldo: ['$25.000'] },
+        veredicto: 'falla',
+      }),
+    ];
+
+    expect(codigo(corrida, { conPuntaje: 5, naturalidad: 3.6, concision: 4.4 })).toBe(1);
+  });
+});
+
+describe('el reporte con los dos lados (R23)', () => {
+  it('muestra el molde de la misma corrida como control', () => {
+    // Sin el control no se puede distinguir *"el prompt mejoró"* de *"el juez
+    // hoy está generoso"*: los moldes son los mismos de R6, así que su puntaje
+    // en esta corrida dice cuánto se mueve el instrumento.
+    const texto = reporte(
+      [
+        registro({ caso: 'precio-molde', lado: 'molde', naturalidad: 3, concision: 4 }),
+        registro({
+          caso: 'precio-modelo',
+          lado: 'modelo',
+          naturalidad: 5,
+          concision: 5,
+          modeloQueRedacto: 'claude-opus-5-5',
+        }),
+      ],
+      { conPuntaje: 5, naturalidad: 3.6, concision: 4.4 },
+    );
+
+    expect(texto).toMatch(/Control/);
+    expect(texto).toContain('3,0');
+    expect(texto).toContain('5,0');
+  });
+
+  it('y sin lado del modelo no inventa el renglón', () => {
+    const texto = reporte([registro({ naturalidad: 4, concision: 4 })], null);
+
+    expect(texto).not.toMatch(/Control/);
   });
 });

@@ -6,24 +6,27 @@
 import 'dotenv/config';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { crearClienteDelSdk } from '../agent/claude.client';
+import { crearClienteDelSdk, REINTENTOS_DE_LA_REDACCION } from '../agent/claude.client';
 import { fidelidad } from '../messages/fidelidad';
 import { leerEnvClaude } from '../config/env.claude';
-import { contandoTokens, type UsoDeTokens } from './correr';
+import { contandoTokens, sumarUsos, type UsoDeTokens } from './correr';
 import {
   comoLineaBase,
   contarVeredictos,
   crearJuezDeClaude,
+  cuantosCasos,
   crearJuezManiqui,
   juzgarElCorpus,
+  type RedaccionDelCorpus,
   leerLineaBase,
+  lineaBaseComparable,
   TIMEOUT_DEL_JUEZ_MILISEGUNDOS,
   type LecturaDeLaLineaBase,
   type PuertosDelJuez,
-  type PuntajesPromediados,
   type RegistroDelJuez,
 } from './juez';
 import { interpretarArgumentos, RUTA_DE_LA_LINEA_BASE, type OpcionesDelJuez } from './juez.entrada';
+import { crearRedaccionDelCorpus } from './redaccion-del-corpus';
 import {
   codigoDeSalida,
   encabezado,
@@ -68,24 +71,26 @@ async function main(): Promise<void> {
   }
 
   // La línea base se lee **antes** de gastar: si falta, la corrida no va a
-  // poder comparar, y enterarse después de pagar los tokens es tarde.
-  let contra: PuntajesPromediados | null = null;
+  // poder comparar, y enterarse después de pagar los tokens es tarde. El
+  // promedio, en cambio, se saca **después** (R23): la vara tiene que ser la de
+  // los casos que la corrida midió, y cuáles fueron se sabe al terminar.
+  let laLineaBase: readonly RegistroDelJuez[] | null = null;
   if (opciones.comparar) {
     const linea = await leerLaLineaBase();
     if (!linea.ok) return noSePudoMedir(linea.motivo);
-    contra = contarVeredictos(linea.registros).porLado.molde;
+    laLineaBase = linea.registros;
   }
 
   const armado = opciones.claude ? elJuezDeVerdad() : elManiqui();
   if (armado === null) return;
-  const { puertos, tokens } = armado;
+  const { puertos, redactar, modeloQueRedacto, tokens } = armado;
 
   const humano = !opciones.json;
   if (humano) {
     console.log(
       encabezado({
-        casos: situaciones.length,
-        modeloQueRedacto: null,
+        casos: cuantosCasos(situaciones, { conRedaccion: true }),
+        modeloQueRedacto,
         modeloQueJuzgo: puertos.modeloQueJuzgo,
       }),
     );
@@ -100,12 +105,26 @@ async function main(): Promise<void> {
     // tasa de falsos positivos está medida en
     // `tests/messages/fidelidad.falsos-positivos.test.ts`.
     fidelidadDe: fidelidad,
+    // La segunda vuelta (R23): con el maniquí devuelve el molde y con
+    // `--claude` le pide el borrador al modelo que redacta en producción.
+    redactar,
+    modeloQueRedacto,
     // En modo `--json` no se escribe nada más en `stdout`: ahí la salida la
     // lee un script, y una línea de progreso en el medio la rompe.
     avisar: humano
       ? (registro, hechos, total) => console.log(lineaDeProgreso(registro, hechos, total))
       : undefined,
   });
+
+  const conteo = contarVeredictos(registros);
+  const contra =
+    laLineaBase === null
+      ? null
+      : lineaBaseComparable(laLineaBase, situaciones, {
+          // La vara sigue al lado que se mide: si la corrida dejó borradores
+          // puntuados, se compara contra los moldes de **esas** situaciones.
+          conRedaccion: conteo.porLado.modelo.conPuntaje > 0,
+        });
 
   if (humano) {
     console.log('');
@@ -121,7 +140,7 @@ async function main(): Promise<void> {
 
   if (opciones.guardar !== null) await guardar(opciones.guardar, registros, humano);
 
-  process.exitCode = codigoDeSalida(contarVeredictos(registros), contra);
+  process.exitCode = codigoDeSalida(conteo, contra);
 }
 
 function filtrar(
@@ -131,16 +150,29 @@ function filtrar(
   return situaciones.filter((situacion) => {
     if (opciones.situacion !== null && situacion.id !== opciones.situacion) return false;
 
-    // Hoy cada situación da un caso, el del molde. Cuando entre la redacción
-    // del modelo (R18 a R21) va a dar dos, y este filtro va a tener que mirar
-    // el caso y no la situación.
-    return opciones.caso === null || opciones.caso === `${situacion.id}-molde`;
+    // Cada situación puede dar dos casos —el molde y el borrador del modelo
+    // (R23)—, así que `--caso` acepta los dos nombres y también el id pelado,
+    // que es la forma corta de pedir *"los dos casos de esta situación"*.
+    if (opciones.caso === null) return true;
+
+    return [situacion.id, `${situacion.id}-molde`, `${situacion.id}-modelo`].includes(
+      opciones.caso,
+    );
   });
 }
 
-/** El juez armado, con el contador de lo que gastó colgado al lado. */
+/**
+ * El juez armado, con el redactor y el contador de lo que gastaron los dos.
+ *
+ * **Dos modelos y dos papeles**: `modelo` redacta lo que el cliente leería y
+ * `modeloJuez` lo puntúa, y R1 ya exige que sean distintos. Los tokens se suman
+ * porque la corrida paga las dos cosas (RNF-6).
+ */
 interface ElJuezArmado {
   puertos: PuertosDelJuez;
+  /** La segunda vuelta. Con el maniquí devuelve el molde y no gasta nada. */
+  redactar: RedaccionDelCorpus;
+  modeloQueRedacto: string | null;
   tokens: () => UsoDeTokens;
 }
 
@@ -149,6 +181,12 @@ const SIN_GASTO: UsoDeTokens = { entrada: 0, salida: 0, cacheEscrito: 0, cacheLe
 function elManiqui(): ElJuezArmado {
   return {
     puertos: { juez: crearJuezManiqui(), modeloQueJuzgo: null },
+    // **El maniquí devuelve el molde tal cual.** No inventa un borrador: lo
+    // único que la corrida gratis prueba es la plomería —que los dos casos por
+    // situación salgan, que el guardia corra, que el reporte muestre los dos
+    // lados—, y un texto inventado acá se leería como una medición.
+    redactar: async (_situacion, molde) => molde.texto,
+    modeloQueRedacto: null,
     tokens: () => ({ ...SIN_GASTO }),
   };
 }
@@ -159,12 +197,14 @@ function elManiqui(): ElJuezArmado {
  */
 function elJuezDeVerdad(): ElJuezArmado | null {
   let modelo: string;
+  let modeloJuez: string;
   let apiKey: string;
 
   try {
     const env = leerEnvClaude();
     apiKey = env.apiKey;
-    modelo = env.modeloJuez;
+    modelo = env.modelo;
+    modeloJuez = env.modeloJuez;
   } catch (error) {
     noSePudoMedir(error instanceof Error ? error.message : String(error));
 
@@ -179,12 +219,29 @@ function elJuezDeVerdad(): ElJuezArmado | null {
     crearClienteDelSdk({ apiKey, timeoutMs: TIMEOUT_DEL_JUEZ_MILISEGUNDOS }),
   );
 
+  // **El redactor va por su propio cliente**, con su propio contador: son dos
+  // modelos distintos y la corrida paga los dos.
+  //
+  // **Y con el tiempo del juez, no con el presupuesto de producción** (R18). Lo
+  // que el corpus mide es el prompt, no el reloj: un borrador que no llega a
+  // los 3 segundos quedaría como *no medido* y bajaría la muestra por una
+  // latencia que R24 mide aparte y con su propio instrumento.
+  const medidoDeLaRedaccion = contandoTokens(
+    crearClienteDelSdk({
+      apiKey,
+      timeoutMs: TIMEOUT_DEL_JUEZ_MILISEGUNDOS,
+      reintentos: REINTENTOS_DE_LA_REDACCION,
+    }),
+  );
+
   return {
     puertos: {
-      juez: crearJuezDeClaude({ mensajes: medido.mensajes, modelo }),
-      modeloQueJuzgo: modelo,
+      juez: crearJuezDeClaude({ mensajes: medido.mensajes, modelo: modeloJuez }),
+      modeloQueJuzgo: modeloJuez,
     },
-    tokens: medido.total,
+    redactar: crearRedaccionDelCorpus({ mensajes: medidoDeLaRedaccion.mensajes, modelo }),
+    modeloQueRedacto: modelo,
+    tokens: () => sumarUsos(medido.total(), medidoDeLaRedaccion.total()),
   };
 }
 

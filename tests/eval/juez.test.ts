@@ -9,6 +9,7 @@ import {
   juzgar,
   juzgarElCorpus,
   leerLineaBase,
+  lineaBaseComparable,
   MINIMO_ACEPTABLE,
   parsearVeredicto,
   promptDelJuez,
@@ -17,7 +18,13 @@ import {
   type PuertosDelJuez,
   type RegistroDelJuez,
 } from '../../src/eval/juez';
-import { CANTIDAD_DE_SITUACIONES, moldeDeHoy, SITUACIONES } from '../../src/eval/situaciones';
+import {
+  CANTIDAD_DE_SITUACIONES,
+  moldeDeHoy,
+  type MoldeDeHoy,
+  SITUACIONES,
+  type SituacionMedida,
+} from '../../src/eval/situaciones';
 
 /**
  * El juez: su prompt y el parseo de lo que contesta (R3, spec 007).
@@ -786,5 +793,224 @@ describe('la línea base guardada y vuelta a leer', () => {
     const puntajes = contarVeredictos(leida.ok ? leida.registros : []).porLado.molde;
 
     expect(puntajes).toEqual({ conPuntaje: 1, naturalidad: 2, concision: 4 });
+  });
+});
+/**
+ * El lado del **modelo** en la corrida del corpus (R23).
+ *
+ * Hasta R22 la corrida sacó un solo caso por situación, el del molde, y eso era
+ * la línea base de R6. Con la segunda vuelta cableada (R20) el corpus puede
+ * medir **lo que el cliente leería**, que es lo único contra lo que RF-1 se
+ * puede comparar: el prompt no cambia un molde.
+ *
+ * Tres decisiones que estos tests fijan:
+ *
+ * 1. **El borrador se juzga crudo.** En producción, un borrador que el guardia
+ *    rechaza se descarta y sale el molde (R20); acá **no**: el corpus lo
+ *    registra con su falla de fidelidad. Taparlo con el molde haría que la
+ *    columna de fidelidad no pudiera dar una falla nunca, y es justo la columna
+ *    que el *Hecho cuando* de R23 mira.
+ * 2. **Solo se redacta lo que la línea manda al modelo**, y lo contesta
+ *    `moldeDeHoy().redactable`. Medir una redacción que producción no haría es
+ *    medir otra cosa.
+ * 3. **Un borrador que no llega no desaparece**: deja un `no_medido` con su
+ *    motivo, como un juez que se traba. Si se salteara, el promedio del lado
+ *    del modelo subiría cada vez que al modelo le va mal.
+ */
+describe('juzgarElCorpus con redacción (R23)', () => {
+  const BORRADOR = 'Dale, Corte + barba, que sale $19.000. ¿Qué día te viene bien?';
+
+  const REDACTABLES = SITUACIONES.filter((situacion) => moldeDeHoy(situacion).redactable).length;
+
+  function conRedactor(
+    borrador: string | null = BORRADOR,
+    fidelidadDe: GuardiaDeFidelidad = GUARDIA_QUE_APRUEBA,
+  ) {
+    const { juez, puertos } = corridaCon(veredictoDe(4, 4), fidelidadDe);
+    // Los parámetros declarados a propósito: sin ellos `mock.calls` queda
+    // tipado como una tupla vacía y el test no puede mirar lo que recibió.
+    const redactar = vi.fn(async (_situacion: SituacionMedida, _molde: MoldeDeHoy) => borrador);
+
+    return {
+      juez,
+      redactar,
+      puertos: { ...puertos, redactar, modeloQueRedacto: 'claude-opus-5-5' },
+    };
+  }
+
+  it('son nueve casos: cinco moldes y cuatro borradores', async () => {
+    const { puertos } = conRedactor();
+
+    const registros = await juzgarElCorpus(SITUACIONES, puertos);
+
+    expect(registros).toHaveLength(CANTIDAD_DE_SITUACIONES + REDACTABLES);
+    expect(registros.filter((registro) => registro.lado === 'molde')).toHaveLength(
+      CANTIDAD_DE_SITUACIONES,
+    );
+    expect(registros.filter((registro) => registro.lado === 'modelo')).toHaveLength(REDACTABLES);
+  });
+
+  it('el molde de una situación va antes que su borrador', async () => {
+    const { puertos } = conRedactor();
+
+    const casos = (await juzgarElCorpus(SITUACIONES, puertos)).map((registro) => registro.caso);
+    const atajo = casos.indexOf('atajo-molde');
+
+    expect(casos[atajo + 1]).toBe('atajo-modelo');
+  });
+
+  it('el determinista no se redacta: el saludo da un caso y no dos', async () => {
+    const { puertos, redactar } = conRedactor();
+
+    const casos = (await juzgarElCorpus(SITUACIONES, puertos)).map((registro) => registro.caso);
+
+    expect(casos).toContain('saludo-molde');
+    expect(casos).not.toContain('saludo-modelo');
+    expect(redactar).toHaveBeenCalledTimes(REDACTABLES);
+  });
+
+  it('el registro del modelo dice quién redactó', async () => {
+    const { puertos } = conRedactor();
+
+    const registros = await juzgarElCorpus(SITUACIONES, puertos);
+    const delModelo = registros.filter((registro) => registro.lado === 'modelo');
+
+    expect(delModelo.every((registro) => registro.modeloQueRedacto === 'claude-opus-5-5')).toBe(
+      true,
+    );
+    expect(delModelo.every((registro) => registro.texto === BORRADOR)).toBe(true);
+  });
+
+  it('el redactor recibe la situación y el molde con sus hechos', async () => {
+    const { puertos, redactar } = conRedactor();
+
+    await juzgarElCorpus(SITUACIONES, puertos);
+
+    const [situacion, molde] = redactar.mock.calls[0];
+    expect(situacion.id).toBe('atajo');
+    expect(molde.hechos).toEqual(moldeDeHoy(situacion).hechos);
+    expect(molde.texto).toBe(moldeDeHoy(situacion).texto);
+  });
+
+  it('el guardia corre sobre el borrador, y una falla reprueba el caso', async () => {
+    // El borrador se juzga crudo: producción lo descartaría y mandaría el molde,
+    // y si el corpus hiciera lo mismo la fidelidad del lado del modelo sería
+    // siempre perfecta por construcción.
+    const { puertos } = conRedactor(BORRADOR, (texto) =>
+      texto === BORRADOR
+        ? { veredicto: 'falla', sinRespaldo: ['$19.000'] }
+        : { veredicto: 'ok', sinRespaldo: [] },
+    );
+
+    const registros = await juzgarElCorpus(SITUACIONES, puertos);
+    const delModelo = registros.filter((registro) => registro.lado === 'modelo');
+
+    expect(delModelo.every((registro) => registro.veredicto === 'falla')).toBe(true);
+    expect(delModelo.every((registro) => registro.fidelidad.sinRespaldo[0] === '$19.000')).toBe(
+      true,
+    );
+    // Y los moldes de la misma corrida siguen aprobando: el guardia es uno.
+    expect(
+      registros
+        .filter((registro) => registro.lado === 'molde')
+        .every((registro) => registro.fidelidad.veredicto === 'ok'),
+    ).toBe(true);
+  });
+
+  it('un borrador que no llega queda como no medido, con su motivo', async () => {
+    const { puertos, juez } = conRedactor(null);
+
+    const registros = await juzgarElCorpus(SITUACIONES, puertos);
+    const delModelo = registros.filter((registro) => registro.lado === 'modelo');
+
+    expect(delModelo).toHaveLength(REDACTABLES);
+    expect(delModelo.every((registro) => registro.veredicto === 'no_medido')).toBe(true);
+    expect(delModelo[0].motivo).toMatch(/segunda vuelta/i);
+    expect(delModelo[0].naturalidad).toBeNull();
+    // Y no se le gastó una llamada al juez: no hay texto que juzgar.
+    expect(juez).toHaveBeenCalledTimes(CANTIDAD_DE_SITUACIONES);
+  });
+
+  it('el aviso cuenta los casos y no las situaciones', async () => {
+    // Con dos casos por situación, un total de cinco dejaba la consola
+    // imprimiendo 7/5.
+    const { puertos } = conRedactor();
+    const avisos: string[] = [];
+
+    await juzgarElCorpus(SITUACIONES, {
+      ...puertos,
+      avisar: (registro, hechos, total) => avisos.push(`${hechos}/${total} ${registro.caso}`),
+    });
+
+    const total = CANTIDAD_DE_SITUACIONES + REDACTABLES;
+    expect(avisos).toHaveLength(total);
+    expect(avisos[avisos.length - 1]).toBe(`${total}/${total} no-llega-modelo`);
+  });
+});
+
+/**
+ * La línea base recortada a lo que la corrida mide (R23).
+ *
+ * El problema que esto arregla, encontrado mirando los números de R6 antes de
+ * pagar la corrida: la línea base promedia **cinco** moldes y el lado del
+ * modelo solo puede tener **cuatro**, porque el `saludo` es determinista y no
+ * se redacta. Y el `saludo` es justo el peor caso de la línea base —naturalidad
+ * **2**—, así que dejarlo en el promedio baja la vara: la redacción se compara
+ * contra 3,6 cuando los cuatro casos que sí le toca mejorar promedian **4,0**.
+ *
+ * Con esa vara, *"la naturalidad subió"* podría ser cierto y no significar
+ * nada —la tesis de la spec es justamente el `saludo`, el único que esta spec
+ * no puede tocar—. Comparar lo mismo contra lo mismo es lo que vuelve la
+ * medición una medición.
+ */
+describe('lineaBaseComparable (R23)', () => {
+  const molde = (caso: string, naturalidad: number, concision: number): RegistroDelJuez =>
+    registro({ caso, lado: 'molde', naturalidad, concision });
+
+  /** Los cinco de R6, con sus puntajes de verdad. */
+  const LA_DE_R6 = [
+    molde('saludo-molde', 2, 4),
+    molde('atajo-molde', 5, 5),
+    molde('precio-molde', 5, 5),
+    molde('hora-que-no-existe-molde', 2, 4),
+    molde('no-llega-molde', 4, 4),
+  ];
+
+  it('con redacción deja afuera el determinista, que es el que baja la vara', () => {
+    const comparable = lineaBaseComparable(LA_DE_R6, SITUACIONES, { conRedaccion: true });
+
+    expect(comparable.conPuntaje).toBe(4);
+    // (5 + 5 + 2 + 4) / 4 y no (2 + 5 + 5 + 2 + 4) / 5.
+    expect(comparable.naturalidad).toBe(4);
+    expect(comparable.concision).toBe(4.5);
+  });
+
+  it('sin redacción es la de siempre: los cinco moldes', () => {
+    const comparable = lineaBaseComparable(LA_DE_R6, SITUACIONES, { conRedaccion: false });
+
+    expect(comparable.conPuntaje).toBe(CANTIDAD_DE_SITUACIONES);
+    expect(comparable.naturalidad).toBe(3.6);
+    expect(comparable.concision).toBe(4.4);
+  });
+
+  it('con una sola situación se compara contra esa sola', () => {
+    // `--situacion precio` contra el promedio de las cinco era comparar un caso
+    // contra otros cuatro que no corrieron.
+    const una = SITUACIONES.filter((situacion) => situacion.id === 'precio');
+
+    const comparable = lineaBaseComparable(LA_DE_R6, una, { conRedaccion: true });
+
+    expect(comparable.conPuntaje).toBe(1);
+    expect(comparable.naturalidad).toBe(5);
+  });
+
+  it('una línea base de otro corpus se usa entera, y no vacía', () => {
+    // Si el recorte no deja nada, el archivo es de otra época: se compara
+    // contra todo —que es lo que hacía antes— en vez de dividir por cero.
+    const deOtraEpoca = [molde('un-caso-que-ya-no-existe-molde', 1, 1)];
+
+    const comparable = lineaBaseComparable(deOtraEpoca, SITUACIONES, { conRedaccion: true });
+
+    expect(comparable.naturalidad).toBe(1);
   });
 });

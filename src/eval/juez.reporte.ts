@@ -37,8 +37,12 @@ const LARGO_DEL_TEXTO = 160;
 /** Cuánto de un motivo entra en una línea de progreso. */
 const LARGO_DEL_MOTIVO = 48;
 
-/** El ancho de la columna del id del caso: el más largo del corpus de hoy. */
-const ANCHO_DEL_CASO = 24;
+/**
+ * El ancho de la columna del id del caso: el más largo del corpus de hoy,
+ * `hora-que-no-existe-modelo`. Creció uno en R23, cuando cada situación empezó a
+ * poder dar dos casos.
+ */
+const ANCHO_DEL_CASO = 25;
 
 export type CodigoDeSalida = 0 | 1 | 2;
 
@@ -120,21 +124,51 @@ export function acortarMotivo(motivo: string): string {
   return unaLinea.length <= LARGO_DEL_MOTIVO ? unaLinea : `${unaLinea.slice(0, LARGO_DEL_MOTIVO)}…`;
 }
 
+/**
+ * El lado de la corrida que se compara contra la línea base (R23).
+ *
+ * **El del modelo cuando existe**, porque la línea base de R6 son moldes y lo
+ * que RF-1 cambia es lo que el cliente leería: mezclar los dos lados en un
+ * promedio tapa el resultado en los dos sentidos. Una corrida sin redacción
+ * —la que arma la línea base— se sigue comparando por el promedio de siempre.
+ *
+ * `conPuntaje > 0` y no `porLado.modelo !== undefined`: cuatro borradores que no
+ * llegaron son cuatro `no_medido` sin puntaje, y ahí no hay lado que comparar.
+ */
+export function elLadoQueSeMide(conteo: ConteoDelJuez): PuntajesPromediados {
+  return conteo.porLado.modelo.conPuntaje > 0 ? conteo.porLado.modelo : conteo.puntajes;
+}
+
 export function formatearReporteDelJuez(
   registros: readonly RegistroDelJuez[],
   contra: PuntajesPromediados | null,
   gasto?: GastoDeLaCorrida,
 ): string {
   const conteo = contarVeredictos(registros);
+  const medido = elLadoQueSeMide(conteo);
+  const control = conteo.porLado.molde;
+  const hayDosLados = medido !== conteo.puntajes && control.conPuntaje > 0;
 
   const partes = [
     'Juez de la redacción — RF-6',
     `${SANGRIA}${conteo.total} casos · juzgados por ${quienJuzgo(registros)}`,
     '',
     `${SANGRIA}Fidelidad    ${enCasos(conteo.fidelidad)}`,
-    `${SANGRIA}Naturalidad  ${puntaje(conteo.puntajes.naturalidad, contra?.naturalidad ?? null)}`,
-    `${SANGRIA}Concision    ${puntaje(conteo.puntajes.concision, contra?.concision ?? null)}`,
+    `${SANGRIA}Naturalidad  ${puntaje(medido.naturalidad, contra?.naturalidad ?? null)}`,
+    `${SANGRIA}Concision    ${puntaje(medido.concision, contra?.concision ?? null)}`,
   ];
+
+  // El molde de **esta** corrida, que es el control del instrumento: son los
+  // mismos textos de R6, así que cuánto se movieron dice cuánto se mueve el
+  // juez de una corrida a otra, y eso es lo que separa *"mejoró el prompt"* de
+  // *"hoy el juez está generoso"*.
+  if (hayDosLados) {
+    partes.push(
+      `${SANGRIA}Control      los moldes de esta corrida: naturalidad ` +
+        `${conUnDecimal(control.naturalidad ?? 0)} · concision ` +
+        `${conUnDecimal(control.concision ?? 0)}`,
+    );
+  }
 
   if (conteo.noMedidos > 0) {
     partes.push(`${SANGRIA}No medidos   ${conteo.noMedidos}          (${porMotivo(conteo)})`);
@@ -252,7 +286,9 @@ export function codigoDeSalida(
 
   if (contra === null) return 0;
 
-  const { naturalidad, concision } = conteo.puntajes;
+  // El lado del modelo cuando la corrida lo tiene (R23): es lo que el cliente
+  // leería, y es lo único que un prompt puede cambiar.
+  const { naturalidad, concision } = elLadoQueSeMide(conteo);
   if (naturalidad === null || concision === null) return 2;
   if (contra.naturalidad === null || contra.concision === null) return 2;
 

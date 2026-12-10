@@ -900,11 +900,19 @@ describe('lo que el prompt no dice', () => {
     // `crear_turno` y `buscar_turno_cliente` no existen: el plan las reemplazó
     // por `preparar_turno` + `confirmar_turno` y por `consultar_turno`. El
     // prompt que estaba acá se las pedía al modelo.
+    //
+    // **El tercero se acotó en R23, y vale explicar por qué.** Decía `'mover'`
+    // suelto, que era un proxy del `mover_turno` del borrador, y de paso
+    // prohibía el verbo castellano: el segundo ejemplo del builder (RF-1.2)
+    // dice *"para cancelarlo o moverlo si querés"*, que es prosa y no el nombre
+    // de ninguna función. La regla es *no le pidas al modelo una función que no
+    // existe*, y eso lo sigue cuidando el nombre completo, más el test de
+    // arriba con las ocho de verdad.
     const prompt = promptDeFunes();
 
     expect(prompt).not.toContain('crear_turno');
     expect(prompt).not.toContain('buscar_turno_cliente');
-    expect(prompt).not.toContain('mover');
+    expect(prompt).not.toContain('mover_turno');
   });
 
   it('no quedó ningún hueco del borrador sin completar', () => {
@@ -1371,11 +1379,12 @@ describe('el prompt partido: estático y dinámico (R22)', () => {
     ['el turno ya ofrecido', 'YA LE OFRECISTE'],
   ] as const;
 
-  it('el prompt de hoy son las nueve piezas, en el orden de hoy', () => {
+  it('el prompt de hoy son las diez piezas, en el orden de hoy', () => {
     // La regresión estructural: el envoltorio no agrega, no saca y no reordena.
     // El **orden lo escribe este test** y el contenido de cada pieza lo fijan
-    // los ciento dieciséis tests de arriba; una pieza nueva que el envoltorio
-    // mande sin pasar por ninguno de los dos registros cae acá.
+    // los tests de arriba; una pieza nueva que el envoltorio mande sin pasar por
+    // ninguno de los dos registros cae acá. R23 sumó la quinta estática —los
+    // ejemplos— y por eso este test cambió: de nueve piezas a diez.
     const estaticos = bloquesEstaticos(TODO);
     const dinamicos = bloquesDinamicos(TODO);
     const enElOrdenDeHoy = [
@@ -1385,6 +1394,7 @@ describe('el prompt partido: estático y dinámico (R22)', () => {
       estaticos.servicios,
       estaticos.cancelaciones,
       estaticos.como,
+      estaticos.comoSuena,
       dinamicos.esperando,
       dinamicos.mudando,
       dinamicos.yaSeLeOfrecio,
@@ -1395,7 +1405,7 @@ describe('el prompt partido: estático y dinámico (R22)', () => {
     );
   });
 
-  it('las piezas son cuatro y cinco, y ninguna vacía', () => {
+  it('las piezas son cinco y cinco, y ninguna vacía', () => {
     // Si no, el test de arriba pasaría con la mitad de las piezas en `null`.
     // **Contadas por registro y no sobre la unión**: una pieza que saliera por
     // los dos lados se pisaría al mezclarlos y la cuenta daría nueve igual. No
@@ -1404,7 +1414,7 @@ describe('el prompt partido: estático y dinámico (R22)', () => {
     const estaticos = bloquesEstaticos(TODO);
     const dinamicos = bloquesDinamicos(TODO);
 
-    expect(Object.keys(estaticos)).toHaveLength(4);
+    expect(Object.keys(estaticos)).toHaveLength(5);
     expect(Object.keys(dinamicos)).toHaveLength(5);
     for (const [nombre, pieza] of [...Object.entries(estaticos), ...Object.entries(dinamicos)]) {
       expect(pieza, nombre).not.toBeNull();
@@ -1476,8 +1486,176 @@ describe('el prompt partido: estático y dinámico (R22)', () => {
   });
 
   it('el estático son los cuatro bloques unidos, y nada más', () => {
-    const { persona, servicios, cancelaciones, como } = bloquesEstaticos(TODO);
+    const { persona, servicios, cancelaciones, como, comoSuena } = bloquesEstaticos(TODO);
 
-    expect(elPromptEstatico(TODO)).toBe([persona, servicios, cancelaciones, como].join('\n\n'));
+    expect(elPromptEstatico(TODO)).toBe(
+      [persona, servicios, cancelaciones, como, comoSuena].join('\n\n'),
+    );
+  });
+});
+/**
+ * La persona y los ejemplos (R23, RF-1).
+ *
+ * **Es la parte más frágil de la spec y la spec lo dice**: la 002 tiene escrito
+ * que esta familia de problemas lleva cuatro redacciones del prompt que se
+ * filtraron o no prendieron, y lo único que vuelve legítimo a RF-1 es el juez
+ * (RF-1.6: un renglón nuevo **no cuenta como hecho hasta medirlo**). Estos tests
+ * verifican que el texto **está**, que es lo único que un test gratis puede
+ * verificar; que sirva lo contesta `npm run juez -- --comparar --claude`.
+ *
+ * Los cinco requisitos, uno por grupo de tests: la persona del mostrador
+ * (RF-1.1), los tres ejemplos del builder (RF-1.2), la reacción breve antes del
+ * trámite (RF-1.3), los emojis (RF-1.4, D11) y las preguntas sin fórmula
+ * (RF-1.5).
+ */
+describe('la persona del mostrador (R23, RF-1.1)', () => {
+  const prompt = promptDeFunes();
+
+  it('abre diciendo que atendés el mostrador del local', () => {
+    expect(prompt).toMatch(/atendés el mostrador/i);
+  });
+
+  it('y ya no dice que sos el asistente de WhatsApp de nadie', () => {
+    // RF-1.1 literal: *el rol de quien atiende el mostrador o el teléfono del
+    // local, y no el de un asistente*. La palabra no aparece **en ninguna
+    // parte**, tampoco como prohibición: una lista de lo que no sos es
+    // justamente lo que RF-1.2 manda no hacer.
+    expect(prompt).not.toMatch(/asistente/i);
+    expect(prompt).not.toMatch(/\bbot\b/i);
+  });
+
+  it('el nombre y la dirección siguen saliendo de la fila (RNF-3)', () => {
+    expect(prompt).toContain(FUNES.nombre);
+    expect(prompt).toContain(FUNES.direccion);
+  });
+
+  it('la persona está en el primer bloque, que es el que abre el prompt', () => {
+    expect(prompt.indexOf('mostrador')).toBeLessThan(prompt.indexOf('AHORA'));
+  });
+});
+
+describe('los tres ejemplos del builder (R23, RF-1.2)', () => {
+  const prompt = promptDeFunes();
+
+  /** Textuales de la spec, que los dejó escritos *para que no se pierdan*. */
+  const LOS_TRES = [
+    [
+      'hola tenes lugar hoy?',
+      '¡Buenas! ¿Cómo va? ¿Estabas buscando un corte de pelo o algun otro servicio?',
+    ],
+    [
+      'uy me re colgué, no llego hoy',
+      'No pasa nada, tranqui. Ahí me fijo tu turno para cancelarlo o moverlo si querés.',
+    ],
+    ['genial gracias', '¡De nada! Nos vemos el sábado, cualquier cosa chiflame.'],
+  ] as const;
+
+  it.each(LOS_TRES)('está el de "%s", con su respuesta', (delCliente, laRespuesta) => {
+    expect(prompt).toContain(delCliente);
+    expect(prompt).toContain(laRespuesta);
+  });
+
+  it('enseña con ejemplos y no con una lista de prohibiciones', () => {
+    // RF-1.2. Lo que se verifica es que el bloque **muestre** la respuesta
+    // entera: un *"no suenes a call center"* sin un ejemplo al lado es lo que
+    // ya estaba y lo que no alcanzó.
+    const bloque = bloquesEstaticos({ barberia: FUNES, servicios: SERVICIOS }).comoSuena;
+
+    expect(bloque.split('→')).toHaveLength(LOS_TRES.length + 1);
+  });
+
+  it('avisa que son el tono y no un molde para copiar (T52e)', () => {
+    // La lección medida de T52e: un ejemplo pesa más que la instrucción que
+    // ilustra y el modelo termina buscando esa forma exacta. El renglón que lo
+    // desarma es parte del bloque, no un comentario de este test.
+    expect(prompt).toMatch(/son el tono.*no un molde/is);
+    expect(prompt).toMatch(/no copies/i);
+  });
+
+  it('y aclara que los acentos sí se escriben, aunque el ejemplo no los tenga', () => {
+    // *"algun"* va textual porque la spec lo fijó textual, y el prompt también
+    // dice *español rioplatense*: sin esta aclaración el ejemplo enseñaría a
+    // comerse un acento.
+    expect(prompt).toContain('algun otro servicio');
+    expect(prompt).toMatch(/acentos/i);
+  });
+});
+
+describe('reaccionar a lo que el cliente trajo (R23, RF-1.3)', () => {
+  const prompt = promptDeFunes();
+
+  it('hay un renglón que lo pide, antes del trámite', () => {
+    expect(prompt).toMatch(/antes de ir al trámite/i);
+  });
+
+  it('y lo acota: pocas palabras y una sola frase', () => {
+    // RF-1.3 literal: *sin romper lo que ya está fijado*, o sea frases cortas
+    // (001, RNF-4) y una sola pregunta por mensaje.
+    expect(prompt).toMatch(/pocas palabras/i);
+  });
+
+  it('lo que ya estaba sigue en pie: de a una cosa por mensaje', () => {
+    expect(prompt).toMatch(/de a una cosa por mensaje/i);
+  });
+});
+
+describe('los emojis (R23, RF-1.4, D11)', () => {
+  const prompt = promptDeFunes();
+
+  it('se permiten de a uno, en el saludo o el cierre', () => {
+    expect(prompt).toMatch(/emoji/i);
+    expect(prompt).toMatch(/de a uno/i);
+  });
+
+  it('y ninguno en un mensaje que informe un cargo', () => {
+    expect(prompt).toMatch(/cargo[^]*?ninguno/i);
+  });
+
+  it('la regla vive en el prompt y no en el guardia (D11)', () => {
+    // D11: el emoji es tono y no fidelidad. Lo que este test fija es **dónde**
+    // está la regla; que el modelo la respete lo mide el juez como parte de
+    // naturalidad, y por RF-1.6 no cuenta hasta eso.
+    expect(elPromptEstatico({ barberia: FUNES, servicios: SERVICIOS })).toMatch(/emoji/i);
+  });
+});
+
+describe('las preguntas sin fórmula (R23, RF-1.5)', () => {
+  const prompt = promptDeFunes();
+
+  it('trae las dos preguntas que la spec puso de ejemplo', () => {
+    expect(prompt).toContain('¿Qué te querés hacer?');
+    expect(prompt).toContain('¿Venís por corte, barba o los dos?');
+  });
+
+  it('y no trae la fórmula que no se quiere, para no enseñarla (T52e)', () => {
+    // RF-1.5 la nombra como el contraejemplo. Escribirla en el prompt para
+    // decir que no se use es la forma más rápida de que el modelo la use: la
+    // lección de T52e otra vez.
+    expect(prompt).not.toContain('¿Para qué servicio es el turno?');
+  });
+
+  it('dice por qué, que es lo que hace que un renglón prenda (T51c)', () => {
+    expect(prompt).toMatch(/formulario/i);
+  });
+});
+
+describe('todo lo de RF-1 viaja a las dos vueltas (R23)', () => {
+  /**
+   * Lo nuevo entra en el bloque **estático**, y eso no es prolijidad: la
+   * segunda vuelta manda el mismo prompt que la primera (`elPromptDeLaVuelta`,
+   * R20), así que la persona y los ejemplos llegan a la vuelta que **escribe**
+   * el mensaje sin que haya que repetirlos en la instrucción del redactor. Si
+   * esto cayera del lado dinámico, además, el caché de R25 no lo alcanzaría.
+   */
+  const LO_DE_RF_1 = [
+    ['la persona (RF-1.1)', 'mostrador'],
+    ['los ejemplos (RF-1.2)', 'chiflame'],
+    ['la reacción breve (RF-1.3)', 'Antes de ir al trámite'],
+    ['los emojis (RF-1.4)', 'emoji'],
+    ['las preguntas (RF-1.5)', '¿Qué te querés hacer?'],
+  ] as const;
+
+  it.each(LO_DE_RF_1)('%s está en el bloque estático', (_que, texto) => {
+    expect(elPromptEstatico({ barberia: FUNES, servicios: SERVICIOS })).toContain(texto);
   });
 });

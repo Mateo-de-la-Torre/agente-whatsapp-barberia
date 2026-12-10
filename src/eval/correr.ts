@@ -300,3 +300,21 @@ export function contandoTokens(real: MensajesDeClaude): {
     total: () => ({ ...total }),
   };
 }
+
+/**
+ * Los tokens de dos clientes, sumados.
+ *
+ * Desde que el ciclo tiene dos vueltas, un mensaje cuesta **dos** llamadas y
+ * cada una va por su cliente del SDK —presupuestos distintos, R18—. Mostrar
+ * solo la primera escondería justo el número que falta medir (R24). Vive acá,
+ * al lado de `contandoTokens`, porque la usan el simulador y el juez: cuando
+ * era privada del simulador, el juez tuvo que copiarla.
+ */
+export function sumarUsos(primera: UsoDeTokens, segunda: UsoDeTokens): UsoDeTokens {
+  return {
+    entrada: primera.entrada + segunda.entrada,
+    salida: primera.salida + segunda.salida,
+    cacheEscrito: primera.cacheEscrito + segunda.cacheEscrito,
+    cacheLeido: primera.cacheLeido + segunda.cacheLeido,
+  };
+}
