@@ -263,9 +263,9 @@ describe('datosDeLaSalida: los valores renderizados', () => {
     );
 
     expect(datos?.horarios).toEqual([
-      { fecha: '2026-11-21', hora: '16:00', dia: 'hoy' },
-      { fecha: '2026-11-22', hora: '10:00', dia: 'mañana' },
-      { fecha: '2026-11-24', hora: '11:00', dia: 'el martes' },
+      { fecha: '2026-11-21', hora: '16:00', dia: 'hoy', diaConNumero: 'el sábado 21' },
+      { fecha: '2026-11-22', hora: '10:00', dia: 'mañana', diaConNumero: 'el domingo 22' },
+      { fecha: '2026-11-24', hora: '11:00', dia: 'el martes', diaConNumero: 'el martes 24' },
     ]);
   });
 
@@ -284,7 +284,12 @@ describe('datosDeLaSalida: los valores renderizados', () => {
       EL_SABADO,
     );
 
-    expect(datos?.alternativa).toEqual({ fecha: '2026-11-24', hora: '18:40', dia: 'el martes' });
+    expect(datos?.alternativa).toEqual({
+      fecha: '2026-11-24',
+      hora: '18:40',
+      dia: 'el martes',
+      diaConNumero: 'el martes 24',
+    });
   });
 
   it('la última fecha que se puede pedir lleva la suya', () => {
@@ -512,8 +517,8 @@ describe('datosDeLaSalida: las otras funciones que dicen una fecha', () => {
     );
 
     expect(datos?.horarios).toEqual([
-      { fecha: '2026-11-21', dia: 'hoy', hora: '09:20' },
-      { fecha: '2026-11-21', dia: 'hoy', hora: '10:00' },
+      { fecha: '2026-11-21', dia: 'hoy', diaConNumero: 'el sábado 21', hora: '09:20' },
+      { fecha: '2026-11-21', dia: 'hoy', diaConNumero: 'el sábado 21', hora: '10:00' },
     ]);
     expect(datos?.servicio?.nombre).toBe('Corte de pelo');
   });
@@ -584,7 +589,12 @@ describe('datosDeLaSalida: las otras funciones que dicen una fecha', () => {
     );
 
     expect(datos?.pedida).toBe('09:30');
-    expect(datos?.alternativa).toEqual({ fecha: '2026-11-21', dia: 'hoy', hora: '09:20' });
+    expect(datos?.alternativa).toEqual({
+      fecha: '2026-11-21',
+      dia: 'hoy',
+      diaConNumero: 'el sábado 21',
+      hora: '09:20',
+    });
   });
 
   it('el último día que se puede pedir, que el texto dice', () => {

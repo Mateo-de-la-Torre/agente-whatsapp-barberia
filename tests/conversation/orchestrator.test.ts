@@ -415,6 +415,7 @@ describe('orchestrator.ts', () => {
           turno: {
             fecha: '2026-11-21',
             dia: 'hoy',
+            diaConNumero: 'el sábado 21',
             hora: '09:20',
             servicio: 'Corte de pelo',
             precio: 17000,
@@ -439,6 +440,7 @@ describe('orchestrator.ts', () => {
           // Los tres que R9 agregó: el valor renderizado al lado del número,
           // que es lo que vuelve verificable un "$17.000" del texto (DT-4).
           dia: 'hoy',
+          diaConNumero: 'el sábado 21',
           hora: '09:20',
           servicio: 'Corte de pelo',
           precio: 17000,
@@ -1949,8 +1951,8 @@ const HECHOS_DEL_VIERNES: DatosDeLaLlamada = {
     duracionTexto: '40 min',
   },
   horarios: [
-    { fecha: '2027-05-07', dia: 'el viernes', hora: '16:00' },
-    { fecha: '2027-05-07', dia: 'el viernes', hora: '16:40' },
+    { fecha: '2027-05-07', dia: 'el viernes', diaConNumero: 'el viernes 7', hora: '16:00' },
+    { fecha: '2027-05-07', dia: 'el viernes', diaConNumero: 'el viernes 7', hora: '16:40' },
   ],
   escrituraConfirmada: false,
 };

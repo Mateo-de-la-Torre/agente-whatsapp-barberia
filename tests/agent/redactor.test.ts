@@ -51,8 +51,8 @@ const HECHOS: DatosDeLaLlamada = {
     duracionTexto: '40 min',
   },
   horarios: [
-    { fecha: '2026-12-11', dia: 'el viernes', hora: '16:00' },
-    { fecha: '2026-12-11', dia: 'el viernes', hora: '16:40' },
+    { fecha: '2026-12-11', dia: 'el viernes', diaConNumero: 'el viernes 11', hora: '16:00' },
+    { fecha: '2026-12-11', dia: 'el viernes', diaConNumero: 'el viernes 11', hora: '16:40' },
   ],
   pedida: '16:00',
   pedidaEstaLibre: true,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  diaConNumeroEnPalabras,
   diaEnPalabras,
   duracionTexto,
   enPesos,
@@ -132,6 +133,51 @@ describe('porcentajeTexto y la política, que escriben lo mismo por caminos dist
     });
 
     expect(texto).toContain(`el ${porcentajeTexto(80)} del servicio`);
+  });
+});
+
+/**
+ * **La segunda forma del dia** (R27, D16).
+ *
+ * `diaEnPalabras` elige: dice "manana" cuando alcanza y "el sábado 28" cuando
+ * el nombre solo ya no ubica. Esta no elige: **siempre** pone el numero. Los
+ * hechos llevan las dos, y por eso un borrador que escribe el numero -correcto,
+ * sacado del reloj que el prompt le da- queda respaldado sin que el guardia
+ * tenga que perdonarle nada.
+ */
+describe('diaConNumeroEnPalabras (R27)', () => {
+  it('hoy tambien lleva su nombre y su numero', () => {
+    expect(diaConNumeroEnPalabras('2026-11-21', SABADO)).toBe('el sábado 21');
+  });
+
+  it('y manana, que es el caso que R24 midio', () => {
+    // Los hechos decian `dia: "manana"` y el borrador escribio "el viernes":
+    // correcto, sin respaldo, descartado. Esta es la forma que lo respalda.
+    expect(diaConNumeroEnPalabras('2026-11-22', SABADO)).toBe('el domingo 22');
+  });
+
+  it('dentro de la semana, donde la forma corta no dice el numero', () => {
+    expect(diaEnPalabras('2026-11-24', SABADO)).toBe('el martes');
+    expect(diaConNumeroEnPalabras('2026-11-24', SABADO)).toBe('el martes 24');
+  });
+
+  it('y cuando la forma corta ya lleva el numero, las dos dicen lo mismo', () => {
+    // No es casualidad: las dos salen de la misma linea. Si alguna vez dejan de
+    // coincidir, el respaldo tendria dos dias distintos para la misma fecha.
+    expect(diaConNumeroEnPalabras('2026-11-28', SABADO)).toBe(diaEnPalabras('2026-11-28', SABADO));
+    expect(diaConNumeroEnPalabras('2026-11-19', SABADO)).toBe(diaEnPalabras('2026-11-19', SABADO));
+  });
+
+  it('el dia se cuenta en la zona del barbero y no en UTC', () => {
+    const casiMedianoche = { ahora: new Date('2026-11-22T02:00:00.000Z'), zonaHoraria: CORDOBA };
+
+    expect(diaConNumeroEnPalabras('2026-11-21', casiMedianoche)).toBe('el sábado 21');
+  });
+
+  it('no deja de ser pura: el mismo par de argumentos da el mismo texto', () => {
+    expect(diaConNumeroEnPalabras('2026-11-24', SABADO)).toBe(
+      diaConNumeroEnPalabras('2026-11-24', SABADO),
+    );
   });
 });
 

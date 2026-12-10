@@ -221,10 +221,12 @@ const LO_QUE_MUESTRA: Record<keyof DatosDeLaLlamada, QueMuestra> = {
       : [
           hechos.turno.hora,
           hechos.turno.dia,
+          hechos.turno.diaConNumero,
           hechos.turno.precioEnPesos,
           hechos.turno.duracionTexto,
         ],
-  horarios: (hechos) => (hechos.horarios ?? []).flatMap((hora) => [hora.hora, hora.dia]),
+  horarios: (hechos) =>
+    (hechos.horarios ?? []).flatMap((hora) => [hora.hora, hora.dia, hora.diaConNumero]),
   // Los dos de D10. El cero también viaja, así que "$0" queda respaldado.
   penalidad: (hechos) =>
     hechos.penalidad === undefined
@@ -234,7 +236,9 @@ const LO_QUE_MUESTRA: Record<keyof DatosDeLaLlamada, QueMuestra> = {
   // tiene (T52d), así que tiene que poder respaldarla.
   pedida: (hechos) => (hechos.pedida === undefined ? [] : [hechos.pedida]),
   alternativa: (hechos) =>
-    hechos.alternativa === undefined ? [] : [hechos.alternativa.hora, hechos.alternativa.dia],
+    hechos.alternativa === undefined
+      ? []
+      : [hechos.alternativa.hora, hechos.alternativa.dia, hechos.alternativa.diaConNumero],
   // Los tres indicadores son booleanos: no hay cifra que mostrar.
   escrituraConfirmada: () => [],
   pedidaEstaLibre: () => [],
@@ -243,6 +247,8 @@ const LO_QUE_MUESTRA: Record<keyof DatosDeLaLlamada, QueMuestra> = {
   // lado— así que no respalda nada.
   ultimaFecha: () => [],
   ultimaFechaDia: (hechos) => (hechos.ultimaFechaDia === undefined ? [] : [hechos.ultimaFechaDia]),
+  ultimaFechaDiaConNumero: (hechos) =>
+    hechos.ultimaFechaDiaConNumero === undefined ? [] : [hechos.ultimaFechaDiaConNumero],
 };
 
 function respaldo(hechos: DatosDeLaLlamada | undefined): Set<string> {

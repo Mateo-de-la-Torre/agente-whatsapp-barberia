@@ -3,7 +3,11 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { componer, textoPedirCuando, type SalidaDeUnEjecutor } from '../../src/messages/compose';
-import { datosDelAtajo, type DatosDeLaLlamada } from '../../src/messages/datos-de-la-salida';
+import {
+  datosDeLaSalida,
+  datosDelAtajo,
+  type DatosDeLaLlamada,
+} from '../../src/messages/datos-de-la-salida';
 import { afirmaciones, fidelidad, type VeredictoDeFidelidad } from '../../src/messages/fidelidad';
 import { esDeterminista } from '../../src/messages/linea';
 import { esquemaDelRegistro, type GuardiaDeFidelidad } from '../../src/eval/juez';
@@ -544,5 +548,107 @@ describe('el puerto de fidelidad de la corrida del juez', () => {
       veredicto: 'falla',
       sinRespaldo: ['precio:17000'],
     });
+  });
+});
+
+/**
+ * **La cuarta poblacion: los descartes medidos en conversaciones de verdad**
+ * (R27, D16).
+ *
+ * Las tres de arriba son moldes, y los moldes **no pueden** exponer este falso
+ * positivo: el molde escribe el dia con la misma funcion que lo pone en los
+ * hechos, asi que siempre coincide. El que no coincide es el **borrador del
+ * modelo**, que escribe el dia como lo diria una persona y saca el numero del
+ * reloj que el prompt le da.
+ *
+ * Esta poblacion son los ocho descartes que R24 y R25 midieron sobre tres
+ * conversaciones de verdad, de los cuales **cuatro** fueron de esta clase: los
+ * hechos decian `dia: "manana"` y el borrador escribio *"el viernes"*. Los
+ * textos son los del registro, no inventados para esta prueba.
+ *
+ * Lo que mide: **cuantos de esos cuatro pasan ahora**. Es el numero de R27.
+ */
+describe('los descartes medidos en conversaciones de verdad (R27)', () => {
+  const VIERNES_11 = {
+    ahora: new Date('2026-12-10T18:00:00.000Z'),
+    zonaHoraria: 'America/Argentina/Cordoba',
+    yaHuboOferta: false,
+  };
+
+  const hechosDeLaPropuesta = (): DatosDeLaLlamada => {
+    const hechos = datosDeLaSalida(
+      {
+        funcion: 'consultar_turno',
+        resultado: 'TURNO_ACTIVO',
+        turno: {
+          fecha: '2026-12-11',
+          hora: '16:00',
+          servicio: { nombre: 'Corte de pelo + barba', precio: 19000, duracionMin: 40 },
+        },
+      } as unknown as SalidaDeUnEjecutor,
+      VIERNES_11,
+    );
+
+    if (hechos === undefined) throw new Error('la salida tenia que traer hechos');
+
+    return hechos;
+  };
+
+  /** Lo que los hechos decian, y lo que el borrador escribio. R24 y R25. */
+  const LOS_CUATRO = [
+    'Tu turno es el viernes a las 16:00.',
+    'Te espero el viernes 11 a las 16:00.',
+    'Listo, el viernes 11 de diciembre a las 16:00.',
+    'Dale, el viernes a las 16:00 queda tomado.',
+  ];
+
+  it('los hechos siguen diciendo "manana", que es lo que el cliente lee', () => {
+    // El campo nuevo **no** cambia el texto: la forma corta es la que el molde
+    // y el modelo escriben, y sigue siendo la primera.
+    expect(hechosDeLaPropuesta().turno?.dia).toBe('mañana');
+    expect(hechosDeLaPropuesta().turno?.diaConNumero).toBe('el viernes 11');
+  });
+
+  it('los cuatro pasan: cuatro de cuatro, contra cero de cuatro antes de R27', () => {
+    const hechos = hechosDeLaPropuesta();
+    const pasan = LOS_CUATRO.filter((texto) => fidelidad(texto, hechos).veredicto === 'ok');
+
+    expect(pasan).toHaveLength(LOS_CUATRO.length);
+  });
+
+  it('y afirman cifras: el cuatro de cuatro no sale de no mirar nada', () => {
+    // El mismo cuidado que las otras tres poblaciones. Cada uno de los cuatro
+    // afirma por lo menos el dia y la hora.
+    for (const texto of LOS_CUATRO) {
+      expect(afirmaciones(texto).size).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('sin el campo nuevo los cuatro se rechazaban, y por el dia', () => {
+    // La prueba de que el campo es lo que los arregla y no otra cosa: con los
+    // mismos hechos menos `diaConNumero`, los cuatro vuelven a caer.
+    const hechos = hechosDeLaPropuesta();
+    const sinElCampo = {
+      ...hechos,
+      turno: hechos.turno === undefined ? undefined : { ...hechos.turno, diaConNumero: 'mañana' },
+    } as DatosDeLaLlamada;
+
+    const caidos = LOS_CUATRO.map((texto) => fidelidad(texto, sinElCampo)).filter(
+      (veredicto) => veredicto.veredicto === 'falla',
+    );
+
+    expect(caidos).toHaveLength(LOS_CUATRO.length);
+    for (const caido of caidos) {
+      expect(caido.sinRespaldo.some((clave) => clave.startsWith('dia:'))).toBe(true);
+    }
+  });
+
+  it('el numero sigue verificandose: un viernes que no es el del turno no pasa', () => {
+    // Lo que D16 no quiso perder. Si R27 hubiera aflojado la comparacion, este
+    // texto -mismo dia de la semana, numero falso- pasaria.
+    const veredicto = fidelidad('Te espero el viernes 18 a las 16:00.', hechosDeLaPropuesta());
+
+    expect(veredicto.veredicto).toBe('falla');
+    expect(veredicto.sinRespaldo).toContain('dia:viernes 18');
   });
 });

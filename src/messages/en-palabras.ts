@@ -121,9 +121,39 @@ export function diaEnPalabras(fecha: Fecha, instante: ElInstante): string {
 
   // Pasada, o tan lejos que el nombre del día solo ya no la ubica. `fechasEntre`
   // devuelve vacío cuando el final quedó atrás, y de ahí sale el -1.
-  if (dias < 0 || dias >= DIAS_HASTA_AMBIGUO) {
-    return `el ${nombre} ${Number(fecha.slice(8, 10))}`;
-  }
+  if (dias < 0 || dias >= DIAS_HASTA_AMBIGUO) return conNumero(nombre, fecha);
 
   return `el ${nombre}`;
+}
+
+/**
+ * El mismo día, **siempre con su número**: *“el martes 24”* (R27, D16).
+ *
+ * No reemplaza a `diaEnPalabras`: viaja **al lado** de ella en los hechos. El
+ * motivo es una medición. R23 vio el primer falso positivo del lado del
+ * modelo: los hechos traían la forma corta —`dia: “el martes”`— y el borrador
+ * escribió *“el martes 24”*, con el número bien sacado del reloj que el prompt
+ * le da. Correcto, sin respaldo, descartado. R24 lo volvió a ver cuatro veces
+ * sobre conversaciones de verdad, ahora con `dia: “mañana”` y el borrador
+ * escribiendo *“el viernes”*: la mitad de todos los descartes medidos.
+ *
+ * La salida no es aflojarle la comparación al guardia —ignorarle el número a un
+ * nombre de día haría pasar un *“el martes 31”*, que es un dato falso— sino
+ * **darle el número como hecho**, para que quede verificado y no perdonado.
+ *
+ * Que las dos formas salgan de la misma línea —`conNumero`— no es ahorro de
+ * código: si derivaran, el respaldo tendría dos días distintos para la misma
+ * fecha y el guardia aprobaría uno de los dos textos equivocados.
+ */
+export function diaConNumeroEnPalabras(fecha: Fecha, instante: ElInstante): string {
+  // El mediodía, por el mismo motivo que arriba: ninguna zona salta el horario
+  // de verano a esa hora, así que la fecha no se corre al día siguiente.
+  const alMediodia = aUtc(fecha, '12:00', instante.zonaHoraria);
+  const diaSemana = aLocal(alMediodia, instante.zonaHoraria).diaSemana;
+
+  return conNumero(DIAS[diaSemana] ?? fecha, fecha);
+}
+
+function conNumero(nombre: string, fecha: Fecha): string {
+  return `el ${nombre} ${Number(fecha.slice(8, 10))}`;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { afirmaciones, fidelidad } from '../../src/messages/fidelidad';
 import { componer, type SalidaDeUnEjecutor } from '../../src/messages/compose';
-import type { DatosDeLaLlamada } from '../../src/messages/datos-de-la-salida';
+import { datosDeLaSalida, type DatosDeLaLlamada } from '../../src/messages/datos-de-la-salida';
 import { esDeterminista } from '../../src/messages/linea';
 import { CANTIDAD_DE_SITUACIONES, moldeDeHoy, SITUACIONES } from '../../src/eval/situaciones';
 import type { Fidelidad } from '../../src/eval/juez';
@@ -50,7 +50,12 @@ const CORTE = {
 };
 
 /** Una hora ofrecida. El `dia` es el que `diaEnPalabras` escribe, con artículo. */
-const EL_MARTES = { fecha: '2026-11-24', dia: 'el martes', hora: '11:00' };
+const EL_MARTES = {
+  fecha: '2026-11-24',
+  dia: 'el martes',
+  diaConNumero: 'el martes 24',
+  hora: '11:00',
+};
 
 const TURNO = {
   ...EL_MARTES,
@@ -424,5 +429,102 @@ describe('el contrato con el juez (R5, R17)', () => {
 
     expect(paraElJuez.veredicto).toBe('ok');
     expect(paraElJuez.sinRespaldo).toEqual([]);
+  });
+});
+
+/**
+ * **El dia con su numero** (R27, D16, RF-3.2).
+ *
+ * R23 midio el primer falso positivo del lado del modelo: los hechos traian la
+ * forma corta -`dia: "el martes"`- y el borrador escribio "el martes 24", con
+ * el numero bien sacado del reloj que el prompt le da. Correcto, sin respaldo,
+ * descartado.
+ *
+ * La salida **no** fue aflojar la comparacion. Estos dos tests son el por que:
+ * el primero tiene que pasar y el segundo tiene que fallar, y cualquier arreglo
+ * que ignore el numero hace pasar los dos.
+ *
+ * Los hechos de estos tests **no estan escritos a mano**: salen de
+ * `datosDeLaSalida` sobre una salida de ejecutor, asi que lo que se prueba es la
+ * cadena entera -el renderizador, la lista blanca y el guardia- y no un fixture
+ * que yo haya armado para que diera verde.
+ */
+describe('el dia con su numero es un hecho (R27, D16)', () => {
+  const MARTES_24 = {
+    ahora: new Date('2026-11-21T15:00:00.000Z'),
+    zonaHoraria: 'America/Argentina/Cordoba',
+    yaHuboOferta: false,
+  };
+
+  const hechosDelTurno = (): DatosDeLaLlamada => {
+    const hechos = datosDeLaSalida(
+      {
+        funcion: 'consultar_turno',
+        resultado: 'TURNO_ACTIVO',
+        turno: {
+          fecha: '2026-11-24',
+          hora: '16:00',
+          servicio: { nombre: 'Corte de pelo', precio: 12000, duracionMin: 40 },
+        },
+      } as unknown as SalidaDeUnEjecutor,
+      MARTES_24,
+    );
+
+    if (hechos === undefined) throw new Error('la salida tenia que traer hechos');
+
+    return hechos;
+  };
+
+  it('los hechos traen las dos formas del dia, y la corta no lleva numero', () => {
+    const hechos = hechosDelTurno();
+
+    expect(hechos.turno?.dia).toBe('el martes');
+    expect(hechos.turno?.diaConNumero).toBe('el martes 24');
+  });
+
+  it('un borrador que dice "el martes 24" con el turno del martes 24 PASA', () => {
+    const veredicto = fidelidad('Te espero el martes 24 a las 16:00.', hechosDelTurno());
+
+    expect(veredicto.veredicto).toBe('ok');
+    expect(veredicto.sinRespaldo).toEqual([]);
+  });
+
+  it('y uno que dice "el martes 31" NO pasa: el numero queda verificado, no perdonado', () => {
+    const veredicto = fidelidad('Te espero el martes 31 a las 16:00.', hechosDelTurno());
+
+    expect(veredicto.veredicto).toBe('falla');
+    expect(veredicto.sinRespaldo).toContain('dia:martes 31');
+  });
+
+  it('la forma corta sigue pasando: agregar un hecho no le quita respaldo a nada', () => {
+    expect(fidelidad('Te espero el martes a las 16:00.', hechosDelTurno()).veredicto).toBe('ok');
+  });
+
+  it('y un dia distinto sigue sin pasar, con numero o sin el', () => {
+    expect(fidelidad('Te espero el jueves a las 16:00.', hechosDelTurno()).veredicto).toBe('falla');
+    expect(fidelidad('Te espero el jueves 26 a las 16:00.', hechosDelTurno()).veredicto).toBe(
+      'falla',
+    );
+  });
+
+  it('el (?!\\s*:) sigue en pie: el 16 de "el martes 16:00" no es un dia', () => {
+    // Es la trampa que la nota de R27 manda no tocar. Si el 16 se leyera como
+    // numero de dia, este texto -correcto- se rechazaria.
+    expect(fidelidad('Te espero el martes 16:00.', hechosDelTurno()).veredicto).toBe('ok');
+  });
+
+  it('las horas ofrecidas y la alternativa tambien llevan las dos formas', () => {
+    const hechos = datosDeLaSalida(
+      {
+        funcion: 'buscar_disponibilidad',
+        resultado: 'OK',
+        horarios: [{ fecha: '2026-11-24', hora: '16:00' }],
+      } as unknown as SalidaDeUnEjecutor,
+      MARTES_24,
+    );
+
+    expect(hechos?.horarios?.[0]?.dia).toBe('el martes');
+    expect(hechos?.horarios?.[0]?.diaConNumero).toBe('el martes 24');
+    expect(fidelidad('Tengo el martes 24 a las 16:00.', hechos).veredicto).toBe('ok');
   });
 });

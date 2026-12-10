@@ -14,6 +14,7 @@ import type { SalidaCancelarTurno } from '../agent/executors/cancelar-turno';
 import type { SalidaDerivar } from '../agent/executors/derivar';
 import type { Penalidad } from '../domain/policy';
 import {
+  diaConNumeroEnPalabras,
   diaEnPalabras,
   duracionTexto,
   enPesos,
@@ -127,6 +128,13 @@ export interface HoraDeLosDatos {
   fecha: string;
   /** RF-2.3: el día en palabras, que es como el texto lo escribe. */
   dia: string;
+  /**
+   * El mismo día con su número (R27, D16). **Requerido y no opcional**: un
+   * día que viaje sin él deja al guardia rechazando un *“el martes 24”*
+   * correcto, y de los dos campos este es el que nadie se va a acordar de
+   * llenar. Que el compilador lo pida es más barato que medirlo nunca.
+   */
+  diaConNumero: string;
   hora: string;
 }
 
@@ -256,6 +264,8 @@ export type DatosDeLaLlamada = {
    * necesitaba su propio nombre.
    */
   ultimaFechaDia?: string;
+  /** Y con su número, por lo mismo que `diaConNumero` (R27). */
+  ultimaFechaDiaConNumero?: string;
 };
 
 /**
@@ -389,6 +399,7 @@ export function datosDeLaSalida(
   if (typeof mirable.ultimaFecha === 'string') {
     datos.ultimaFecha = mirable.ultimaFecha;
     datos.ultimaFechaDia = diaEnPalabras(mirable.ultimaFecha, instante);
+    datos.ultimaFechaDiaConNumero = diaConNumeroEnPalabras(mirable.ultimaFecha, instante);
   }
 
   // Un objeto vacío sería pagar tokens por nada: hay códigos cuyo texto no
@@ -458,6 +469,7 @@ function laHora(horario: HorarioOfrecido, instante: ElInstante): HoraDeLosDatos 
   return {
     fecha: horario.fecha,
     dia: diaEnPalabras(horario.fecha, instante),
+    diaConNumero: diaConNumeroEnPalabras(horario.fecha, instante),
     hora: horario.hora,
   };
 }
@@ -516,6 +528,7 @@ function comoTurno(valor: unknown, instante: ElInstante): TurnoDeLosDatos | unde
   const turno: TurnoDeLosDatos = {
     fecha: crudo.fecha,
     dia: diaEnPalabras(crudo.fecha, instante),
+    diaConNumero: diaConNumeroEnPalabras(crudo.fecha, instante),
     hora: crudo.hora,
     servicio: servicio.nombre,
     precio: servicio.precio,
