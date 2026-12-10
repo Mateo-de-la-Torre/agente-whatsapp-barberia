@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 import { crearClienteDelSdk, REINTENTOS_DE_LA_REDACCION } from '../agent/claude.client';
 import { fidelidad } from '../messages/fidelidad';
 import { leerEnvClaude } from '../config/env.claude';
-import { contandoTokens, sumarUsos, type UsoDeTokens } from './correr';
+import { contandoTokens } from './correr';
 import {
   comoLineaBase,
   contarVeredictos,
@@ -32,6 +32,7 @@ import {
   encabezado,
   formatearReporteDelJuez,
   lineaDeProgreso,
+  type GastoDeLaCorrida,
 } from './juez.reporte';
 import { SITUACIONES, type SituacionMedida } from './situaciones';
 
@@ -83,7 +84,7 @@ async function main(): Promise<void> {
 
   const armado = opciones.claude ? elJuezDeVerdad() : elManiqui();
   if (armado === null) return;
-  const { puertos, redactar, modeloQueRedacto, tokens } = armado;
+  const { puertos, redactar, modeloQueRedacto, gasto } = armado;
 
   const humano = !opciones.json;
   if (humano) {
@@ -128,12 +129,7 @@ async function main(): Promise<void> {
 
   if (humano) {
     console.log('');
-    console.log(
-      formatearReporteDelJuez(registros, contra, {
-        tokens: tokens(),
-        modelo: puertos.modeloQueJuzgo,
-      }),
-    );
+    console.log(formatearReporteDelJuez(registros, contra, gasto()));
   } else {
     for (const registro of registros) console.log(JSON.stringify(registro));
   }
@@ -173,10 +169,9 @@ interface ElJuezArmado {
   /** La segunda vuelta. Con el maniquí devuelve el molde y no gasta nada. */
   redactar: RedaccionDelCorpus;
   modeloQueRedacto: string | null;
-  tokens: () => UsoDeTokens;
+  /** Un renglón por modelo: la corrida paga dos y a precios distintos (R24). */
+  gasto: () => GastoDeLaCorrida;
 }
-
-const SIN_GASTO: UsoDeTokens = { entrada: 0, salida: 0, cacheEscrito: 0, cacheLeido: 0 };
 
 function elManiqui(): ElJuezArmado {
   return {
@@ -187,7 +182,9 @@ function elManiqui(): ElJuezArmado {
     // lados—, y un texto inventado acá se leería como una medición.
     redactar: async (_situacion, molde) => molde.texto,
     modeloQueRedacto: null,
-    tokens: () => ({ ...SIN_GASTO }),
+    // Vacío y no un cero: con el maniquí no hay sección de costo, porque un
+    // `US$ 0,0000` se lee como una medición y acá no se midió nada.
+    gasto: () => [],
   };
 }
 
@@ -241,7 +238,13 @@ function elJuezDeVerdad(): ElJuezArmado | null {
     },
     redactar: crearRedaccionDelCorpus({ mensajes: medidoDeLaRedaccion.mensajes, modelo }),
     modeloQueRedacto: modelo,
-    tokens: () => sumarUsos(medido.total(), medidoDeLaRedaccion.total()),
+    // Separados y no sumados: son dos modelos y dos precios. Sumarlos y
+    // cobrarlos al del juez es lo que hizo la corrida de R23, y el número que
+    // imprimió estaba mal.
+    gasto: () => [
+      { rol: 'redacción', modelo, tokens: medidoDeLaRedaccion.total() },
+      { rol: 'juez', modelo: modeloJuez, tokens: medido.total() },
+    ],
   };
 }
 

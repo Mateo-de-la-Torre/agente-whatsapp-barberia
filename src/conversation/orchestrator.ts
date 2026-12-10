@@ -216,10 +216,45 @@ export interface PuertosDelCiclo {
  */
 export const TECHO_DE_CARACTERES_DE_LA_REDACCION = 350;
 
+/**
+ * Qué pasó con el borrador (RF-7.3). Es la otra mitad de la pregunta: no solo
+ * cuánto tardó la segunda vuelta, sino cuántas veces se pagó una llamada que
+ * terminó saliendo el molde igual. R20 cerró dejando eso “solo en los avisos del
+ * log” y R23 lo midió de costado —dos borradores descartados de cada cuatro con
+ * haiku—: tiene que ser una columna y no el hallazgo de una corrida.
+ *
+ * `determinista` no es un fracaso: es la línea no mandándole al modelo un
+ * mensaje que escribe el código (RF-2.1), y es la plata que la spec **no**
+ * gasta.
+ */
+export type SuerteDelBorrador = 'usada' | 'descartada' | 'determinista';
+
+/**
+ * El reparto del tiempo de un ciclo, que es lo que `latenciaMs` sola no puede
+ * contestar: un ciclo de seis segundos puede ser una decisión lenta o una
+ * redacción lenta, y de cuál de las dos fue cuelga RF-7.3 —*si la segunda
+ * vuelta se vuelve el cuello de botella, se saca*—.
+ *
+ * Viaja en el resultado además de quedar en la fila para que el simulador pueda
+ * imprimirlo sin volver a consultar la base: es la única forma de ver el reparto
+ * mientras se conversa. Y es **el mismo objeto** que se escribe en
+ * `EventoAgente`, así que lo que se lee en la consola no puede diferir de lo que
+ * quedó guardado.
+ */
+export interface LatenciasDelCiclo {
+  /** La primera vuelta. `null` si nadie decidió: el corte del mensaje atrasado. */
+  decisionMs: number | null;
+  /** La segunda, solo cuando se le gastó una llamada al modelo. */
+  redaccionMs: number | null;
+  redaccion: SuerteDelBorrador | null;
+  /** El ciclo entero, el mismo número que queda en `latenciaMs`. */
+  cicloMs: number;
+}
+
 export type ResultadoDelCiclo =
   | { tipo: 'administrador' }
   | { tipo: 'derivada' }
-  | { tipo: 'respondido'; texto: string; eventoId: string }
+  | { tipo: 'respondido'; texto: string; eventoId: string; latencias: LatenciasDelCiclo }
   /** `eventoId` en `null` si falló antes de que hubiera conversación. */
   | { tipo: 'error'; eventoId: string | null };
 
@@ -287,11 +322,16 @@ export async function ejecutarCiclo(
   const { telefono, sesionNueva, idRespuesta, ahora, atraso } = entrada;
   const arranque = Date.now();
 
-  // Las tres se leen en el catch, que es el que tiene que poder registrar qué se
-  // estaba haciendo cuando se cayó y decidir si al cliente ya se le contestó.
+  // Las cinco se leen en el catch, que es el que tiene que poder registrar qué
+  // se estaba haciendo cuando se cayó y decidir si al cliente ya se le contestó.
+  // Las dos últimas, además, son lo único que puede decir **dónde** se cayó: un
+  // ciclo que explotó con la decisión ya medida no es el mismo problema que uno
+  // que no llegó al modelo.
   let conversacionId: string | null = null;
   let decision: DecisionDelAgente | null = null;
   let respondido = false;
+  let decisionMs: number | null = null;
+  let redaccion: LoQuePasoConLaRedaccion | null = null;
 
   try {
     const remitente = await clasificarRemitente(db, barberia, telefono);
@@ -347,16 +387,24 @@ export async function ejecutarCiclo(
       respondido = true;
       await agregarDelAgente(clave, texto);
 
+      // Sin vueltas que repartir: acá no decidió nadie y no se redactó nada, y
+      // las tres columnas vacías son justamente lo que distingue este ciclo de
+      // uno que sí le preguntó al modelo.
+      const latencias = latenciasDelCiclo({
+        decisionMs: null,
+        redaccion: null,
+        cicloMs: Date.now() - arranque,
+      });
       const evento = await registrar(db, {
         barberiaId: barberia.id,
         conversacionId: estado.id,
         decision: { tipo: 'respuesta', origen: 'sistema', texto },
         funcion: FUNCION_MENSAJE_ATRASADO,
         resultado: 'ok',
-        arranque,
+        latencias,
       });
 
-      return { tipo: 'respondido', texto, eventoId: evento.id };
+      return { tipo: 'respondido', texto, eventoId: evento.id, latencias };
     }
 
     const { mensajes } = await leerHistorial(clave);
@@ -369,7 +417,15 @@ export async function ejecutarCiclo(
       ahora,
     };
 
-    decision = await agente(contexto);
+    // El reloj va **envuelto en la llamada** y no abierto alrededor: con dos
+    // `Date.now()` sueltos acá, mover el primero una línea más arriba le suma a
+    // la decisión lo que tardaron el historial y la base, y ningún test puede
+    // verlo —la propiedad que se mide es que las dos vueltas quepan adentro del
+    // ciclo, y una decisión inflada la sigue cumpliendo—. Medido: ese mutante
+    // sobrevivió. Así el reloj no tiene dónde crecer.
+    const decidido = await cronometrar(() => agente(contexto));
+    decision = decidido.valor;
+    decisionMs = decidido.ms;
 
     // RF-6.2: si la conversación no avanza, en algún momento la mira una
     // persona. Es el único camino automático de derivación, y se chequea
@@ -405,9 +461,9 @@ export async function ejecutarCiclo(
     // La segunda vuelta de la 007: la línea, la redacción y el guardia, entre
     // `ejecutar` y `enviar`. Si no devuelve nada, sale el molde tal cual, que es
     // lo único que pasaba antes de esta spec.
-    const borrador = await segundaVuelta(puertos.redactar, mensaje, contexto);
+    redaccion = await segundaVuelta(puertos.redactar, mensaje, contexto);
     const paraMandar: MensajeAlCliente =
-      borrador === null ? mensaje : { ...mensaje, texto: borrador };
+      redaccion.fue === 'usada' ? { ...mensaje, texto: redaccion.borrador } : mensaje;
     const { resultado, texto } = paraMandar;
 
     // Primero se contesta y después se registra: lo que no puede faltar es la
@@ -462,15 +518,20 @@ export async function ejecutarCiclo(
     // la vista, y volvería a pedirle que diga cuál quiere.
     if (catalogo !== null) await agregarDelAgente(clave, catalogo);
 
+    const latencias = latenciasDelCiclo({
+      decisionMs,
+      redaccion,
+      cicloMs: Date.now() - arranque,
+    });
     const evento = await registrar(db, {
       barberiaId: barberia.id,
       conversacionId,
       decision,
       resultado,
-      arranque,
+      latencias,
     });
 
-    return { tipo: 'respondido', texto, eventoId: evento.id };
+    return { tipo: 'respondido', texto, eventoId: evento.id, latencias };
   } catch (error) {
     console.error(
       `[orchestrator] falló el ciclo de la conversación ${conversacionId ?? '(todavía sin abrir)'}`,
@@ -496,7 +557,7 @@ export async function ejecutarCiclo(
       conversacionId,
       decision,
       resultado: RESULTADO_ERROR,
-      arranque,
+      latencias: latenciasDelCiclo({ decisionMs, redaccion, cicloMs: Date.now() - arranque }),
     });
 
     return { tipo: 'error', eventoId: evento.id };
@@ -520,9 +581,14 @@ export async function ejecutarCiclo(
 /**
  * La segunda vuelta: línea → redacción → guardia → techo (RF-3.1 a RF-3.3).
  *
- * Devuelve el borrador que va a reemplazar al molde, o `null` para que salga el
- * molde. **Hay cinco formas de devolver `null` y todas son normales**, porque el
- * mensaje correcto ya está compuesto: no hace falta construir nada para caer.
+ * Devuelve **qué pasó**: el borrador que va a reemplazar al molde, o alguna de
+ * las cinco formas de que salga el molde, que son todas normales —el mensaje
+ * correcto ya está compuesto, así que no hace falta construir nada para caer—.
+ *
+ * Hasta R24 devolvía `string | null`, y desde afuera eso no alcanzaba: *no se
+ * intentó* y *se intentó y se descartó* eran el mismo `null`, y son justo los dos
+ * casos que RF-7.3 necesita separar. El `ms` existe solo donde se gastó una
+ * llamada, por la misma razón por la que la columna es opcional.
  *
  * El orden es el del pseudocódigo del plan y no es arbitrario:
  *
@@ -565,20 +631,49 @@ export async function ejecutarCiclo(
  *
  * Las tres propiedades están medidas en `tests/conversation/orchestrator.test.ts`.
  */
+/**
+ * Cuánto tardó **una llamada**, y nada más que ella.
+ *
+ * Existe para que el número no pueda crecer por descuido: lo que se mide es lo
+ * que está adentro del paréntesis, así que no hay forma de que al tiempo de la
+ * decisión se le pegue lo que tardaron la base o el historial. Es el mismo
+ * recurso que las firmas de R13 y R21 —lo que no se recibe no se usa—, aplicado
+ * a un reloj.
+ *
+ * La segunda vuelta se cronometra sola y no con esto: necesita el `ms` también
+ * cuando la llamada **tira**, y eso no cabe en un valor devuelto.
+ */
+async function cronometrar<T>(llamada: () => Promise<T>): Promise<{ valor: T; ms: number }> {
+  const arranque = Date.now();
+  const valor = await llamada();
+
+  return { valor, ms: Date.now() - arranque };
+}
+
+type LoQuePasoConLaRedaccion =
+  | { fue: 'sin_redactor' }
+  | { fue: 'determinista' }
+  | { fue: 'usada'; borrador: string; ms: number }
+  | { fue: 'descartada'; ms: number };
+
 async function segundaVuelta(
   redactar: Redaccion | undefined,
   mensaje: MensajeAlCliente,
   contexto: ContextoDelAgente,
-): Promise<string | null> {
-  if (redactar === undefined) return null;
-  if (esDeterminista(mensaje)) return null;
+): Promise<LoQuePasoConLaRedaccion> {
+  if (redactar === undefined) return { fue: 'sin_redactor' };
+  if (esDeterminista(mensaje)) return { fue: 'determinista' };
 
   // La línea ya garantizó que hay hechos —su término 4 es justamente *"sin
   // hechos no hay nada que redactar"* (RF-4.5)—, así que esto no puede pasar.
   // Está para el tipo, y si alguna vez pasara, sale el molde.
   const hechos = mensaje.datos;
-  if (hechos === undefined) return null;
+  if (hechos === undefined) return { fue: 'determinista' };
 
+  // El reloj arranca acá y no antes: lo de arriba es puro y gratis, y meterlo
+  // adentro de la medición haría que el número diga algo distinto de *cuánto
+  // tarda la llamada al modelo*, que es lo único que se puede sacar.
+  const arranque = Date.now();
   let borrador: string | null;
   try {
     borrador = await redactar({ resultado: mensaje.resultado, hechos }, contexto);
@@ -587,10 +682,13 @@ async function segundaVuelta(
       `[orchestrator] la segunda vuelta falló (${mensaje.resultado}); sale el molde`,
       error,
     );
-    return null;
+    // Descartada y no *no se intentó*: el tiempo se gastó igual, y una redacción
+    // que falla seguido tiene que verse en la columna.
+    return { fue: 'descartada', ms: Date.now() - arranque };
   }
+  const ms = Date.now() - arranque;
 
-  if (borrador === null) return null;
+  if (borrador === null) return { fue: 'descartada', ms };
 
   const veredicto = fidelidad(borrador, hechos);
   if (veredicto.veredicto === 'falla') {
@@ -600,7 +698,7 @@ async function segundaVuelta(
       `[orchestrator] el borrador afirma datos que no están en los hechos ` +
         `(${veredicto.sinRespaldo.join(', ')}); sale el molde`,
     );
-    return null;
+    return { fue: 'descartada', ms };
   }
 
   if (borrador.length > TECHO_DE_CARACTERES_DE_LA_REDACCION) {
@@ -608,10 +706,39 @@ async function segundaVuelta(
       `[orchestrator] el borrador mide ${borrador.length} caracteres y el techo es ` +
         `${TECHO_DE_CARACTERES_DE_LA_REDACCION}; sale el molde`,
     );
-    return null;
+    return { fue: 'descartada', ms };
   }
 
-  return borrador;
+  return { fue: 'usada', borrador, ms };
+}
+
+/**
+ * El reparto, armado en un solo lugar.
+ *
+ * Que lo arme una función y no cada `registrar` es lo que hace que la fila y lo
+ * que se devuelve sean el mismo objeto: si se calcularan dos veces, podrían
+ * diferir, y una medición de latencia que difiere de la guardada no sirve para
+ * decidir nada.
+ */
+function latenciasDelCiclo(datos: {
+  decisionMs: number | null;
+  redaccion: LoQuePasoConLaRedaccion | null;
+  cicloMs: number;
+}): LatenciasDelCiclo {
+  const { redaccion } = datos;
+
+  return {
+    decisionMs: datos.decisionMs,
+    // Solo donde hubo llamada. Un cero acá diría *tardó nada* en vez de *no
+    // hubo*, y es el sentido en el que un promedio de latencia no puede mentir.
+    redaccionMs: redaccion !== null && 'ms' in redaccion ? redaccion.ms : null,
+    // `sin_redactor` se registra vacío a propósito: el despliegue sin segunda
+    // vuelta —y el simulador con el maniquí— es la línea base contra la que se
+    // compara el costo de esta spec, y tiene que quedar distinguible de *se
+    // intentó y no se usó*.
+    redaccion: redaccion === null || redaccion.fue === 'sin_redactor' ? null : redaccion.fue,
+    cicloMs: datos.cicloMs,
+  };
 }
 
 /**
@@ -761,7 +888,7 @@ async function registrar(
     conversacionId: string;
     decision: DecisionDelAgente | null;
     resultado: string;
-    arranque: number;
+    latencias: LatenciasDelCiclo;
     /**
      * El nombre con el que queda registrado, cuando no sale de la decisión.
      * Lo usa el corte del mensaje atrasado, que contesta sin que nadie decida.
@@ -781,7 +908,10 @@ async function registrar(
       // Si todavía no había decisión, el origen es el del maniquí que tampoco
       // llegó a existir: se registra como del modelo, que es quien iba a decidir.
       origen: decision?.origen ?? 'claude',
-      latenciaMs: Date.now() - datos.arranque,
+      latenciaMs: datos.latencias.cicloMs,
+      latenciaDecisionMs: datos.latencias.decisionMs,
+      latenciaRedaccionMs: datos.latencias.redaccionMs,
+      redaccion: datos.latencias.redaccion,
     },
     select: { id: true },
   });

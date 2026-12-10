@@ -27,7 +27,20 @@ const PREFIJO = 'test-simulador-';
 const BARBERIA = `${PREFIJO}brb`;
 const TELEFONO = '543415557001';
 
-const respondido: ResultadoDelCiclo = { tipo: 'respondido', texto: 'listo', eventoId: 'evt-1' };
+/** El reparto de R24 no es asunto de este archivo: viaja y nada más. */
+const LATENCIAS = {
+  decisionMs: 1200,
+  redaccionMs: 800,
+  redaccion: 'usada',
+  cicloMs: 2100,
+} as const;
+
+const respondido: ResultadoDelCiclo = {
+  tipo: 'respondido',
+  texto: 'listo',
+  eventoId: 'evt-1',
+  latencias: LATENCIAS,
+};
 
 function texto(waMessageId: string, cuerpo = 'hola'): MensajeEntranteNormalizado {
   return {

@@ -34,7 +34,12 @@ import {
   lectorDeLineas,
   TEXTO_AYUDA,
 } from './entrada';
-import { formatearBienvenida, formatearEnviado, formatearResultado } from './salida';
+import {
+  formatearBienvenida,
+  formatearEnviado,
+  formatearGastoDeLaConversacion,
+  formatearResultado,
+} from './salida';
 import { procesarMensaje } from './sesion';
 
 /**
@@ -93,11 +98,17 @@ async function conversar(): Promise<void> {
       ? agenteDeClaude()
       : // Sin `--claude` no hay segunda vuelta y salen los moldes: es lo que
         // hace que el simulador arranque sin clave y sin gastar un token.
-        { agente: agenteFalso(), redactar: undefined, modelo: null, tokens: undefined };
+        {
+          agente: agenteFalso(),
+          redactar: undefined,
+          modelo: null,
+          tokens: undefined,
+          gasto: undefined,
+        };
   } catch (error) {
     return fallar(error instanceof Error ? error.message : String(error));
   }
-  const { agente, redactar, modelo, tokens } = armado;
+  const { agente, redactar, modelo, tokens, gasto } = armado;
 
   const elegida = elegirBarberia(
     await prisma.barberia.findMany({
@@ -229,6 +240,12 @@ async function conversar(): Promise<void> {
     }
   } finally {
     consola.close();
+    // Al cerrar y no por mensaje: el número que decide algo es el de la
+    // conversación entera (RF-7.1), y renglón por renglón taparía el mensaje.
+    // Con el maniquí no se imprime nada: no hubo gasto que cobrar.
+    if (gasto !== undefined && modelo !== null) {
+      console.log(formatearGastoDeLaConversacion({ ...gasto(), modelo }));
+    }
   }
 }
 
@@ -242,6 +259,8 @@ function agenteDeClaude(): {
   redactar: Redaccion;
   modelo: string;
   tokens: () => UsoDeTokens;
+  /** Las dos vueltas por separado, que es lo que se cobra al cerrar (R24). */
+  gasto: () => { decision: UsoDeTokens; redaccion: UsoDeTokens };
 } {
   const { apiKey, modelo, timeoutRedaccionMs } = leerEnvClaude();
 
@@ -268,6 +287,10 @@ function agenteDeClaude(): {
   return {
     modelo,
     tokens: () => sumarUsos(medido.total(), medidoDeLaRedaccion.total()),
+    // La suma le sirve al lote, que mide una vuelta sola; a la conversación no:
+    // lo que RF-7.1 pregunta es cuánto puso **cada** vuelta, porque la primera
+    // es la línea base de la segunda.
+    gasto: () => ({ decision: medido.total(), redaccion: medidoDeLaRedaccion.total() }),
     agente: crearAgenteDeClaude({
       mensajes: medido.mensajes,
       leerDatos: leerDatosDeLaBarberia(prisma),

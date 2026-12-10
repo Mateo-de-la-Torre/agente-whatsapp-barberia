@@ -1,3 +1,6 @@
+import type { LatenciasDelCiclo } from '../conversation/orchestrator';
+import type { UsoDeTokens } from '../eval/correr';
+import { costoEnDolares } from '../eval/precios';
 import type { MensajeParaMandar } from '../messages/mensaje';
 import type { ResultadoDeLaSesion } from './sesion';
 
@@ -146,6 +149,97 @@ function pasado(valor: string, limite: number): string {
   return largoEnCaracteres(valor) > limite ? ` ⚠ se pasa del límite de ${limite}` : '';
 }
 
+/**
+ * Lo que costó la conversación, con la línea base al lado (R24, RF-7.1).
+ *
+ * **La línea base no es una corrida de ayer: es la primera vuelta de esta misma
+ * conversación**, que es exactamente lo que se habría gastado sin la spec 007.
+ * Por eso se puede poner al lado sin pagar dos veces, y por eso el porcentaje
+ * que se imprime es el aumento que esta spec trajo y no una estimación.
+ *
+ * Los dos contadores ya existían desde R20 —el simulador arma dos clientes,
+ * cada uno con su presupuesto— y su suma no se mostraba en ningún lado: en la
+ * consola no se miraba y en el lote se informa solo la primera vuelta. Esto es
+ * lo que vuelve visible el número que RF-7.1 pide.
+ */
+export function formatearGastoDeLaConversacion(gasto: {
+  decision: UsoDeTokens;
+  redaccion: UsoDeTokens;
+  modelo: string;
+}): string {
+  const { decision, redaccion, modelo } = gasto;
+  const entrada = decision.entrada + redaccion.entrada;
+  const salida = decision.salida + redaccion.salida;
+  const tokens = `${conMiles(entrada)} de entrada, ${conMiles(salida)} de salida`;
+
+  const laDecision = costoEnDolares(decision, modelo);
+  const laRedaccion = costoEnDolares(redaccion, modelo);
+  if (laDecision === null || laRedaccion === null) {
+    return (
+      `· la conversación gastó ${tokens} · sin precio conocido para ${modelo}, ` +
+      'así que no se cobra a ojo'
+    );
+  }
+
+  const renglones = [
+    `· la conversación gastó US$ ${conCuatroDecimales(laDecision + laRedaccion)} · ${tokens}` +
+      ` (${modelo})`,
+    `${SANGRIA}decisión   US$ ${conCuatroDecimales(laDecision)} · ` +
+      `${conMiles(decision.entrada)} de entrada, ${conMiles(decision.salida)} de salida`,
+    `${SANGRIA}redacción  US$ ${conCuatroDecimales(laRedaccion)} · ` +
+      `${conMiles(redaccion.entrada)} de entrada, ${conMiles(redaccion.salida)} de salida`,
+  ];
+
+  // El porcentaje solo cuando hay con qué compararlo y algo que comparar: una
+  // conversación de puros mensajes deterministas no manda ni un borrador, y
+  // anunciarle un aumento del 0 % sería ruido.
+  if (laRedaccion > 0 && laDecision > 0) {
+    const aumento = Math.round((laRedaccion / laDecision) * 100);
+    renglones.push(
+      `${SANGRIA}sin la segunda vuelta habría salido US$ ${conCuatroDecimales(laDecision)}: ` +
+        `la redacción suma un ${aumento} %`,
+    );
+  }
+
+  return renglones.join('\n');
+}
+
+/** Cuatro decimales y coma, como el costo del juez: una conversación sale centavos. */
+function conCuatroDecimales(numero: number): string {
+  return numero.toFixed(4).replace('.', ',');
+}
+
+/** Miles con punto, como el reporte del lote. */
+function conMiles(numero: number): string {
+  return numero.toLocaleString('es-AR');
+}
+
+/**
+ * El reparto del tiempo del ciclo, en una línea (R24, RF-7.3).
+ *
+ * Es la tercera cosa que en un teléfono no se puede ver, y tampoco se ve en la
+ * base entre mensaje y mensaje: cuál de las dos vueltas se está llevando el
+ * tiempo. De eso cuelga RF-7.3 —*si la segunda vuelta se vuelve el cuello de
+ * botella, se saca*—, y una decisión así no se toma con un promedio de la
+ * semana: se toma viéndolo mensaje por mensaje, que es lo que esta línea hace.
+ *
+ * **Lo que falta no se imprime como cero**, igual que la columna no lo guarda:
+ * un `determinista` sin número al lado es el dato —esa llamada no se gastó— y
+ * no un agujero.
+ */
+export function formatearLatencias(latencias: LatenciasDelCiclo): string {
+  const { decisionMs, redaccionMs, redaccion } = latencias;
+  const vueltas = [
+    decisionMs === null ? null : `decisión ${decisionMs} ms`,
+    redaccionMs === null ? null : `redacción ${redaccionMs} ms`,
+    redaccion,
+  ].filter((parte): parte is string => parte !== null);
+
+  const reparto = vueltas.length === 0 ? '' : ` (${vueltas.join(' · ')})`;
+
+  return `${latencias.cicloMs} ms${reparto}`;
+}
+
 /** En qué terminó el mensaje que se acaba de mandar. */
 export function formatearResultado(resultado: ResultadoDeLaSesion): string {
   if (resultado.tipo === 'duplicado') {
@@ -164,7 +258,10 @@ export function formatearResultado(resultado: ResultadoDeLaSesion): string {
 
   switch (resultado.resultado.tipo) {
     case 'respondido':
-      return `· respondido${juntados} · EventoAgente ${resultado.resultado.eventoId}`;
+      return (
+        `· respondido${juntados} · ${formatearLatencias(resultado.resultado.latencias)}` +
+        ` · EventoAgente ${resultado.resultado.eventoId}`
+      );
     case 'administrador':
       return (
         '· sos el administrador de esta barbería (RF-6.12): el ciclo cortó antes de crear ' +

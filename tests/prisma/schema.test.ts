@@ -374,6 +374,28 @@ describe('EventoAgente', () => {
     expect(evento).toMatch(/@@index\(\[conversacionId,\s*creadoEn\]\)/);
     expect(evento).toMatch(/@@index\(\[barberiaId,\s*creadoEn\]\)/);
   });
+
+  // R24, RF-7.3: `latenciaMs` sola no puede decir **cuál** de las dos vueltas
+  // tardó, y esa es la pregunta que decide si la segunda se saca.
+  it('reparte la latencia entre las dos vueltas', () => {
+    expect(evento).toMatch(/latenciaDecisionMs\s+Int\?/);
+    expect(evento).toMatch(/latenciaRedaccionMs\s+Int\?/);
+  });
+
+  // Los dos opcionales **a propósito**, y es el mismo argumento que `origen`:
+  // un mensaje determinista no tiene segunda vuelta, y un cero ahí no diría
+  // *"no hubo"* sino *"tardó nada"*, que es lo que arruina un promedio.
+  it('y las deja faltar, porque no todo ciclo tiene dos vueltas', () => {
+    expect(evento).toMatch(/latenciaRedaccionMs\s+Int\?/);
+    expect(evento).not.toMatch(/latenciaRedaccionMs\s+Int\s/);
+  });
+
+  // La otra mitad de RF-7.3: cuántas veces se pagó una llamada que terminó en
+  // el molde. Sin esto, el costo de la spec no se puede poner contra su
+  // beneficio.
+  it('registra qué pasó con el borrador', () => {
+    expect(evento).toMatch(/redaccion\s+String\?/);
+  });
 });
 
 describe('TranscripcionConversacion', () => {

@@ -1,4 +1,5 @@
 import type { UsoDeTokens } from './correr';
+import { costoEnDolares, FECHA_DE_LA_LISTA, PRECIOS_POR_MILLON } from './precios';
 import {
   contarVeredictos,
   type ConteoDeFidelidad,
@@ -176,7 +177,9 @@ export function formatearReporteDelJuez(
 
   // Solo cuando hubo gasto de verdad: con el maniquí un `US$ 0,0000` se lee
   // como una medición de costo, y no se midió ningún costo.
-  if (gasto !== undefined && gasto.modelo !== null) partes.push('', ...seccionDelCosto(gasto));
+  if (gasto !== undefined && gasto.some((uno) => uno.modelo !== null)) {
+    partes.push('', ...seccionDelCosto(gasto));
+  }
 
   if (registros.length > 0) {
     partes.push('', 'Por situación', ...registros.map(puntajesDelCaso));
@@ -295,86 +298,111 @@ export function codigoDeSalida(
   return naturalidad < contra.naturalidad || concision < contra.concision ? 1 : 0;
 }
 
-/**
- * El costo de la corrida (RNF-6).
- *
- * Es el dato que decide algo: D12 supuso que el juez es *"lo bastante barato
- * para correrlo en cada tarea y no una vez por spec"*, y eso se confirma o se
- * desmiente con este número, no con una estimación. Por eso se mide del `usage`
- * que devuelve la API y no se calcula de los caracteres del prompt.
- *
- * **Un modelo cuyo precio no está en la tabla no se cobra a ojo.** El reporte
- * muestra los tokens, que son el dato duro, y dice que no sabe cuánto costó.
- * Inventar el precio sería peor que no darlo: el número se usaría para decidir.
- */
-export interface PrecioPorMillon {
-  entrada: number;
-  salida: number;
-}
-
-/** Cuándo se leyó la lista de precios. Un precio sin fecha no se puede auditar. */
-export const FECHA_DE_LA_LISTA = '2026-12-08';
-
-/**
- * Los precios verificados en la lista de ese día, en dólares por millón de
- * tokens. Están los **dos que este repo usa** y ninguno más: el que redacta y
- * el que juzga. `claude-opus-5-5`, que D12 deja disponible para los casos donde
- * el builder no coincida con el juez, no está porque su precio no se verificó.
- */
-export const PRECIOS_POR_MILLON: Readonly<Record<string, PrecioPorMillon>> = {
-  'claude-sonnet-5-5': { entrada: 2, salida: 10 },
-  'claude-haiku-5-5': { entrada: 0.1, salida: 0.5 },
-};
-
-export interface GastoDeLaCorrida {
-  tokens: UsoDeTokens;
-  /** El modelo que juzgó, o `null` con el maniquí, que no gasta. */
+/** Lo que gastó **un** modelo, que es la unidad en la que se puede cobrar. */
+export interface GastoDeUnModelo {
+  /** Para qué se lo llamó: `redacción`, `juez`. Es lo que vuelve útil el reparto. */
+  rol: string;
+  /** `null` con el maniquí, que no gasta. */
   modelo: string | null;
+  tokens: UsoDeTokens;
 }
 
-/** `null` cuando no se sabe el precio; `0` cuando se sabe y no se gastó. */
-export function costoEnDolares(tokens: UsoDeTokens, modelo: string | null): number | null {
-  if (modelo === null) return 0;
+/**
+ * Lo que costó la corrida, **un renglón por modelo**.
+ *
+ * Era un solo `UsoDeTokens` con un solo modelo, y desde R23 eso está mal: la
+ * corrida redacta con uno y juzga con otro, así que el total cobraba los tokens
+ * de los dos al precio del juez. Con haiku redactando **sobreestima** y con opus
+ * **subestima**, y es un número con el que se decide algo —D12 supone que el
+ * juez es barato—. R23 imprimió el número mal y lo dejó anotado como deuda de
+ * esta tarea.
+ */
+export type GastoDeLaCorrida = readonly GastoDeUnModelo[];
 
-  const precio = PRECIOS_POR_MILLON[modelo];
-  if (precio === undefined) return null;
+/** La columna donde siguen los renglones que cuelgan de `Costo`. */
+const COLUMNA_DEL_COSTO = `${SANGRIA}             `;
 
-  return (
-    (tokens.entrada / 1_000_000) * precio.entrada + (tokens.salida / 1_000_000) * precio.salida
-  );
+/**
+ * El total de la corrida, o `null` si falta el precio de algún modelo.
+ *
+ * **No se totaliza lo que se sabe y se calla el resto**: un total al que le
+ * falta un modelo se leería como el costo de la corrida, y sería menor que el
+ * real. Es la misma regla que un modelo sin precio: antes que dar un número que
+ * se va a usar para decidir, no darlo.
+ */
+export function costoTotal(gasto: GastoDeLaCorrida): number | null {
+  let total = 0;
+  for (const uno of gasto) {
+    const costo = costoEnDolares(uno.tokens, uno.modelo);
+    if (costo === null) return null;
+    total += costo;
+  }
+
+  return total;
 }
 
 function seccionDelCosto(gasto: GastoDeLaCorrida): string[] {
-  const { tokens, modelo } = gasto;
+  const [unico] = gasto;
+  if (gasto.length === 1 && unico !== undefined) {
+    return [
+      ...renglonesDeUnModelo(unico, `${SANGRIA}Costo        `),
+      ...renglonDelCache(unico.tokens),
+    ];
+  }
+
+  const total = costoTotal(gasto);
+  const renglones = [
+    `${SANGRIA}Costo        ` +
+      (total === null
+        ? `sin total: falta el precio de algún modelo`
+        : `US$ ${conCuatroDecimales(total)} en total, entre ${gasto.length} modelos`),
+  ];
+
+  for (const uno of gasto) {
+    renglones.push(...renglonesDeUnModelo(uno, `${COLUMNA_DEL_COSTO}${uno.rol} · `));
+  }
+
+  for (const uno of gasto) renglones.push(...renglonDelCache(uno.tokens));
+
+  return renglones;
+}
+
+/** Lo que gastó un modelo y a qué precio: dos renglones, o uno si no se sabe. */
+function renglonesDeUnModelo(uno: GastoDeUnModelo, encabezado: string): string[] {
+  const { modelo, tokens } = uno;
   const costo = costoEnDolares(tokens, modelo);
   const cuanto =
     costo === null ? `sin precio conocido para ${modelo}` : `US$ ${conCuatroDecimales(costo)}`;
 
   const renglones = [
-    `${SANGRIA}Costo        ${cuanto} · ${conMiles(tokens.entrada)} de entrada, ` +
+    `${encabezado}${cuanto} · ${conMiles(tokens.entrada)} de entrada, ` +
       `${conMiles(tokens.salida)} de salida`,
   ];
 
-  if (costo !== null) {
-    const precio = PRECIOS_POR_MILLON[modelo as string];
+  const precio = modelo === null ? undefined : PRECIOS_POR_MILLON[modelo];
+  if (precio !== undefined) {
     renglones.push(
-      `${SANGRIA}             a US$ ${precio.entrada} y US$ ${precio.salida} por millón ` +
+      `${COLUMNA_DEL_COSTO}  a US$ ${precio.entrada} y US$ ${precio.salida} por millón ` +
         `(${modelo}, lista del ${FECHA_DE_LA_LISTA})`,
     );
   }
 
-  // Las escrituras y las lecturas de caché se cobran a otro precio. Hoy el juez
-  // no manda `cache_control`, así que si aparecen, el número de arriba dejó de
-  // ser exacto y eso tiene que verse.
-  if (tokens.cacheEscrito + tokens.cacheLeido > 0) {
-    renglones.push(
-      `${SANGRIA}             ${conMiles(tokens.cacheEscrito)} escritos y ` +
-        `${conMiles(tokens.cacheLeido)} leídos de caché, que se cobran distinto: ` +
-        'el total de arriba no los incluye',
-    );
-  }
-
   return renglones;
+}
+
+/**
+ * Las escrituras y las lecturas de caché se cobran a otro precio. Hoy ninguna de
+ * las dos llamadas manda `cache_control`, así que si aparecen, el número de
+ * arriba dejó de ser exacto y eso tiene que verse.
+ */
+function renglonDelCache(tokens: UsoDeTokens): string[] {
+  if (tokens.cacheEscrito + tokens.cacheLeido === 0) return [];
+
+  return [
+    `${COLUMNA_DEL_COSTO}${conMiles(tokens.cacheEscrito)} escritos y ` +
+      `${conMiles(tokens.cacheLeido)} leídos de caché, que se cobran distinto: ` +
+      'el total de arriba no los incluye',
+  ];
 }
 
 /** Para que un texto largo no tape la lista de fallos. */

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import type { LatenciasDelCiclo } from '../../src/conversation/orchestrator';
 import type { MensajeParaMandar } from '../../src/messages/mensaje';
 import {
   formatearBienvenida,
   formatearEnviado,
+  formatearGastoDeLaConversacion,
+  formatearLatencias,
   formatearResultado,
   largoEnCaracteres,
 } from '../../src/simulador/salida';
@@ -200,6 +203,14 @@ describe('la tarjeta de contacto de la derivación (T47)', () => {
   });
 });
 
+/** Un reparto con las dos vueltas medidas, que es el caso normal con `--claude`. */
+const LATENCIAS: LatenciasDelCiclo = {
+  decisionMs: 1200,
+  redaccionMs: 800,
+  redaccion: 'usada',
+  cicloMs: 2100,
+};
+
 describe('formatearResultado', () => {
   it('un mensaje repetido dice que no se volvió a procesar', () => {
     const salida = formatearResultado({ tipo: 'duplicado' });
@@ -214,7 +225,7 @@ describe('formatearResultado', () => {
     const salida = formatearResultado({
       tipo: 'ciclo',
       mensajes: 1,
-      resultado: { tipo: 'respondido', texto: 'hola', eventoId: 'evt-1' },
+      resultado: { tipo: 'respondido', texto: 'hola', eventoId: 'evt-1', latencias: LATENCIAS },
     });
 
     expect(salida).toContain('evt-1');
@@ -268,7 +279,7 @@ describe('formatearResultado', () => {
     const salida = formatearResultado({
       tipo: 'ciclo',
       mensajes: 3,
-      resultado: { tipo: 'respondido', texto: 'hola', eventoId: 'evt-1' },
+      resultado: { tipo: 'respondido', texto: 'hola', eventoId: 'evt-1', latencias: LATENCIAS },
     });
 
     expect(salida).toContain('3');
@@ -280,10 +291,44 @@ describe('formatearResultado', () => {
     const salida = formatearResultado({
       tipo: 'ciclo',
       mensajes: 1,
-      resultado: { tipo: 'respondido', texto: 'hola', eventoId: 'evt-1' },
+      resultado: { tipo: 'respondido', texto: 'hola', eventoId: 'evt-1', latencias: LATENCIAS },
     });
 
     expect(salida).not.toMatch(/juntaron/);
+  });
+
+  // R24, RF-7.3: el reparto en la base no lo mira nadie entre mensaje y mensaje,
+  // y en el teléfono no se ve. Esta línea es lo único que puede mostrar, mientras
+  // se conversa, cuál de las dos vueltas se está llevando el tiempo.
+  it('un ciclo respondido muestra el reparto de las dos vueltas', () => {
+    const salida = formatearResultado({
+      tipo: 'ciclo',
+      mensajes: 1,
+      resultado: { tipo: 'respondido', texto: 'hola', eventoId: 'evt-1', latencias: LATENCIAS },
+    });
+
+    expect(salida).toContain('2100');
+    expect(salida).toContain('1200');
+    expect(salida).toContain('800');
+    expect(salida).toContain('usada');
+  });
+
+  it('y cuando no hubo segunda vuelta no imprime un cero', () => {
+    // El mismo argumento que la columna opcional: un cero se leería como *tardó
+    // nada* y no como *no hubo*.
+    const salida = formatearResultado({
+      tipo: 'ciclo',
+      mensajes: 1,
+      resultado: {
+        tipo: 'respondido',
+        texto: 'hola',
+        eventoId: 'evt-1',
+        latencias: { decisionMs: 912, redaccionMs: null, redaccion: 'determinista', cicloMs: 1234 },
+      },
+    });
+
+    expect(salida).toContain('determinista');
+    expect(salida).not.toMatch(/redacción \d/);
   });
 
   it('un mensaje que no llegó a tener ciclo dice en qué estado quedó', () => {
@@ -357,5 +402,99 @@ describe('formatearBienvenida', () => {
     const salida = formatearBienvenida({ barberia, telefono: '543415551234' });
 
     expect(salida).not.toMatch(/administrador|barbero/i);
+  });
+});
+
+describe('formatearLatencias', () => {
+  it('el ciclo entero y, entre paréntesis, en qué se fue', () => {
+    expect(formatearLatencias(LATENCIAS)).toBe(
+      '2100 ms (decisión 1200 ms · redacción 800 ms · usada)',
+    );
+  });
+
+  it('sin redactor no nombra una segunda vuelta que no existió', () => {
+    // El despliegue de antes de esta spec, y el simulador con el maniquí.
+    const salida = formatearLatencias({
+      decisionMs: 900,
+      redaccionMs: null,
+      redaccion: null,
+      cicloMs: 950,
+    });
+
+    expect(salida).toBe('950 ms (decisión 900 ms)');
+  });
+
+  it('y un ciclo que no le preguntó a nadie es solo el total', () => {
+    // El corte del mensaje atrasado (T52c): no decidió nadie, no hay reparto.
+    const salida = formatearLatencias({
+      decisionMs: null,
+      redaccionMs: null,
+      redaccion: null,
+      cicloMs: 12,
+    });
+
+    expect(salida).toBe('12 ms');
+  });
+});
+
+/**
+ * El costo por conversación, con la línea base al lado (R24, RF-7.1).
+ *
+ * La línea base no es una corrida de ayer: es **la primera vuelta de esta misma
+ * conversación**, que es lo que se habría gastado sin la spec 007. Por eso se
+ * puede poner al lado sin pagar dos veces.
+ */
+describe('formatearGastoDeLaConversacion', () => {
+  const DECISION = { entrada: 50_000, salida: 2_000, cacheEscrito: 0, cacheLeido: 0 };
+  const REDACCION = { entrada: 10_000, salida: 1_000, cacheEscrito: 0, cacheLeido: 0 };
+
+  it('cobra las dos vueltas y dice cuánto puso cada una', () => {
+    const salida = formatearGastoDeLaConversacion({
+      decision: DECISION,
+      redaccion: REDACCION,
+      modelo: 'claude-haiku-5-5',
+    });
+
+    // 60.000 de entrada a US$ 0,1 y 3.000 de salida a US$ 0,5 el millón.
+    expect(salida).toContain('0,0075');
+    expect(salida).toMatch(/decisión[^\n]*0,0060/);
+    expect(salida).toMatch(/redacción[^\n]*0,0015/);
+  });
+
+  it('pone la línea base al lado: lo que habría salido sin la segunda vuelta', () => {
+    // Es la comparación que RF-7.1 pide, y la única que no cuesta otra corrida.
+    const salida = formatearGastoDeLaConversacion({
+      decision: DECISION,
+      redaccion: REDACCION,
+      modelo: 'claude-haiku-5-5',
+    });
+
+    expect(salida).toMatch(/sin la segunda vuelta/);
+    expect(salida).toContain('25 %');
+  });
+
+  it('con la segunda vuelta sin gastar nada no promete un aumento', () => {
+    // Pasa de verdad: una conversación de puros mensajes deterministas —botones
+    // y listas— no manda ni un borrador a redactar.
+    const salida = formatearGastoDeLaConversacion({
+      decision: DECISION,
+      redaccion: { entrada: 0, salida: 0, cacheEscrito: 0, cacheLeido: 0 },
+      modelo: 'claude-haiku-5-5',
+    });
+
+    expect(salida).not.toMatch(/%/);
+    expect(salida).toContain('0,0060');
+  });
+
+  it('un modelo sin precio muestra los tokens y no inventa el costo', () => {
+    const salida = formatearGastoDeLaConversacion({
+      decision: DECISION,
+      redaccion: REDACCION,
+      modelo: 'claude-el-que-venga-en-2027',
+    });
+
+    expect(salida).toMatch(/sin precio conocido/);
+    expect(salida).toContain('60.000');
+    expect(salida).not.toContain('US$ 0,0000');
   });
 });

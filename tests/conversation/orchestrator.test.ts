@@ -2247,3 +2247,159 @@ describe('lo que queda registrado con la redacción puesta (RF-3.5)', () => {
     expect(llamada?.datos).toEqual(HECHOS_DEL_VIERNES);
   });
 });
+
+/**
+ * El reparto de la latencia y la suerte del borrador (R24, RF-7.1 y RF-7.3).
+ *
+ * **Qué pregunta contesta esto y por qué no se podía contestar antes.**
+ * `EventoAgente.latenciaMs` mide el ciclo entero desde R0, así que con la
+ * segunda vuelta puesta (R20) sigue siendo cierto y deja de ser útil: un ciclo
+ * de 6 segundos puede ser una decisión lenta o una redacción lenta, y RF-7.3
+ * —*"si la segunda vuelta se vuelve el cuello de botella, se saca"*— **exige
+ * saber cuál**. Lo mismo del otro lado: R20 cerró diciendo que si el borrador
+ * se usa o se descarta *"hoy solo está en los avisos del log"*, y R23 midió de
+ * costado que con haiku se descartan dos de cuatro. Eso tiene que ser una
+ * columna, no un hallazgo de una corrida.
+ *
+ * **Los tres campos son opcionales a propósito**, y es el argumento de `origen`
+ * otra vez: un mensaje determinista no tiene segunda vuelta, y escribirle un
+ * cero convertiría *"no hubo"* en *"tardó nada"*. Un promedio sobre esa
+ * columna mentiría hacia abajo, que es justo el sentido en el que una medición
+ * de latencia no puede mentir.
+ */
+describe('el reparto de la latencia (R24, RF-7.1 y RF-7.3)', () => {
+  /** El único evento del ciclo que se acaba de correr. */
+  async function elEvento() {
+    const filas = await eventos();
+    expect(filas).toHaveLength(1);
+
+    return filas[0];
+  }
+
+  prueba('un borrador que sale deja las dos latencias y dice que se usó', async () => {
+    await llegaUnMensaje('tenés el viernes a las 16?');
+    const { redactar } = redaccionQueDevuelve(BORRADOR);
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      redactar,
+    }).resultado;
+
+    const evento = await elEvento();
+    expect(evento?.redaccion).toBe('usada');
+    expect(evento?.latenciaDecisionMs).not.toBeNull();
+    expect(evento?.latenciaRedaccionMs).not.toBeNull();
+  });
+
+  prueba('las dos vueltas caben adentro del ciclo, que es lo que las contiene', async () => {
+    await llegaUnMensaje();
+    const { redactar } = redaccionQueDevuelve(BORRADOR);
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      redactar,
+    }).resultado;
+
+    const evento = await elEvento();
+    const dosVueltas = (evento?.latenciaDecisionMs ?? 0) + (evento?.latenciaRedaccionMs ?? 0);
+    expect(dosVueltas).toBeLessThanOrEqual(evento?.latenciaMs ?? -1);
+  });
+
+  prueba('un mensaje determinista no tiene segunda vuelta, y la columna lo dice', async () => {
+    // El molde con botones: la línea no lo manda al modelo (RF-2.1), así que
+    // no se gastó una llamada y **no hay** latencia de redacción que anotar.
+    await llegaUnMensaje();
+    const doble = redaccionQueDevuelve(BORRADOR);
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo({ botones: [{ id: 'confirmar', titulo: 'Confirmar' }] }),
+      redactar: doble.redactar,
+    }).resultado;
+
+    const evento = await elEvento();
+    expect(doble.llamadas()).toBe(0);
+    expect(evento?.redaccion).toBe('determinista');
+    expect(evento?.latenciaRedaccionMs).toBeNull();
+    // Y la primera vuelta sí se pagó: esa columna nunca falta cuando el modelo
+    // decidió.
+    expect(evento?.latenciaDecisionMs).not.toBeNull();
+  });
+
+  prueba('un borrador que el guardia rechaza queda como descartado, con su tiempo', async () => {
+    // Se pagó la llamada y salió el molde: es el caso exacto que RF-7.3 tiene
+    // que poder contar, y el que R23 vio dos veces de cuatro con haiku.
+    await llegaUnMensaje();
+    const { redactar } = redaccionQueDevuelve(BORRADOR_QUE_INVENTA);
+    const { enviar, textos } = envioQueAnota();
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      enviar,
+      redactar,
+    }).resultado;
+
+    const evento = await elEvento();
+    expect(textos()).toContain(MOLDE);
+    expect(evento?.redaccion).toBe('descartada');
+    expect(evento?.latenciaRedaccionMs).not.toBeNull();
+  });
+
+  prueba('un borrador que no llega también se cuenta: la llamada se pagó', async () => {
+    await llegaUnMensaje();
+    const { redactar } = redaccionQueDevuelve(null);
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      redactar,
+    }).resultado;
+
+    const evento = await elEvento();
+    expect(evento?.redaccion).toBe('descartada');
+    expect(evento?.latenciaRedaccionMs).not.toBeNull();
+  });
+
+  prueba('sin redactor la columna queda vacía, que es la línea base de ayer', async () => {
+    // El despliegue sin segunda vuelta —y el simulador con el maniquí— tiene
+    // que quedar distinguible de *"se intentó y no se usó"*: es contra esto que
+    // se compara el costo de la spec.
+    await llegaUnMensaje();
+
+    await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+    }).resultado;
+
+    const evento = await elEvento();
+    expect(evento?.redaccion).toBeNull();
+    expect(evento?.latenciaRedaccionMs).toBeNull();
+    expect(evento?.latenciaDecisionMs).not.toBeNull();
+  });
+
+  prueba('y el ciclo le devuelve el reparto a quien lo llamó', async () => {
+    // Para que el simulador pueda imprimirlo sin consultar la base: es la única
+    // forma de ver el reparto mientras se conversa, y es con lo que se mide el
+    // recorrido de RF-7.1.
+    await llegaUnMensaje();
+    const { redactar } = redaccionQueDevuelve(BORRADOR);
+
+    const resultado = await correr({
+      agente: agenteQueDecide(DECIDE_UNA_FUNCION),
+      ejecutar: ejecutorDelModelo(),
+      redactar,
+    }).resultado;
+
+    const evento = await elEvento();
+    expect(resultado.tipo).toBe('respondido');
+    if (resultado.tipo !== 'respondido') return;
+
+    expect(resultado.latencias.redaccion).toBe('usada');
+    expect(resultado.latencias.decisionMs).toBe(evento?.latenciaDecisionMs);
+    expect(resultado.latencias.redaccionMs).toBe(evento?.latenciaRedaccionMs);
+    expect(resultado.latencias.cicloMs).toBeGreaterThanOrEqual(0);
+  });
+});

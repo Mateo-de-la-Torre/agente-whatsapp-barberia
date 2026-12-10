@@ -254,6 +254,12 @@ model EventoAgente {
   resultado  String // ok | SLOT_OCUPADO | AGENDA_LLENA | …
   origen     String // claude | atajo — sin esto el promedio de latencia miente
   latenciaMs Int // alimenta la medición de RNF-1
+  // Las dos vueltas por separado (RF-7.3): el ciclo entero no dice cuál tardó,
+  // y esa es la pregunta que decide si la segunda se saca. Opcionales porque no
+  // todo ciclo tiene dos vueltas, y un cero diría "tardó nada" en vez de "no hubo".
+  latenciaDecisionMs  Int?
+  latenciaRedaccionMs Int?
+  redaccion           String? // usada | descartada | determinista - null si no hay redactor
 
   creadoEn DateTime @default(now())
 

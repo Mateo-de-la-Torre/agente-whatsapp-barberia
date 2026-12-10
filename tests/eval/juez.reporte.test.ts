@@ -5,13 +5,11 @@ import {
   acortarMotivo,
   codigoDeSalida,
   elLadoQueSeMide,
-  costoEnDolares,
   encabezado,
-  FECHA_DE_LA_LISTA,
   formatearReporteDelJuez,
   lineaDeProgreso,
-  PRECIOS_POR_MILLON,
 } from '../../src/eval/juez.reporte';
+import { costoEnDolares, FECHA_DE_LA_LISTA, PRECIOS_POR_MILLON } from '../../src/eval/precios';
 
 /**
  * La salida humana del juez y los tres códigos de salida (R5, spec 007 §7 y
@@ -375,7 +373,7 @@ describe('costoEnDolares', () => {
 
 describe('el reporte: el costo de la corrida', () => {
   const conGasto = (tokens: UsoDeTokens, modelo: string | null) =>
-    formatearReporteDelJuez([registro()], null, { tokens, modelo });
+    formatearReporteDelJuez([registro()], null, [{ rol: 'juez', modelo, tokens }]);
 
   it('con un juez de verdad dice cuánto salió', () => {
     expect(conGasto(GASTO, 'claude-sonnet-5-5')).toMatch(/Costo\s+US\$ 0,0143/);
@@ -419,6 +417,50 @@ describe('el reporte: el costo de la corrida', () => {
 
   it('sin caché no mete el renglón del caché', () => {
     expect(conGasto(GASTO, 'claude-sonnet-5-5')).not.toMatch(/caché/);
+  });
+
+  // R24, la deuda que R23 dejó anotada. Desde que la corrida redacta con un
+  // modelo y juzga con otro (R23), un solo precio para todo el gasto está mal
+  // en los dos sentidos: con haiku redactando sobreestima, con opus
+  // subestima. Y es un número con el que se decide algo (D12).
+  it('con dos modelos cobra cada uno a su precio', () => {
+    const texto = formatearReporteDelJuez([registro()], null, [
+      { rol: 'redacción', modelo: 'claude-haiku-5-5', tokens: GASTO },
+      { rol: 'juez', modelo: 'claude-sonnet-5-5', tokens: GASTO },
+    ]);
+
+    expect(texto).toContain('redacción');
+    expect(texto).toContain('claude-haiku-5-5');
+    expect(texto).toContain('claude-sonnet-5-5');
+    // 0,0007151 de haiku más 0,014302 de sonnet.
+    expect(texto).toMatch(/US\$ 0,0150/);
+    // Y lo que **no** puede decir: los mismos tokens cobrados dos veces al
+    // precio del juez, que es lo que imprimió la corrida de R23.
+    expect(texto).not.toContain('0,0286');
+  });
+
+  it('y si a uno de los dos le falta el precio, no inventa un total', () => {
+    const texto = formatearReporteDelJuez([registro()], null, [
+      { rol: 'redacción', modelo: 'claude-el-que-venga-en-2027', tokens: GASTO },
+      { rol: 'juez', modelo: 'claude-sonnet-5-5', tokens: GASTO },
+    ]);
+
+    expect(texto).toMatch(/sin precio conocido/);
+    // El gasto conocido se sigue viendo: lo que falta es el total.
+    expect(texto).toContain('0,0143');
+    expect(texto).not.toMatch(/en total/);
+  });
+
+  it('cada modelo con su rol, para saber qué parte de la plata se fue en qué', () => {
+    // Es la mitad útil del reparto: si el juez cuesta diez veces la redacción,
+    // lo que conviene bajar no es el prompt que se está midiendo.
+    const texto = formatearReporteDelJuez([registro()], null, [
+      { rol: 'redacción', modelo: 'claude-haiku-5-5', tokens: GASTO },
+      { rol: 'juez', modelo: 'claude-sonnet-5-5', tokens: GASTO },
+    ]);
+
+    expect(texto).toMatch(/redacción[^\n]*0,0007/);
+    expect(texto).toMatch(/juez[^\n]*0,0143/);
   });
 });
 
