@@ -239,7 +239,16 @@ beforeEach(async () => {
     where: { barberiaId: { in: barberias } },
     // La mudanza también: sin esto, la que deja un test se la encuentra el
     // siguiente y los asertos de “no quedó nada escrito” miran basura vieja.
-    data: { propuesta: Prisma.DbNull, mudanza: Prisma.DbNull },
+    //
+    // **`horariosOfrecidos` faltaba, y se descubrió en A2**: un test nuevo que
+    // afirmaba que la hora de al lado quedaba anotada pasaba **en verde antes de
+    // tocar el ejecutor**, con lo que había dejado otro test. Es el mismo defecto
+    // que este comentario describe, en el campo que no se había incluido.
+    data: {
+      propuesta: Prisma.DbNull,
+      mudanza: Prisma.DbNull,
+      horariosOfrecidos: Prisma.DbNull,
+    },
   });
 });
 
@@ -782,15 +791,21 @@ describe('el cliente ya tiene un turno (RF-3.5)', () => {
   });
 
   prueba('un horario que la grilla no tiene no se anota como mudanza', async () => {
-    // `YA_TIENE_TURNO` corta antes de mirar la grilla, así que hasta acá llega
-    // cualquier cosa. Hallado en la relectura del 2026-11-19: un *"a las 13?"*
-    // se guardó como mudanza y el mensaje de la cancelación terminó
-    // ofreciendo las 13:00, que en esta agenda no existen. Prometer un horario
-    // que la grilla no tiene es inventar disponibilidad.
+    // Hallado en la relectura del 2026-11-19: un *"a las 13?"* se guardó como
+    // mudanza y el mensaje de la cancelación terminó ofreciendo las 13:00, que
+    // en esta agenda no existen. Prometer un horario que la grilla no tiene es
+    // inventar disponibilidad.
+    //
+    // **A2 le cambió el camino, no el resultado.** Antes se llegaba igual a
+    // `YA_TIENE_TURNO` y la mudanza se salvaba por su propia guarda; desde RF-5
+    // la grilla contesta primero y a esta rama no se llega. El aserto de la
+    // mudanza quedaría pasando por vacío, así que se le agregó el del
+    // `resultado`: eso es lo que de verdad protege el caso.
     await darleUnTurno();
 
-    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
 
+    expect(salida.resultado).toBe('SLOT_NO_VALIDO');
     expect(await mudanzaGuardada()).toBeNull();
   });
 
@@ -857,12 +872,142 @@ describe('el cliente ya tiene un turno (RF-3.5)', () => {
     // Con un turno ya tomado y además el horario pedido ocupado, lo que hay que
     // decirle es que ya tiene turno: ofrecerle alternativas de un segundo turno
     // que no va a poder sacar lo confunde.
+    //
+    // **A2 no lo tocó, y es el motivo de que RF-5 haya subido solo la mitad de
+    // `revisarInicio`.** Ver el bloque de RF-5, abajo.
     await darleUnTurno();
     await ocupar([enFunes(MARTES, '14:00')]);
 
     const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
 
     expect(salida.resultado).toBe('YA_TIENE_TURNO');
+  });
+});
+
+/**
+ * RF-5.1: la hora que no existe se dice que no existe, **antes** de cualquier
+ * pregunta sobre el turno que ya tiene (A2, D6).
+ *
+ * El defecto medido el 2026-11-21: el cliente pidió las 20:00 de un viernes
+ * —que en esa agenda no existen, lo último es 18:40— y leyó *"Ya tenés turno
+ * para Corte de pelo el martes a las 18:00. ¿Lo querés cambiar por este?"*. Una
+ * pregunta sobre cambiar su turno **por un horario que no existe**.
+ *
+ * **Sube solo la grilla, y la asimetría es el punto de este bloque.**
+ * `revisarInicio` devuelve en una sola llamada los motivos de grilla y el
+ * `OCUPADO`, así que *"subir la validación"* no era una sola cosa. Sube
+ * `fuera_de_la_grilla` y `fuera_de_la_ventana`, que es lo que RF-5.1 pide
+ * textualmente —*"decírselo y ofrecerle lo que sí hay"*—; **no** sube `OCUPADO`,
+ * porque ahí la respuesta es una lista de alternativas para un segundo turno que
+ * hoy el cliente no puede sacar, que es lo que el test de arriba defiende desde
+ * T37. Y **no** sube el `inicio` ilegible, por el mismo motivo y porque un
+ * instante que no se puede leer no es *"una hora en la que la barbería no
+ * atiende"*: no es una hora.
+ *
+ * La asimetría se va sola en la fase 3: cuando RF-7 permita más de un turno,
+ * ofrecer alternativas pasa a ser la respuesta correcta y `OCUPADO` puede subir.
+ */
+describe('la hora que no existe le gana al turno vigente (RF-5.1, A2)', () => {
+  async function darleUnTurno(inicio = enFunes(SABADO, '10:00')) {
+    return prisma.turno.create({
+      data: {
+        barberiaId: ids.barberia,
+        clienteId: ids.cliente,
+        servicioId: ids.corte,
+        inicio: new Date(inicio),
+        fin: new Date(new Date(inicio).getTime() + 40 * 60 * 1000),
+        precio: PRECIO_CORTE,
+      },
+    });
+  }
+
+  prueba('una hora que el día no tiene: el recorrido del 2026-11-21', async () => {
+    // Las 20:00 de un martes, con el último turno del día a las 19:20. Es el
+    // caso medido, con la agenda de este fixture en vez de la del piloto.
+    await darleUnTurno();
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '20:00') });
+
+    expect(salida.resultado).toBe('SLOT_NO_VALIDO');
+    if (salida.resultado !== 'SLOT_NO_VALIDO') return;
+    expect(salida.porque).toBe('fuera_de_la_grilla');
+  });
+
+  prueba('la pausa del mediodía también, teniendo turno', async () => {
+    await darleUnTurno();
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    expect(salida.resultado).toBe('SLOT_NO_VALIDO');
+    if (salida.resultado !== 'SLOT_NO_VALIDO') return;
+    expect(salida.porque).toBe('fuera_de_la_grilla');
+  });
+
+  prueba('fuera de la ventana de reserva, teniendo turno', async () => {
+    await darleUnTurno();
+
+    const salida = await preparar({
+      servicio_id: ids.corte,
+      inicio: enFunes('2026-11-10', '09:20'),
+    });
+
+    expect(salida.resultado).toBe('SLOT_NO_VALIDO');
+    if (salida.resultado !== 'SLOT_NO_VALIDO') return;
+    expect(salida.porque).toBe('fuera_de_la_ventana');
+  });
+
+  prueba('y le ofrece lo que sí hay, que es la otra mitad del requisito', async () => {
+    // RF-5.1 pide las dos cosas: decirle que no existe **y** ofrecerle lo que
+    // hay. Un `SLOT_NO_VALIDO` con la lista vacía cumpliría la mitad.
+    await darleUnTurno();
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    if (salida.resultado !== 'SLOT_NO_VALIDO') throw new Error('se esperaba SLOT_NO_VALIDO');
+    expect(salida.horarios.length).toBeGreaterThan(0);
+  });
+
+  prueba('la hora de al lado se anota igual que sin turno vigente (T52d)', async () => {
+    // El mensaje que la propone no lista las alternativas, así que el sistema
+    // tiene que saber que prometió esa hora: sin esto el atajo del botón no la
+    // puede cotejar. No había motivo para que el cliente con turno la perdiera.
+    await darleUnTurno();
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    expect(await horariosGuardados()).not.toBeNull();
+  });
+
+  prueba('el ocupado no sube: ahí sigue ganando el turno vigente', async () => {
+    // La otra mitad de `revisarInicio`, y el candado de la asimetría: si alguien
+    // sube la llamada entera, este caso se vuelve `SLOT_OCUPADO` y el cliente
+    // recibe alternativas de un segundo turno que no puede sacar.
+    await darleUnTurno();
+    await ocupar([enFunes(MARTES, '14:00')]);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('YA_TIENE_TURNO');
+  });
+
+  prueba('un inicio ilegible tampoco sube: no es una hora', async () => {
+    // Un instante que no se puede leer es un error del modelo, no un pedido del
+    // cliente, y su respuesta también es una lista de alternativas.
+    await darleUnTurno();
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: 'el viernes a la tarde' });
+
+    expect(salida.resultado).toBe('YA_TIENE_TURNO');
+  });
+
+  prueba('sin turno vigente nada de esto cambia', async () => {
+    // El reorden no puede haberle movido el piso al cliente sin turno: es el
+    // camino que ya andaba y el que más tests tiene.
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    expect(salida.resultado).toBe('SLOT_NO_VALIDO');
+    if (salida.resultado !== 'SLOT_NO_VALIDO') return;
+    expect(salida.porque).toBe('fuera_de_la_grilla');
   });
 });
 

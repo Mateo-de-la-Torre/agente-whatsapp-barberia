@@ -403,6 +403,62 @@ export function preferenciaDeAlternativas(
     : { fecha_preferida: local.fecha, hora_preferida: local.hora };
 }
 
+/**
+ * La respuesta a un horario que la grilla no tiene (RF-5.1, A2).
+ *
+ * Está acá afuera porque desde A2 la rama corre **antes** del chequeo del turno
+ * vigente, y dejarla en línea partía la lectura del orden justo donde importa
+ * entenderlo. No cambió nada de lo que hace: las alternativas con su preferencia
+ * (`preferenciaDeAlternativas`), la hora de al lado de T52d y su anotación en
+ * `horariosOfrecidos`.
+ *
+ * **No llama a `olvidarPropuesta`**: eso lo hace quien la llama, igual que las
+ * otras ramas, para que el "acá no queda nada preparado" se lea en el mismo
+ * lugar en todas.
+ */
+async function elHorarioQueNoExiste(
+  db: BaseDePreparacion,
+  contexto: ContextoPrepararTurno,
+  datos: AgendaDelServicio,
+  inicio: Date,
+  porque: PorqueNoValido,
+): Promise<SalidaPrepararTurno> {
+  const local = aLocal(inicio, datos.zona);
+
+  const alternativas = await alternativasA(
+    db,
+    contexto,
+    datos.servicio.id,
+    preferenciaDeAlternativas(local, porque),
+  );
+
+  const apuntaba = leApuntaba({
+    pedido: inicio,
+    pedida: local.hora,
+    porque,
+    alternativas,
+    parametros: datos.parametros,
+  });
+
+  // La hora de al lado **queda escrita** (T52f, viene de T52e). El mensaje que la
+  // propone no lista las alternativas, así que lo último que el cliente vio es
+  // esa hora y nada más: `horariosOfrecidos` tiene que decir eso y no la tanda
+  // que `alternativasA` acaba de guardar. Sin esto, el sistema no sabe que
+  // prometió nada —se midió: el modelo prepara 4 de 7 veces y las otras se
+  // desdice— y el atajo del botón no puede cotejarla.
+  if (apuntaba !== null) {
+    await guardarHorariosOfrecidos(db, contexto.conversacionId, [apuntaba.horario.inicio]);
+  }
+
+  return {
+    resultado: 'SLOT_NO_VALIDO',
+    porque,
+    servicio: datos.servicio,
+    horarios: alternativas,
+    alQueApuntaba: apuntaba,
+  };
+}
+
 export async function prepararTurno(
   db: BaseDePreparacion,
   contexto: ContextoPrepararTurno,
@@ -416,9 +472,67 @@ export async function prepararTurno(
 
   const datos = lectura.datos;
 
-  // RF-3.5 antes que la disponibilidad: a quien ya tiene turno hay que decirle
-  // eso. Ofrecerle alternativas para un segundo turno que no va a poder sacar lo
-  // manda por un camino que termina en la misma respuesta dos mensajes después.
+  const inicio = new Date(argumentos.inicio);
+  const legible = !Number.isNaN(inicio.getTime());
+
+  // **Una sola revisión, leída por las tres ramas de abajo** (A2, DT1). Hasta
+  // RF-5 se llamaba dos veces con los mismos argumentos —una adentro de
+  // `YA_TIENE_TURNO` para decidir si anotar la mudanza y otra en el camino
+  // normal—, y esa duplicación era puro síntoma del orden invertido: la rama de
+  // arriba necesitaba saber lo que la de abajo iba a calcular. Con la grilla
+  // arriba se calcula una vez y se reparte, y de paso se ahorra una consulta a
+  // `bloquesDelCandidato`.
+  //
+  // Con el instante ilegible no hay nada que revisar y queda en `null`: ver la
+  // rama del ilegible, más abajo, que es donde se contesta.
+  const revision = legible
+    ? revisarInicio({
+        inicio,
+        servicio: datos.agenda,
+        ocupados: await bloquesDelCandidato(db, contexto.barberiaId, inicio, datos),
+        parametros: datos.parametros,
+        ahora: contexto.ahora,
+      })
+    : null;
+
+  // **RF-5.1: la hora que no existe se contesta antes que el turno vigente**
+  // (A2, D6). Medido el 2026-11-21: el cliente pidió las 20:00 de un viernes
+  // —que en esa agenda no existen, lo último es 18:40— y leyó *"ya tenés turno
+  // el martes a las 18:00, ¿lo querés cambiar por este?"*. Una pregunta sobre
+  // cambiar su turno por un horario que no existe. El código ya sabía la
+  // respuesta: la calculaba adentro de la otra rama y la usaba solo para no
+  // anotar la mudanza. Nadie se la decía al cliente.
+  //
+  // **Sube solo la grilla, y la asimetría es deliberada.** `revisarInicio`
+  // devuelve en la misma llamada los motivos de grilla y el `OCUPADO`, así que
+  // *"subir la validación"* no era una sola cosa:
+  //
+  // - `fuera_de_la_grilla` y `fuera_de_la_ventana` suben, porque es lo que
+  //   RF-5.1 pide textual —decírselo **y** ofrecerle lo que sí hay—.
+  // - `OCUPADO` **no**, porque ahí la respuesta es una lista de alternativas
+  //   para un segundo turno que hoy el cliente no puede sacar, que es lo que la
+  //   rama de `YA_TIENE_TURNO` viene defendiendo desde T37.
+  // - El instante ilegible **tampoco**, por lo mismo y porque un instante que no
+  //   se puede leer no es *"una hora en la que la barbería no atiende"*: es un
+  //   error del modelo, no un pedido del cliente.
+  //
+  // La asimetría se va sola cuando entre RF-7: con más de un turno permitido,
+  // ofrecer alternativas pasa a ser la respuesta correcta y `OCUPADO` sube sin
+  // discusión.
+  if (revision !== null && !revision.ofrecible && revision.motivo !== 'OCUPADO') {
+    await olvidarPropuesta(db, contexto.conversacionId);
+
+    return elHorarioQueNoExiste(
+      db,
+      contexto,
+      datos,
+      inicio,
+      revision.motivo === 'FUERA_DE_LA_VENTANA' ? 'fuera_de_la_ventana' : 'fuera_de_la_grilla',
+    );
+  }
+
+  // RF-3.5: a quien ya tiene turno hay que decirle eso, y no ofrecerle
+  // alternativas para un segundo turno que no va a poder sacar.
   const vigente = await turnoFuturoActivo(db, {
     barberiaId: contexto.barberiaId,
     clienteId: contexto.clienteId,
@@ -439,37 +553,28 @@ export async function prepararTurno(
     // escribir le ofrecería al cliente preparar un horario que nadie puede
     // leer. Ese caso sigue por el camino de abajo, que ya lo contempla.
     //
-    // Y **solo si ese horario se podría tomar de verdad**. `YA_TIENE_TURNO`
-    // corta antes de mirar la grilla, así que hasta acá llega cualquier cosa:
-    // en la relectura del 2026-11-19 llegó un *"a las 13?"*, que en esta
-    // agenda no existe —los turnos de la mañana terminan a las 12:00—, se
-    // guardó igual, y el mensaje de la cancelación terminó ofreciendo **las
-    // 13:00**. Prometer un horario que la grilla no tiene es inventar
-    // disponibilidad, que es lo que no se hace nunca.
+    // Y **solo si ese horario se podría tomar de verdad**. Antes de A2 eso era
+    // una guarda que había que poner acá a mano, porque `YA_TIENE_TURNO` cortaba
+    // antes de mirar la grilla y hasta esta rama llegaba cualquier cosa: en la
+    // relectura del 2026-11-19 llegó un *"a las 13?"*, que en esta agenda no
+    // existe, se guardó igual, y el mensaje de la cancelación terminó
+    // ofreciendo **las 13:00**. Ahora la grilla ya contestó más arriba, así que
+    // lo único que puede llegar sin ser ofrecible es un horario **ocupado** —y
+    // ese tampoco se anota, por el mismo motivo: si al cancelar se lo
+    // ofreciera, el `sí` del cliente chocaría con `SLOT_OCUPADO`—.
     //
     // Cuando no se puede tomar, la de antes **queda como estaba** en vez de
     // borrarse: es la última intención que el sistema sí supo validar, y
     // borrarla dejaría la cancelación sin nada que ofrecer, que es el agujero
-    // que esta tarea vino a tapar.
-    const queria = new Date(argumentos.inicio);
-    if (!Number.isNaN(queria.getTime())) {
-      const revisionDeLaMudanza = revisarInicio({
-        inicio: queria,
-        servicio: datos.agenda,
-        ocupados: await bloquesDelCandidato(db, contexto.barberiaId, queria, datos),
-        parametros: datos.parametros,
-        ahora: contexto.ahora,
+    // que T52f vino a tapar.
+    if (revision !== null && revision.ofrecible) {
+      await guardarMudanza(db, contexto.conversacionId, {
+        servicioId: datos.servicio.id,
+        inicio,
+        nombreTercero: argumentos.nombre_tercero ?? null,
+        turnoId: vigente.id,
+        expiraEn: new Date(contexto.ahora.getTime() + HORAS_PARA_CONFIRMAR * HORA_MS),
       });
-
-      if (revisionDeLaMudanza.ofrecible) {
-        await guardarMudanza(db, contexto.conversacionId, {
-          servicioId: datos.servicio.id,
-          inicio: queria,
-          nombreTercero: argumentos.nombre_tercero ?? null,
-          turnoId: vigente.id,
-          expiraEn: new Date(contexto.ahora.getTime() + HORAS_PARA_CONFIRMAR * HORA_MS),
-        });
-      }
     }
 
     const local = aLocal(vigente.inicio, datos.zona);
@@ -488,10 +593,15 @@ export async function prepararTurno(
     };
   }
 
-  const inicio = new Date(argumentos.inicio);
-  if (Number.isNaN(inicio.getTime())) {
-    // Un instante ilegible no se puede ni ubicar en el día, así que las
-    // alternativas salen sin preferencia: lo que haya más próximo.
+  // **El instante ilegible queda acá abajo, y es una decisión de A2.** Podría
+  // haber subido con la grilla —el resultado es el mismo `SLOT_NO_VALIDO`— y no
+  // subió por dos motivos: su respuesta también es una lista de alternativas
+  // para un segundo turno que hoy no se puede sacar, igual que el ocupado; y un
+  // instante que no se puede leer **no es una hora en la que la barbería no
+  // atiende**, que es lo que RF-5.1 nombra. Es un error del modelo, no un pedido
+  // del cliente. Sin instante no se puede ni ubicar el día, así que las
+  // alternativas salen sin preferencia: lo que haya más próximo.
+  if (revision === null) {
     await olvidarPropuesta(db, contexto.conversacionId);
 
     return {
@@ -504,67 +614,26 @@ export async function prepararTurno(
     };
   }
 
-  const revision = revisarInicio({
-    inicio,
-    servicio: datos.agenda,
-    ocupados: await bloquesDelCandidato(db, contexto.barberiaId, inicio, datos),
-    parametros: datos.parametros,
-    ahora: contexto.ahora,
-  });
-
-  const local = aLocal(inicio, datos.zona);
-
+  // Se lo ganaron entre la oferta y el pedido (RF-3.4). Llegar hasta acá sin ser
+  // ofrecible **solo puede ser `OCUPADO`**: los motivos de grilla ya contestaron
+  // arriba. Es la mitad de `revisarInicio` que no subió, y el porqué está en el
+  // comentario de la revisión.
   if (!revision.ofrecible) {
     await olvidarPropuesta(db, contexto.conversacionId);
 
-    if (revision.motivo === 'OCUPADO') {
-      return {
-        resultado: 'SLOT_OCUPADO',
-        servicio: datos.servicio,
-        horarios: await alternativasA(db, contexto, datos.servicio.id, {
-          fecha_preferida: local.fecha,
-          hora_preferida: local.hora,
-        }),
-      };
-    }
-
-    const porque: PorqueNoValido =
-      revision.motivo === 'FUERA_DE_LA_VENTANA' ? 'fuera_de_la_ventana' : 'fuera_de_la_grilla';
-
-    const alternativas = await alternativasA(
-      db,
-      contexto,
-      datos.servicio.id,
-      preferenciaDeAlternativas(local, porque),
-    );
-
-    const apuntaba = leApuntaba({
-      pedido: inicio,
-      pedida: local.hora,
-      porque,
-      alternativas,
-      parametros: datos.parametros,
-    });
-
-    // La hora de al lado **queda escrita** (T52f, viene de T52e). El mensaje
-    // que la propone no lista las alternativas, así que lo último que el
-    // cliente vio es esa hora y nada más: `horariosOfrecidos` tiene que decir
-    // eso y no la tanda que `alternativasA` acaba de guardar. Sin esto, el
-    // sistema no sabe que prometió nada —se midió: el modelo prepara 4 de 7
-    // veces y las otras se desdice— y el atajo del botón no puede cotejarla.
-    if (apuntaba !== null) {
-      await guardarHorariosOfrecidos(db, contexto.conversacionId, [apuntaba.horario.inicio]);
-    }
+    const local = aLocal(inicio, datos.zona);
 
     return {
-      resultado: 'SLOT_NO_VALIDO',
-      porque,
+      resultado: 'SLOT_OCUPADO',
       servicio: datos.servicio,
-      horarios: alternativas,
-      alQueApuntaba: apuntaba,
+      horarios: await alternativasA(db, contexto, datos.servicio.id, {
+        fecha_preferida: local.fecha,
+        hora_preferida: local.hora,
+      }),
     };
   }
 
+  const local = aLocal(inicio, datos.zona);
   const expiraEn = new Date(contexto.ahora.getTime() + HORAS_PARA_CONFIRMAR * HORA_MS);
   const nombreTercero = argumentos.nombre_tercero ?? null;
 

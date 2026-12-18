@@ -34,25 +34,116 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
 
 ## Fase 1 — Lo barato y medido (RF-5, RF-2.5, RF-6)
 
-- [ ] **A1. El inventario de los tests que fijan el orden de hoy.** No toca código: lee
-      `tests/agent/executors/preparar-turno.test.ts` (1.105 líneas) y lista qué tests afirman
-      `YA_TIENE_TURNO` sobre un horario que la grilla no tiene, o sea cuáles **cambian de resultado a
-      propósito** cuando entre A2.
+- [x] **A1. El inventario de los tests que fijan el orden de hoy.** Hecha el **2026-12-18**. No tocó
+      código: leyó `tests/agent/executors/preparar-turno.test.ts` (1.105 líneas, **59 tests**) y
+      clasificó los **12** del `describe('el cliente ya tiene un turno (RF-3.5)')`, que es el único
+      bloque que depende del orden.
       *Cubre:* **D6**, que lo pide textualmente: *"lo primero de la tarea no es escribir: es mirar qué
-      tests fijan el orden de hoy"*.
+      tests fijan el orden de hoy"*. Habilita **A2** (RF-5.1 y RF-2.5).
       *Hecho cuando:* la lista está escrita en esta tarea, con el nombre de cada test y qué va a
       afirmar después. Un test que cambie sin estar en esta lista se trata como regresión, no como
-      cambio previsto.
+      cambio previsto. ✔
 
-- [ ] **A2. La grilla se valida antes de mirar el turno vigente.** `preparar-turno.ts`: el orden pasa
-      a ser servicio → instante legible → `revisarInicio` → turno vigente → `ok`, así que
-      `SLOT_NO_VALIDO` le gana a `YA_TIENE_TURNO` y no al revés.
-      *Cubre:* **RF-5.1**, **RF-2.5** (misma causa) y **D6**. **DT1**: `revisarInicio` queda llamada
-      una sola vez y la segunda —hoy en `:456`— desaparece con su consulta a `bloquesDelCandidato`.
+      **Grupo A — cambia de resultado. Uno solo, y no es de RF-5.**
+
+      | Test | Hoy | Con el reorden completo |
+      | :-- | :-- | :-- |
+      | `se chequea antes que la disponibilidad, porque es la pregunta previa` (`:861`) | `YA_TIENE_TURNO` | `SLOT_OCUPADO` |
+
+      Su nombre **y** su comentario son la decisión vieja escrita: *"ofrecerle alternativas de un
+      segundo turno que no va a poder sacar lo confunde"*. El caso es turno vigente **+ hora ocupada**,
+      no una hora que la grilla no tenga.
+
+      **Grupo B — el aserto sigue pasando, pero por otro camino: quedan vacíos.** Los tres afirman
+      *"no se anota la mudanza"*, y con el orden nuevo el ejecutor **retorna antes de llegar a esa
+      rama**, así que pasan sin probar nada. **A2 los reescribe para afirmar el `resultado`**, que es
+      lo que de verdad cambia.
+
+      | Test | Por qué queda vacío |
+      | :-- | :-- |
+      | `un inicio ilegible no deja una mudanza a medio escribir` (`:774`) | El `NaN` se ataja antes del turno vigente → `SLOT_NO_VALIDO` |
+      | `un horario que la grilla no tiene no se anota como mudanza` (`:784`) | **Es el test del defecto**: su comentario dice *"`YA_TIENE_TURNO` corta antes de mirar la grilla"*. A2 le borra la premisa |
+      | `un horario ocupado tampoco se anota` (`:809`) | Solo si el reorden se lleva también `OCUPADO` — ver el hallazgo de abajo |
+
+      **Grupo C — no cambian (8).** `se lo informa en vez de crear un segundo turno`, `anota la
+      mudanza (T52f)`, `la mudanza lleva el nombre del tercero`, `y la mudanza que sí era tomable no se
+      pierde por ese pedido`, `no guarda la propuesta nueva`, `un turno que ya pasó no lo frena`, `un
+      turno cancelado no lo frena`, `el turno de otro cliente no lo frena`. Todos usan
+      `enFunes(MARTES, '14:00')`, que **está en la grilla y libre**, así que pasan la validación nueva
+      y siguen cayendo en la rama del turno vigente.
+
+      **El hallazgo de la tarea, y cambia el diseño de A2.** `revisarInicio` devuelve `OCUPADO` y los
+      motivos de grilla **en una sola llamada**, así que *"subir la validación"* no es una sola cosa.
+      Si sube todo, cae el test del grupo A y con él su razón escrita: el cliente que ya tiene turno y
+      pide una hora ocupada recibiría una lista de alternativas para un segundo turno que **hoy no
+      puede sacar**. Por eso A2 sube **solo la grilla** —`fuera_de_la_grilla` y `fuera_de_la_ventana`—
+      y deja `OCUPADO` abajo de `YA_TIENE_TURNO`. Con eso **no cambia ningún resultado**: RF-5 queda
+      cumplido, el grupo A sigue pasando con su sentido intacto, y el tercero del grupo B también
+      —porque la guarda de la mudanza usa el `ofrecible` que ya se calculó—, así que el grupo B se
+      reduce a dos. **DT1 se mantiene**: una sola llamada a `revisarInicio`, con sus ramas repartidas a
+      los dos lados del chequeo del turno. Y la tensión **se disuelve sola en la fase 3**: cuando
+      RF-7 permita más de un turno, ofrecer alternativas pasa a ser la respuesta correcta y `OCUPADO`
+      puede subir sin discusión.
+
+      **Fuera de este archivo, dos cosas que A2 va a tocar y conviene tener a mano.**
+      **(1) `tests/agent/executors/mudanza.test.ts:221`** afirma `YA_TIENE_TURNO` con
+      `enFunes(VIERNES, '12:00')`, que está en la grilla y libre —la mudanza se escribe, o sea que
+      `ofrecible` es `true`—: **no cambia**. **(2) El corpus de la 007 sí cambia, y estaba previsto.**
+      `src/eval/situaciones.ts:354` fija la situación `hora-que-no-existe` con `resultado:
+      'YA_TIENE_TURNO'` y su propio `porQueEstaMedida` lo dice: *"el fixture fija el `YA_TIENE_TURNO`
+      de hoy y no el `SLOT_NO_VALIDO` que viene (…) cuando entre RF-5 de la 002 este fixture se muda,
+      y el test de reproducción se pone rojo y avisa"*. El que se pone rojo es
+      `tests/eval/situaciones.test.ts:316`. Es **comportamiento deseado**, no una regresión: A2 muda el
+      fixture y lo reporta.
+
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test` →
+      **3.014 pasados en 84 archivos**, igual que antes, que es lo que tiene que dar una tarea que no
+      toca código. Las cinco puertas en verde.
+
+- [x] **A2. La grilla se valida antes de mirar el turno vigente.** Hecha el **2026-12-18**. El orden
+      de `prepararTurno` pasó a ser servicio → una sola `revisarInicio` → **la grilla** → turno vigente
+      → ilegible → ocupado → `ok`.
+      *Cubre:* **RF-5.1** y **D6**. **DT1** cumplida: `revisarInicio` queda llamada una sola vez y la
+      segunda —la de adentro de `YA_TIENE_TURNO`— desapareció con su consulta a
+      `bloquesDelCandidato`. **RF-2.5 no queda cubierta acá**: lo que destraba es la mitad del camino,
+      y el círculo lo cierra **A4**.
       *Hecho cuando:* pedir una hora que la agenda no tiene **teniendo turno** devuelve
       `SLOT_NO_VALIDO` y no `YA_TIENE_TURNO`; los tests de A1 afirman lo nuevo; ningún otro cambia; y
-      el caso medido del 2026-11-21 —las 20:00 de un viernes— está reproducido como test.
-      *Mutante obligatorio:* volver el orden al de hoy tiene que poner rojo el caso del recorrido.
+      el caso medido del 2026-11-21 —las 20:00 de un viernes— está reproducido como test. ✔
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test` →
+      **3.022 pasados en 84 archivos** (eran 3.014; +8) · `typecheck`, `lint`, `build` y `format:check`
+      en verde, con `npm run format` antes.
+
+      **Sube solo la grilla, que es lo que A1 encontró.** `fuera_de_la_grilla` y
+      `fuera_de_la_ventana` pasan arriba del chequeo del turno; **`OCUPADO` no**, porque su respuesta
+      es una lista de alternativas para un segundo turno que hoy el cliente no puede sacar, que es lo
+      que `se chequea antes que la disponibilidad` defiende desde T37. **El instante ilegible tampoco
+      subió**, y esto corrige a A1: su tabla lo daba por subido. No es una hora que la barbería no
+      atienda —es un error del modelo— y su respuesta también es una lista, así que cae junto al
+      ocupado. Gracias a eso el grupo B de A1 quedó en **un solo test** reescrito en vez de tres, y
+      **ningún resultado cambió** fuera de lo que RF-5.1 pide. Las dos asimetrías se van solas cuando
+      entre RF-7.
+
+      **Tres mutantes.** (a) subir `revisarInicio` entera → caen **6**, entre ellas las dos que
+      defienden el ocupado; (b) apagar la rama que subió → caen **22**, porque carga todo el tráfico
+      de `SLOT_NO_VALIDO`: es romo y no prueba el orden; (c) **el quirúrgico** —la rama nueva condicionada
+      a que no haya turno vigente, o sea el orden viejo exacto— → caen **exactamente los 6** que esta
+      tarea agregó o reescribió, y ninguno más. Ese es el que prueba que esos 6 miden el orden.
+
+      **Un defecto del fixture, encontrado acá.** El `beforeEach` del test limpiaba `propuesta` y
+      `mudanza` pero **no `horariosOfrecidos`**, que es el mismo defecto que su propio comentario
+      describe. Se vio porque un test nuevo —que la hora de al lado queda anotada también para el
+      cliente con turno— **pasaba en verde antes de tocar el ejecutor**, con lo que había dejado otro
+      test. Arreglado; ningún test existente dependía de la fuga.
+
+      **Y la predicción de A1 sobre el corpus de la 007 salió mal, en el peor sentido.** A1 anotó que
+      `tests/eval/situaciones.test.ts:316` se iba a poner rojo y avisar. **No se puso rojo**:
+      `situaciones.ts` fija la **salida** a mano y `moldeDeHoy` compone sobre ella, así que nunca llama
+      al ejecutor. O sea que el corpus quedó describiendo un comportamiento que el código ya no
+      produce —deriva silenciosa, que es peor que un test rojo—. No se mudó el fixture, porque mudarlo
+      sin volver a medir deja la línea base inconsistente y la medición va en **A7** por decisión del
+      builder; lo que sí se hizo es **anotarlo en el propio fixture**, con la fecha y el motivo, para
+      que no siga pareciendo vigente.
 
 - [ ] **A3. La hora ambigua que no existe en ninguna de sus dos lecturas.** *"a las 8"* cuando ni las
       08:00 ni las 20:00 se pueden tomar se contesta con que a esa hora no se atiende, y **no** con

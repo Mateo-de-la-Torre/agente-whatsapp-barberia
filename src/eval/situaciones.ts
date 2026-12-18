@@ -347,7 +347,13 @@ export const SITUACIONES: SituacionMedida[] = [
       'ofreció cambiar su turno por un horario que no existe. El fixture fija el ' +
       'YA_TIENE_TURNO de hoy y no el SLOT_NO_VALIDO que viene: R6 mide la línea base ' +
       'sobre el comportamiento que existe. Cuando entre RF-5 de la 002 este fixture ' +
-      'se muda, y el test de reproducción se pone rojo y avisa.',
+      'se muda, y el test de reproducción se pone rojo y avisa. **RF-5.1 entró el ' +
+      '2026-12-18 (A2 de la 002) y el test NO se puso rojo**: este fixture fija la ' +
+      'salida a mano y `moldeDeHoy` compone sobre ella, así que nunca llama al ' +
+      'ejecutor y no se entera de que el orden cambió. O sea que desde esa fecha la ' +
+      'situación describe un comportamiento que el código ya no produce: hoy ese ' +
+      'mismo pedido devuelve SLOT_NO_VALIDO. Se muda junto con la medición, que por ' +
+      'decisión del builder va en A7 para no pagar una corrida aparte.',
     molde: {
       via: 'componer',
       salida: {
