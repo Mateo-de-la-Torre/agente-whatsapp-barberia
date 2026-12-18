@@ -62,6 +62,7 @@ Los cinco primeros corren sin nada más instalado. `dev`, `start`, los de Prisma
 - Los botones y listas nativos de WhatsApp son un atajo, nunca la única vía ni el primer mensaje: todo flujo se tiene que poder completar escribiendo.
 - No tocar nada que esté en producción con un cliente real (deploy, precios, cobro) sin ok explícito del builder.
 - Nunca commitear `.env` ni credenciales; `.env.example` se actualiza cada vez que aparece una variable nueva.
+- **Ningún teléfono real entra al repo, tampoco en la documentación.** El repo se trata como si fuera público. Las verificaciones manuales se copian de la pantalla tal cual, y ahí es por donde se cuela: cuando una nota tiene que mostrar el formato de un título, de una descripción de Calendar o de un log, el número va enmascarado (`54341XXXXXXX`) o inventado (`5493415551234`), nunca el del builder ni el del barbero. Lo mismo con mails de clientes e ids de calendario reales —esos van por argumento del comando, no en un archivo (D3)—. Antes de pushear: `git grep -nE "54[0-9]{10,}"` y que lo que salga sean todos inventados.
 
 ## Al terminar cualquier tarea
 - `npm run build`, `npm run typecheck`, `npm test` y `npm run lint` pasan los cuatro. Si tocaste código, `npm run format` antes de darla por terminada.

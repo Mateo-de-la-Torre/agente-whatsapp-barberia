@@ -1022,7 +1022,7 @@ describe('datosDeLaSalida: cuando no hay nada que respaldar', () => {
         motivo: 'se quejó del precio',
         telefonoDelBarbero: '+5493415550000',
         nombreDelBarbero: 'Suncho',
-        cliente: { nombre: 'Mateo', telefono: '+5493415899028' },
+        cliente: { nombre: 'Mateo', telefono: '+5493415550028' },
         turno: TURNO,
       } as unknown as SalidaDeUnEjecutor,
       EL_SABADO,
@@ -1039,7 +1039,7 @@ describe('datosDeLaSalida: cuando no hay nada que respaldar', () => {
         motivo: 'se quejó del precio',
         telefonoDelBarbero: '+5493415550000',
         nombreDelBarbero: 'Suncho',
-        cliente: { nombre: 'Mateo', telefono: '+5493415899028' },
+        cliente: { nombre: 'Mateo', telefono: '+5493415550028' },
       },
       EL_SABADO,
     );
@@ -1133,8 +1133,8 @@ describe('la lista blanca sigue cerrada (RF-4.3)', () => {
    * nuevo tiene más a mano—.
    */
   const LO_QUE_SE_PODRIA_COLAR = {
-    telefono: '+5493415899028',
-    cliente: { nombre: 'Mateo', telefono: '+5493415899028' },
+    telefono: '+5493415550028',
+    cliente: { nombre: 'Mateo', telefono: '+5493415550028' },
     conversacionId: 'conv-1',
     secretoInterno: 'no debería salir',
   };

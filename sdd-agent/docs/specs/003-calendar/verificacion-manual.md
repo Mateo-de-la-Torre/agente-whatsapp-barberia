@@ -31,7 +31,7 @@ barbero no se corrió nada todavía: eso es C22, postergado por decisión del bu
 **La nota del caso feliz:** no se corrió paso por paso, pero **B no puede dar verde sin él** — para
 que un evento desaparezca, primero se tuvo que escribir. De los detalles del §1.8 se confirmaron tres
 el 2026-12-05, mirando el evento del turno de las 11:20 del 11-dic: **título** `Corte de pelo —
-Mateo`, **descripción** `Tel: 543415899028` y **duración real** (11:20–12:00, los 40 minutos del
+Mateo`, **descripción** `Tel: 54341XXXXXXX` y **duración real** (11:20–12:00, los 40 minutos del
 servicio y no un bloque de la grilla; de paso, la conversión de zona, que en la base es 14:20 UTC).
 Quedan sin mirar **los invitados** —tiene que no haber ninguno— y el color, que es el del calendario
 hasta que se elija la paleta (Q8).
@@ -281,7 +281,7 @@ feliz, `actualizar` acá y `borrar` en la cancelación.
 `Tel: <número de quien escribió>` y `Reservó: <quien escribió>`. El título nombra al que se sienta en
 la silla.
 
-**Pasó el 2026-12-07:** `14:00 - 14:40 Corte de pelo — Benja`, `Tel: 543415899028 Reservó: Mateo`.
+**Pasó el 2026-12-07:** `14:00 - 14:40 Corte de pelo — Benja`, `Tel: 54341XXXXXXX Reservó: Mateo`.
 El teléfono es el del titular, que es a quién hay que llamar.
 
 ---
