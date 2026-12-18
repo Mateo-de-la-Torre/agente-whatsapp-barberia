@@ -81,13 +81,17 @@ export const CICLOS_EN_PARALELO = 5;
  * recibe dos respuestas de todas formas—. El doble deja lugar para que entre al
  * menos un mensaje más después del primer reinicio.
  *
- * Veinte segundos es el peor caso de espera y está **arriba** del techo de
- * RNF-1, a propósito: solo lo paga quien no deja de escribir, y ahí la
- * alternativa es contestarle a medias lo que todavía está diciendo. No es
- * configurable por barbería (RNF-3), por lo mismo que `VENTANA_JUNTAR_MS` y
- * `TTL_LOCK_MILISEGUNDOS`.
+ * Catorce segundos es el peor caso de espera —eran veinte hasta el 2026-12-18,
+ * y bajaron con la ventana—. Sigue **arriba** del techo de 10 s de RNF-1, menos
+ * que antes pero arriba, y eso es a propósito: solo lo paga quien no deja de
+ * escribir, y ahí la alternativa es contestarle a medias lo que todavía está
+ * diciendo. No es configurable por barbería (RNF-3), por lo mismo que
+ * `VENTANA_JUNTAR_MS` y `TTL_LOCK_MILISEGUNDOS`.
+ *
+ * Que sea el doble **tiene un test** desde el 2026-12-17 y ya no solo este
+ * comentario: mover uno de los dos solo es lo que ese test no deja pasar.
  */
-export const TOPE_JUNTAR_MS = 20_000;
+export const TOPE_JUNTAR_MS = 14_000;
 
 /**
  * Si todavía conviene esperar antes de contestar, o si ya es hora.

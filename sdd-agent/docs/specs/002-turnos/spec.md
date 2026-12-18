@@ -217,7 +217,7 @@ Llegaron acá el **2026-11-25**, por decisión del builder, cuando la 001 se que
 
 **Lo que hoy distorsionaría la medición**, y es la razón de esperar:
 
-- **La espera de la tanda: 12 a 13,5 s.** T52h junta los mensajes seguidos del cliente con una ventana de 10 s, y el ciclo tarda 2 a 3,5 s más. Un mensaje solo también paga los 10 s. La nota de T52h dice textual que si esos 10 s se sienten lentos, el número se revisa **con el cronómetro y no con la calculadora**: o sea que esta prueba es la que lo decide, y conviene que decida sobre el valor definitivo.
+- **La espera de la tanda: 8 a 13 s, desde que la ventana bajó.** T52h junta los mensajes seguidos del cliente con una ventana que el **2026-12-18 pasó de 10 s a 7 s** —y el tope, que se mueve con ella, de 20 a 14—, y encima corre el ciclo, medido en R24 entre 1,2 y 6,2 s (mediana 3,0). Un mensaje solo también paga los 7 s, que es de dónde sale la mayor parte de la mejora: la ventana la paga *todo* mensaje. La baja la pidió el builder **usando el agente por WhatsApp de verdad**, que es la revisión *"con el cronómetro y no con la calculadora"* que T52h dejó anotada, hecha antes de esta prueba y no por ella. Lo que le queda a esta prueba ya no es elegir el número sino confirmar que 7 s no se sienten lentos.
 - **Las cuatro confirmaciones** del recorrido del anexo, que RF-2 viene a bajar a dos mensajes del cliente.
 - **Las repreguntas que RF-5 saca:** una hora puntual libre que hoy se contesta con una lista, y el `YA_TIENE_TURNO` que se adelanta a mirar si la hora existe.
 

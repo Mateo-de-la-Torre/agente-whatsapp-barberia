@@ -208,7 +208,7 @@ describe('inbox.queue.ts', () => {
       expect(job.opts.backoff).toEqual({ type: 'exponential', delay: 500 });
     });
 
-    pruebaConRedis('espera diez segundos antes de atender, para juntar lo seguido', async () => {
+    pruebaConRedis('espera siete segundos antes de atender, para juntar lo seguido', async () => {
       await encolar(CLAVE);
 
       const [job] = await enLaCola();
@@ -217,7 +217,7 @@ describe('inbox.queue.ts', () => {
       // respuesta a la primera. El reinicio sale de que haya un job por
       // mensaje, cada uno con su propia espera. El número va a mano a propósito:
       // es el que hay que venir a cambiar acá si alguien mueve la constante.
-      expect(job.opts.delay).toBe(10000);
+      expect(job.opts.delay).toBe(7000);
     });
 
     pruebaConRedis('los jobs terminados no se acumulan para siempre', async () => {

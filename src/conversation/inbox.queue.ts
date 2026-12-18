@@ -59,28 +59,39 @@ export type JobBandeja = ClaveConversacion;
  * reprogramar nada ni un `jobId` por conversación —que además perdería
  * mensajes, ver `encolar`—.
  *
- * **Diez segundos, y antes eran cuatro.** Los cuatro salían del presupuesto de
- * RNF-1 y no alcanzaron ni una vez en WhatsApp de verdad (T52h): tres tandas
- * escritas a un ritmo normal llegaron separadas por 5, 4 y 6 segundos, y las
- * tres quedaron afuera. La causa de que el margen fuera más chico de lo
- * calculado también está medida: **Meta tarda 3 o 4 segundos en entregarnos
- * cada mensaje** —escrito 09:51:25, recibido 09:51:29—, así que dos mensajes
- * escritos casi juntos nos llegan más separados de lo que el cliente los
- * escribió, y esa demora se le cobra igual al presupuesto.
+ * **Siete segundos. Fueron cuatro, después diez, y el 2026-12-18 quedaron en el
+ * medio.** Los cuatro salían del presupuesto de RNF-1 y no alcanzaron ni una vez
+ * en WhatsApp de verdad (T52h): tres tandas escritas a un ritmo normal llegaron
+ * separadas por 5, 4 y 6 segundos, y las tres quedaron afuera. La causa de que
+ * el margen fuera más chico de lo calculado también está medida: **Meta tarda 3
+ * o 4 segundos en entregarnos cada mensaje** —escrito 09:51:25, recibido
+ * 09:51:29—, así que dos mensajes escritos casi juntos nos llegan más separados
+ * de lo que el cliente los escribió, y esa demora se le cobra igual al
+ * presupuesto.
  *
- * El precio asumido: con el ciclo en 2 a 3,5 s medidos, la respuesta sale a los
- * 12 o 13,5 s y **RNF-1 queda excedido** cuando el cliente escribe dos veces.
- * Es una decisión del builder del 2026-11-18, a cambio de que el caso límite de
- * la spec —una sola respuesta con el contexto completo— se cumpla con la gente
- * escribiendo como escribe. Un mensaje solo, que es el caso de siempre, no paga
- * nada de esto: su job es el último y contesta a los 10 s... que también se
- * pagan. Ese es el costo real y hay que medirlo en T53.
+ * **Por qué bajaron igual, y por qué siete y no cinco.** Los diez los paga
+ * *todo* mensaje, también el que viene solo, que es el caso de siempre: el job
+ * del único mensaje es el último y espera la ventana entera antes de empezar.
+ * Con el ciclo medido entre 1,2 y 6,2 s (mediana 3,0), eso ponía la respuesta
+ * del caso normal en 11 a 16 segundos, y es lo que el builder venía sintiendo
+ * como *"tarda demasiado"*. Siete le saca tres segundos a **cada** respuesta y
+ * deja el caso normal en 8 a 13.
+ *
+ * Siete es el punto medio, y lo que lo justifica es que **las tres separaciones
+ * medidas en T52h —5, 4 y 6 s— siguen adentro**, con un segundo de margen sobre
+ * la más grande. Cinco dejaba afuera la de 6 y ponía la de 5 justo en el borde,
+ * o sea que devolvía el caso que los diez vinieron a arreglar. Lo que se pierde
+ * con siete es colchón para una separación mayor a las medidas: si reaparece, el
+ * síntoma es exacto y se reconoce sin instrumentar nada —el agente contesta solo
+ * el primero de dos mensajes seguidos—, y subirla es cambiar este número y el
+ * tope. Es una decisión del builder del 2026-12-18 tomada con esos tres números
+ * a la vista.
  *
  * No es configurable por barbería (RNF-3), por lo mismo que
  * `TTL_LOCK_MILISEGUNDOS`: no es una regla del negocio sino cuánto tolera
  * nuestro propio proceso.
  */
-export const VENTANA_JUNTAR_MS = 10_000;
+export const VENTANA_JUNTAR_MS = 7_000;
 
 /**
  * Cómo se reintenta un job. El motivo no es un Redis caído: es el lock. Si otro

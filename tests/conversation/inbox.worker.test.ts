@@ -380,10 +380,12 @@ describe('inbox.worker.ts', () => {
       expect(hayQueEsperar([recibidoHace(1_000)], AHORA)).toBe(true);
     });
 
-    // El borde exacto: a los cuatro segundos justos la ventana ya se cumplió.
-    // Es el momento en que despierta el job de ese mismo mensaje, así que un `>`
-    // en vez de un `>=` acá lo haría dormirse para siempre.
-    it('a los cuatro segundos justos ya no espera', () => {
+    // El borde exacto: cumplida la ventana justa, ya no se espera. Es el momento
+    // en que despierta el job de ese mismo mensaje, así que un `>` en vez de un
+    // `>=` acá lo haría dormirse para siempre. El caso va contra la constante y
+    // no contra un número: la ventana ya se movió una vez (4 s → 10 s → 7 s) y
+    // un literal acá lo volvería a dejar mintiendo.
+    it('cumplida la ventana justa ya no espera', () => {
       expect(hayQueEsperar([recibidoHace(VENTANA_JUNTAR_MS)], AHORA)).toBe(false);
     });
 
@@ -405,6 +407,15 @@ describe('inbox.worker.ts', () => {
     it('en el tope justo también contesta', () => {
       const pendientes = [recibidoHace(TOPE_JUNTAR_MS), recibidoHace(500)];
       expect(hayQueEsperar(pendientes, AHORA)).toBe(false);
+    });
+
+    // Los dos números se mueven juntos, y hasta acá eso vivía solo en un
+    // comentario. Con el tope **igual** a la ventana el reinicio deja de existir
+    // (el caso de abajo lo demuestra) y con el tope por debajo nunca se espera a
+    // nadie. El 2026-12-18 la ventana bajó de 10 s a 7 s y el tope tuvo que
+    // bajar con ella: esto es lo que falla si la próxima vez se mueve uno solo.
+    it('el tope es exactamente el doble de la ventana', () => {
+      expect(TOPE_JUNTAR_MS).toBe(2 * VENTANA_JUNTAR_MS);
     });
 
     // La prueba de que el tope está **arriba** de la ventana, y no es un detalle:
