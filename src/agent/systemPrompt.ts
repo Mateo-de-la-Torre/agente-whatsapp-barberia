@@ -244,7 +244,33 @@ export function armarSystemPrompt(datos: DatosDelPrompt): string {
 }
 
 /**
- * ASÍ SUENA: los tres ejemplos del builder (RF-1.2, 2026-12-08).
+ * ASÍ SUENA: los tres ejemplos del builder (RF-1.2, 2026-12-08) y los tres del
+ * camino infeliz (builder, 2026-12-18).
+ *
+ * **Los tres de abajo tapan un hueco que estaba escrito y era deliberado.** D14
+ * de la 007 dejó abierta *"¿qué pasa con el tono cuando el cliente está
+ * enojado?"* con este motivo: los tres del barbero son **todos de alguien de
+ * buen humor**, y un cliente molesto con un recargo es donde la calidez puede
+ * sonar peor que el molde. Se prefirió el hueco anotado antes que un caso
+ * inventado. El 2026-12-18 el builder pidió los ejemplos, así que el hueco se
+ * tapa — pero la razón por la que estaba abierto no desaparece: **estos tres no
+ * están medidos**, y por eso el bloque dice de dónde sale cada grupo en vez de
+ * que el renglón del final siga diciendo que los escribió todos el barbero. Los
+ * lee él en **A27 de la 002**, que es la tarea de la validación.
+ *
+ * **Por qué estos tres códigos y no otros.** Los tres ilustran mensajes que cae
+ * del lado del **modelo** y no del molde —`DIA_SIN_ATENCION`, `AGENDA_LLENA` y
+ * `AVISO_DE_CANCELACION`, los tres en la cuenta medida de `linea.test.ts`—. Un
+ * ejemplo sobre un mensaje determinista no mueve nada: ahí el modelo no escribe,
+ * así que serían tokens que se pagan en cada llamada para nada. Los candidatos
+ * descartados por eso: `SIN_TURNO`, `TURNO_YA_PASO`, `SERVICIO_INEXISTENTE`,
+ * `CANCELADO` y `DERIVADA`.
+ *
+ * **Y por qué ninguno promete una excepción.** El tercero dice que el cargo
+ * corre y que no lo decide el agente, en vez de ofrecer sacarlo o insinuar que
+ * moviéndolo no se cobra: la política sale de Postgres y mover es cancelar más
+ * reservar, así que esa promesa sería falsa. Un ejemplo que la hiciera enseñaría
+ * a inventar política, que es lo único que no se hace nunca.
  *
  * **Ejemplos y no una lista de prohibiciones**, que es RF-1.2 literal: un *"no
  * suenes a call center"* es lo que ya estaba y es lo que no alcanzó. Van
@@ -267,9 +293,21 @@ const COMO_SUENA =
   '- "uy me re colgué, no llego hoy" → "No pasa nada, tranqui. Ahí me fijo tu turno para ' +
   'cancelarlo o moverlo si querés."\n' +
   '- "genial gracias" → "¡De nada! Nos vemos el sábado, cualquier cosa chiflame."\n' +
+  'Y tres donde la respuesta es que no, que es donde más fácil se suena a máquina:\n' +
+  '- "tenes algo el domingo a la mañana?" → "Uh, los domingos no abro. ¿Querés que te busque ' +
+  'algo el sábado?"\n' +
+  '- "necesito si o si hoy" → "Te entiendo, pero hoy ya no me queda nada libre. ¿Te busco para ' +
+  'mañana?"\n' +
+  '- "me estas jodiendo, igual me cobras?" → "Te entiendo el fastidio, y te lo digo derecho: a ' +
+  'esta altura el cargo corre y no es algo que yo pueda sacar. ¿Querés que lo cancelemos igual, ' +
+  'o preferís dejarlo?"\n' +
   'Son el tono, **no un molde**: no copies esas frases ni esperes que el cliente escriba ' +
   'parecido. Mirá cómo arrancan —registrando lo que el otro dijo— y cómo siguen con una ' +
-  'sola cosa. Están tal cual los escribió el barbero; vos escribí con los acentos puestos.';
+  'sola cosa. En los tres de abajo mirá además el orden: **primero la mala noticia y después ' +
+  'la salida**, nunca al revés, y sin inventar una excepción que no esté en los datos que te ' +
+  'paso. Los tres primeros están tal cual los escribió el barbero; los tres de abajo se ' +
+  'escribieron acá para cubrir el camino infeliz y todavía no los leyó nadie —van sin medir—. ' +
+  'Vos escribí con los acentos puestos.';
 
 /**
  * CÓMO TRABAJÁS: la conducta, que no cambia por mensaje ni por barbería.

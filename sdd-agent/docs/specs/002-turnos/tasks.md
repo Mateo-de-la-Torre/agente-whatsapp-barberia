@@ -1,0 +1,268 @@
+# Tareas — Spec 002 (Turnos: que la conversación avance)
+
+Derivado de `spec.md` y `plan.md`. Cada tarea entra en **20-40 minutos** y está en orden de
+dependencia: si una no se puede empezar, es porque falta una anterior.
+
+Convención: `RF-x` y `RNF-x` remiten a `spec.md`, `Dn` a sus decisiones —**D1 a D12**—, y `DTn` a las
+decisiones técnicas del plan.
+
+**Las tareas de esta spec se numeran `A1`, `A2`…**, de *avance*, que es el título de la spec. La 001
+usó `T1`–`T54`, la 003 usa `C1`–`C24` y la 007 usó `R1`–`R27`. El prefijo es por spec por el motivo
+que dejó escrito la 003: si dos specs numeran en la misma serie, un día las dos tienen una tarea con
+el mismo nombre.
+
+**El orden lo fija D12** (builder, 2026-12-18), que reemplaza el orden de D11: primero lo barato y
+medido (RF-5, RF-6), después lo que duele todos los días (RF-1, RF-2, RF-3), y **RF-7 al final**.
+D11 queda en la spec tal como se tomó; lo que cambió es el orden y el motivo está escrito ahí.
+
+**Una sola tarea gasta tokens y va marcada con 💸: A7**, las 30 redacciones de D10. Ninguna otra toca
+la red, y **ninguna corrida de `npm test` gasta un token**. Antes de esa se avisa (RNF-5).
+
+**Lo que no está acá, a propósito:** la reprogramación como acción propia (fuera de alcance), la
+visita con dos servicios (es **Q6** del barbero y RF-7 no la resuelve), y todo lo de tono y redacción,
+que es la **007** y ya está cerrada.
+
+**Y `RF-4` no tiene ninguna tarea porque está cerrado**, no porque se haya olvidado: **RF-4.1** lo
+cumple T52m y está confirmado en vivo, **RF-4.2** quedó obsoleto del lado conversacional cuando la
+007 sacó el molde de por medio, y **RF-4.3 se migró** a la 007 como su RF-5 el 2026-12-08. Los seis
+requisitos vivos son RF-1, RF-2, RF-3, RF-5, RF-6 y RF-7, y los seis tienen tarea.
+
+Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/schema.test.ts` en
+**78**, las cinco puertas en verde.
+
+---
+
+## Fase 1 — Lo barato y medido (RF-5, RF-2.5, RF-6)
+
+- [ ] **A1. El inventario de los tests que fijan el orden de hoy.** No toca código: lee
+      `tests/agent/executors/preparar-turno.test.ts` (1.105 líneas) y lista qué tests afirman
+      `YA_TIENE_TURNO` sobre un horario que la grilla no tiene, o sea cuáles **cambian de resultado a
+      propósito** cuando entre A2.
+      *Cubre:* **D6**, que lo pide textualmente: *"lo primero de la tarea no es escribir: es mirar qué
+      tests fijan el orden de hoy"*.
+      *Hecho cuando:* la lista está escrita en esta tarea, con el nombre de cada test y qué va a
+      afirmar después. Un test que cambie sin estar en esta lista se trata como regresión, no como
+      cambio previsto.
+
+- [ ] **A2. La grilla se valida antes de mirar el turno vigente.** `preparar-turno.ts`: el orden pasa
+      a ser servicio → instante legible → `revisarInicio` → turno vigente → `ok`, así que
+      `SLOT_NO_VALIDO` le gana a `YA_TIENE_TURNO` y no al revés.
+      *Cubre:* **RF-5.1**, **RF-2.5** (misma causa) y **D6**. **DT1**: `revisarInicio` queda llamada
+      una sola vez y la segunda —hoy en `:456`— desaparece con su consulta a `bloquesDelCandidato`.
+      *Hecho cuando:* pedir una hora que la agenda no tiene **teniendo turno** devuelve
+      `SLOT_NO_VALIDO` y no `YA_TIENE_TURNO`; los tests de A1 afirman lo nuevo; ningún otro cambia; y
+      el caso medido del 2026-11-21 —las 20:00 de un viernes— está reproducido como test.
+      *Mutante obligatorio:* volver el orden al de hoy tiene que poner rojo el caso del recorrido.
+
+- [ ] **A3. La hora ambigua que no existe en ninguna de sus dos lecturas.** *"a las 8"* cuando ni las
+      08:00 ni las 20:00 se pueden tomar se contesta con que a esa hora no se atiende, y **no** con
+      una repregunta sobre cuál de las dos.
+      *Cubre:* **RF-5.2** y **RF-5.3** (mientras el sistema ya tenga los horarios del día, no pregunta
+      nada que esos horarios contesten).
+      *Hecho cuando:* el caso del recorrido —`19:30:42 buscar_disponibilidad → ok` y aun así
+      *"¿A las 8 de la mañana o de la noche?"* a las `19:31:12`— no vuelve a pasar, con test.
+
+- [ ] **A4. El círculo que cierra la hora que el cliente sí eligió.** Cuando pidió una hora imposible
+      y después eligió una buena de la lista ofrecida, la cancelación tiene algo que ofrecer.
+      *Cubre:* **RF-2.5**. **DT3**: decidir, con el test delante, si alcanza con que la segunda vuelta
+      pase por `preparar_turno` —que con A2 termina en `ok` con su `propuesta`— o si hace falta anotar
+      mudanza en el camino que no pasa por el ejecutor.
+      *Hecho cuando:* el tramo medido del 2026-11-21 —`19:45:34 CANCELADO` pelado y el cliente
+      escribiendo *"y tengo turno?"* tres minutos después— se reproduce primero y después pasa.
+
+- [ ] **A5. El catálogo sale con el saludo, cualquiera sea la función del primer ciclo.**
+      `bienvenida.ts:69` deja de exigir `respuestaDirecta`; entra *"el primer ciclo no fue una
+      consulta, una cancelación ni un cambio de su turno"*.
+      *Cubre:* **RF-6.1**, **D7** y **RNF-3** (la condición vive en el código, no en el prompt: T52l
+      ya demostró que el modelo no sostiene esta). **DT4**: `CicloDelSaludo` deja de recibir un
+      booleano que significa *"no hubo función"* y pasa a recibir **cuál** fue.
+      *Hecho cuando:* una sesión que arranca con `registrar_nombre` recibe el catálogo —el caso medido
+      del `19:21:02`—, y la que arranca con `consultar_turno` **no** lo recibe. `nombraUnServicio`
+      sigue filtrando al que ya dijo qué quiere.
+
+- [ ] **A6. El `registrar_nombre` que reescribe el nombre que ya estaba.** `registrar-nombre.ts:82` no
+      compara contra lo guardado y la descripción de la herramienta no excluye el nombre que el prompt
+      ya le da. No rompe nada —escribe el mismo valor— pero **gasta el ciclo del saludo**.
+      *Cubre:* la duda abierta de §9 de la spec, medida dos veces (2026-11-21 y Anexo 3).
+      *Hecho cuando:* está decidido y escrito si el arreglo va en el ejecutor, en la descripción de la
+      herramienta o en los dos, y el caso medido no vuelve a gastar el ciclo.
+
+---
+
+## Fase 2 — Lo que duele todos los días (RF-1, RF-2, RF-3)
+
+- [ ] **A7. 💸 Las 30 redacciones del "no voy a poder ir".** El corpus con el que se mide si el mensaje
+      mapea a `cancelar_turno(confirmado: false)` y no a `consultar_turno`.
+      *Cubre:* **RF-1.1** y **D10** (30 redacciones, el mismo tamaño con el que la 001 midió el
+      mapeo).
+      *Hecho cuando:* el corpus está escrito, el resultado de hoy está medido y reportado tal cual
+      salió, y está dicho cuántas de las 30 mapean mal. **Se avisa antes de correrla** (RNF-5).
+      *Notas:* es lenguaje, así que lo decide el modelo y por eso se mide en vez de prometerse. Es la
+      única tarea de la spec que toca la red.
+      *Y lleva colgada una deuda de la 007, por decisión del builder del 2026-12-18.* Ese día se
+      agregaron al prompt **tres ejemplos del camino infeliz** —`DIA_SIN_ATENCION`, `AGENDA_LLENA` y
+      el cliente molesto con el recargo, que es el hueco que D14 de la 007 había dejado abierto a
+      propósito—. Están puestos y con tests, pero **sin medir**: no se corrió el juez para ver si el
+      tono aguantó con seis ejemplos en vez de tres, y la 007 dejó anotado que hay un punto donde *"el
+      modelo imita el ejemplo en vez de usarlo"*. El builder decidió **no gastar una corrida aparte** y
+      que esa medición entre acá: cuando se corra A7, se corre también `npm run juez --claude` y se
+      reportan las dos cosas. Lo que queda afuera igual es la lectura del barbero, que es **A27**:
+      hasta entonces el prompt dice textualmente que esos tres no los escribió él.
+
+- [ ] **A8. El aviso llega a cancelar y no a consultar.** Lo que A7 haya medido, arreglado — y el
+      arreglo **no puede ser solo un renglón nuevo del prompt sin medirlo** (RNF-3: esta familia lleva
+      cuatro redacciones que no prendieron).
+      *Cubre:* **RF-1.1**.
+      *Hecho cuando:* el corpus de A7 vuelve a correr y el mapeo mejora, con el número antes y
+      después.
+
+- [ ] **A9. La segunda puerta: cancelar o mover, en un solo mensaje.**
+      `cancelar_turno(confirmado: false)` ya devuelve `AVISO_DE_CANCELACION` con la penalidad
+      calculada; falta la salida de **mover**, en los hechos y en el molde de respaldo.
+      *Cubre:* **RF-1.2**. El campo va en `datos-de-la-salida.ts` porque desde la 007 es ahí donde el
+      cliente lee: el guardia de fidelidad bloquea toda cifra que no esté en los hechos.
+      *Hecho cuando:* el aviso ofrece las dos salidas con la penalidad informada de antemano, y el
+      molde de respaldo dice lo mismo que el modelo puede decir.
+
+- [ ] **A10. Los botones del aviso.** Las dos salidas con botones nativos, con los dos límites de la
+      001 intactos.
+      *Cubre:* **RF-1.2.1** y **D8**.
+      *Hecho cuando:* el texto ofrece lo mismo que los botones —se puede completar escribiendo (001,
+      RNF-5)— y si el aviso es el **primer** mensaje de la conversación sale **sin** botones, con
+      test. Los límites de cantidad y caracteres salen de `docs/restricciones-whatsapp.md`.
+
+- [ ] **A11. Si no se puede distinguir, se pregunta cuál.** Entre cancelar y mover, cuando el mensaje
+      no alcanza para saberlo, se pregunta las dos cosas — y **nunca** se contesta con el detalle del
+      turno como si le hubieran preguntado qué turno tiene.
+      *Cubre:* **RF-1.3**.
+      *Hecho cuando:* el tramo medido de las `22:03` —dos `consultar_turno → TURNO_ACTIVO` seguidos
+      sobre un turno que el cliente ya había dicho que no iba a usar— no vuelve a pasar.
+
+- [ ] **A12. La confirmación que se saca, y la que no se saca nunca.** Sin penalidad y con el cambio
+      ya aceptado, la confirmación de la cancelación desaparece. Con penalidad **se queda**, con el
+      monto informado antes.
+      *Cubre:* **RF-2.1**, **RF-2.2**, **D2** y **RNF-2**. **DT7**: *"ya aceptó el cambio"* no es una
+      lectura del modelo, es `Conversacion.mudanza`, que ya existe y ya lo escribe `preparar_turno`.
+      Sin `mudanza` viva, la confirmación se queda.
+      *Hecho cuando:* el recorrido del anexo se completa con **dos** mensajes del cliente en vez de
+      cuatro —el segundo paso, `AVISO_DE_CANCELACION`, es el que desaparece—, y el mismo recorrido
+      **con** penalidad sigue teniendo su confirmación y su monto. Los dos con test.
+
+- [ ] **A13. El que se arrepiente después de que se le canceló el viejo.** Se le vuelve a ofrecer ese
+      horario **si sigue libre**, y se le dice que se fue si ya no está.
+      *Cubre:* **RF-2.6** y **D9**.
+      *Hecho cuando:* nunca se da por recuperado sin mirar la agenda, con un test donde el horario lo
+      tomó otro en el medio. Vale recordar que lo puede haber tomado **Fresha**, que escribe en el
+      mismo calendario.
+
+- [ ] **A14. La hora puntual libre se ofrece sola.** Habiendo un turno exacto a la hora pedida, la
+      respuesta es esa hora y no la grilla del día.
+      *Cubre:* **RF-3.1**, con **RF-3.2** intacto (si no está libre sigue valiendo la de al lado de
+      T52d o los horarios que haya).
+      *Hecho cuando:* el caso medido —`22:05:52`, *"algo a las 4"* leído como `hora_preferida:
+      "16:00"`— se contesta con las 16:00 y no con una lista. **D1**: que el modelo entienda *"algo a
+      las 4"* es uno de los tres aciertos protegidos y no se toca.
+
+---
+
+## Fase 3 — Más de un turno por cliente (RF-7)
+
+- [ ] **A15. El plural en el dominio.** `turnoFuturoActivo` (`domain/booking.ts:322`) devuelve uno;
+      pasa a devolver la lista ordenada.
+      *Cubre:* **RF-7.1**. **DT6**: la singular **no** sobrevive al lado de la plural — se borra en
+      esta misma tarea y sus dos llamadores (`preparar-turno.ts:422` y `turnoQueViene`) se adaptan
+      acá, porque una fuente de verdad doble sobre *"qué turnos tiene"* es lo que después nadie
+      recuerda.
+      *Hecho cuando:* la suite pasa con la lista, y ningún archivo llama a la singular.
+
+- [ ] **A16. Los hechos en plural.** `datos-de-la-salida.ts:222` lleva `turno?: TurnoDeLosDatos`,
+      singular. Aparece el plural.
+      *Cubre:* **RF-7.3**, y es **donde se cumple o se incumple**: si los hechos llevan un turno y el
+      cliente tiene dos, el modelo no puede nombrar el otro — el guardia de fidelidad de la 007 le
+      bloquea el mensaje.
+      *Hecho cuando:* un cliente con dos turnos produce hechos con los dos, y un test lo fija.
+
+- [ ] **A17. `consultar_turno` cuenta todos.** Hoy `turnoQueViene` devuelve el más próximo y
+      `consultar_turno` contesta `TURNO_ACTIVO` con ese.
+      *Cubre:* **RF-7.3**.
+      *Hecho cuando:* con dos turnos el cliente recibe los dos, cada uno con día y hora.
+
+- [ ] **A18. `preparar_turno` deja de frenar.** `YA_TIENE_TURNO` deja de ser un freno: pedir un turno
+      teniendo otro lo toma como uno más.
+      *Cubre:* **RF-7.2**. Llega después de A2, que ya movió esa rama de lugar.
+      *Hecho cuando:* el caso del 2026-11-19 —querer un segundo servicio y que el agente se maree—
+      termina con los dos turnos y un mensaje que dice cuáles tiene.
+
+- [ ] **A19. `turnoDelQueHablamos`, el campo y su escritura.** Un campo en `Conversacion`, hermano de
+      `horariosOfrecidos`: se escribe cada vez que el sistema **nombra** un turno en un mensaje.
+      *Cubre:* la precondición de **RF-7.4**. **DT5**.
+      *Hecho cuando:* la migración está creada y `prisma:generate` corrido; el campo se resetea con la
+      sesión nueva, como los otros cinco; y `tests/prisma/schema.test.ts` —que **asertea el texto de
+      los comentarios del schema**— pasa con el comentario nuevo.
+
+- [ ] **A20. Cancelar el que se nombró, y el candado de que el modelo no elige.**
+      `cancelarTurnoDelCliente` deja de arrancar con *"el que viene"* y usa el de A19. Si no hay
+      ninguno guardado y el cliente tiene más de uno, **no escribe**: pregunta cuál, con día y hora.
+      *Cubre:* **RF-7.4** y el principio de la constitución —Claude nunca escribe en la base—.
+      *Hecho cuando:* `cancelar_turno` **sigue sin argumentos** y hay un test que falla si alguien le
+      agrega un `turno_id`; el id que llega al dominio sigue siendo el del turno que el cliente tenía
+      a la vista; y con dos turnos y nada guardado no se cancela nada.
+      *Notas:* es el único camino de la spec que borra algo que el cliente ya tiene. La garantía que
+      protege el candado es que **el modelo no puede nombrar un turno que el cliente no haya visto**.
+
+- [ ] **A21. Los moldes de respaldo, en plural.** `TURNO_ACTIVO` (`compose.ts:620`), `YA_CONFIRMADO`
+      (`:591`), `AVISO_DE_CANCELACION` (`:630`), `CANCELADO` (`:646`) y `YA_TIENE_TURNO` (`:578`)
+      hablan de *"el turno"*.
+      *Cubre:* **RF-7.3** del lado del respaldo.
+      *Hecho cuando:* con dos turnos, el molde que sale cuando la segunda vuelta falla dice la verdad
+      igual que el del modelo.
+
+- [ ] **A22. El tope de turnos futuros, a la base.** Hoy nada frena a alguien que reserve diez.
+      *Cubre:* la primera duda abierta de RF-7 y **RNF-3**: va a `Barberia`, **nunca hardcodeado**,
+      como los otros doce límites del piloto.
+      *Hecho cuando:* el tope está en la base con su migración, el valor del piloto está en
+      `docs/datos-barberia.md`, y pasado el tope el cliente recibe un mensaje y no un error.
+
+- [ ] **A23. Dos turnos que se solapan.** `BloqueOcupado` ya lo impide; falta el mensaje.
+      *Cubre:* la tercera duda abierta de RF-7.
+      *Hecho cuando:* el intento devuelve algo que el cliente entiende, y no el texto genérico de
+      ocupado.
+
+- [ ] **A24. Lo que RF-7 deja mintiendo.** La mudanza de T52f se ata a un `turnoId` **que ya no
+      bloquea nada**; el renglón del prompt que dice que con un turno en pie no se puede preparar otro
+      deja de ser verdad; y recién acá se tocan los dos renglones de la 001 —`spec.md:60` (RF-3.5) y
+      su línea de fuera de alcance—.
+      *Cubre:* el cierre de **RF-7**, y la instrucción de la spec de que esos dos renglones de la 001
+      *"se tocan cuando esta tarea se haga, no antes"*.
+      *Hecho cuando:* no queda ningún texto, comentario ni renglón del prompt afirmando el límite que
+      esta spec levantó, y la 001 dice que su límite lo levanta la 002.
+
+---
+
+## Fase 4 — Cierre
+
+- [ ] **A25. El recorrido del anexo, repetido entero.** Las cuatro confirmaciones del 2026-11-19, el
+      recorrido del 21 y el del 24, corridos de punta a punta.
+      *Cubre:* los criterios de finalización que se verifican sin gente.
+      *Hecho cuando:* ningún recorrido vuelve a pedir cuatro confirmaciones, ninguna hora inexistente
+      se contesta con una pregunta sobre el turno vigente, y el saludo llega con los servicios.
+
+- [ ] **A26. El recorrido cronometrado con una persona ajena al desarrollo** (§10.1, era T53 de la
+      001).
+      *Cubre:* el criterio de finalización heredado de la 001 —*"un recorrido completo se cronometra
+      en menos de 2 minutos"*— y **D11**, que lo dejó para después de RF-5, RF-7 y RF-2.
+      *Hecho cuando:* saca un turno en **menos de 2 minutos** desde su primer mensaje y sin ayuda. El
+      nombre se pide después de confirmar y no cuenta.
+      *Notas:* la persona se quema una sola vez — la segunda pasada ya conoce el agente y deja de
+      medir lo que el objetivo pide. Por eso va al final. La espera de la tanda es hoy **7 s** y la
+      revisión de ese número ya se hizo con el cronómetro el 2026-12-18, así que esta prueba ya no
+      tiene que elegirlo: solo confirmar que no se siente lento.
+
+- [ ] **A27. La validación con el barbero** (§10.2, era T54 de la 001).
+      *Cubre:* el último criterio de finalización de la spec, y el de la **007** que quedó
+      explícitamente apuntado acá.
+      *Hecho cuando:* el barbero lee conversaciones del agente **en distintas situaciones** y da el
+      visto bueno. Se hace **una sola vez** y cubre lo acumulado en la 001 más lo nuevo de esta spec.
+      *Notas:* el criterio lo reescribió el builder el 2026-12-08 por consecuencia directa de la 007:
+      con la redacción puesta ya no hay una lista de textos que se pueda leer de corrido, así que lo
+      que se valida es **cómo habla**, no un inventario.

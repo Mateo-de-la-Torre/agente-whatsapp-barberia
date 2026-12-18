@@ -1550,10 +1550,51 @@ describe('los tres ejemplos del builder (R23, RF-1.2)', () => {
     ['genial gracias', '¡De nada! Nos vemos el sábado, cualquier cosa chiflame.'],
   ] as const;
 
+  /**
+   * Los del **camino infeliz**, agregados el 2026-12-18 a pedido del builder.
+   *
+   * El hueco que tapan estaba escrito y era deliberado: D14 de la 007 dejó
+   * abierta *"¿qué pasa con el tono cuando el cliente está enojado?"* porque los
+   * tres del barbero son **todos de alguien de buen humor**, y prefirió el hueco
+   * anotado antes que un caso inventado. Lo que cambió es que el builder pidió
+   * los ejemplos; lo que **no** cambia es que estos tres no están medidos, y por
+   * eso el bloque dice de dónde sale cada grupo.
+   *
+   * Los tres códigos que ilustran caen del lado del **modelo** y no del molde
+   * —`DIA_SIN_ATENCION`, `AGENDA_LLENA` y `AVISO_DE_CANCELACION`, los tres en
+   * `DEL_MODELO` de `tests/messages/linea.test.ts`—, que es la condición para
+   * que un ejemplo sirva de algo: sobre un mensaje determinista el modelo no
+   * escribe, así que el ejemplo sería tinta que se paga en cada llamada sin
+   * mover nada.
+   */
+  const LOS_DEL_CAMINO_INFELIZ = [
+    [
+      'tenes algo el domingo a la mañana?',
+      'Uh, los domingos no abro. ¿Querés que te busque algo el sábado?',
+    ],
+    [
+      'necesito si o si hoy',
+      'Te entiendo, pero hoy ya no me queda nada libre. ¿Te busco para mañana?',
+    ],
+    [
+      'me estas jodiendo, igual me cobras?',
+      'Te entiendo el fastidio, y te lo digo derecho: a esta altura el cargo corre y no es algo ' +
+        'que yo pueda sacar. ¿Querés que lo cancelemos igual, o preferís dejarlo?',
+    ],
+  ] as const;
+
   it.each(LOS_TRES)('está el de "%s", con su respuesta', (delCliente, laRespuesta) => {
     expect(prompt).toContain(delCliente);
     expect(prompt).toContain(laRespuesta);
   });
+
+  it.each(LOS_DEL_CAMINO_INFELIZ)(
+    'está el del camino infeliz de "%s", con su respuesta',
+    (delCliente, laRespuesta) => {
+      expect(prompt).toContain(delCliente);
+      expect(prompt).toContain(laRespuesta);
+    },
+  );
 
   it('enseña con ejemplos y no con una lista de prohibiciones', () => {
     // RF-1.2. Lo que se verifica es que el bloque **muestre** la respuesta
@@ -1561,7 +1602,33 @@ describe('los tres ejemplos del builder (R23, RF-1.2)', () => {
     // ya estaba y lo que no alcanzó.
     const bloque = bloquesEstaticos({ barberia: FUNES, servicios: SERVICIOS }).comoSuena;
 
-    expect(bloque.split('→')).toHaveLength(LOS_TRES.length + 1);
+    expect(bloque.split('→')).toHaveLength(LOS_TRES.length + LOS_DEL_CAMINO_INFELIZ.length + 1);
+  });
+
+  it('dice cuáles escribió el barbero y cuáles no', () => {
+    // La línea de hoy dice *"están tal cual los escribió el barbero"* y con los
+    // del camino infeliz adentro eso sería **falso**. No es prolijidad: el
+    // prompt es lo que después se cita como evidencia de qué aprobó el barbero,
+    // y A27 de la 002 es la tarea donde los lee. Hasta entonces, el bloque
+    // tiene que distinguirlos solo.
+    const bloque = bloquesEstaticos({ barberia: FUNES, servicios: SERVICIOS }).comoSuena;
+
+    expect(bloque).toMatch(/los tres primeros.*escribió el barbero/is);
+    expect(bloque).toMatch(/sin medir|no están medidos|todavía no los leyó/i);
+  });
+
+  it('en los del camino infeliz, la mala noticia va antes que la salida', () => {
+    // Es lo que estos tres vienen a enseñar y lo único que los distingue de los
+    // otros como grupo: primero se dice que no, después se ofrece algo. El
+    // orden inverso —ofrecer y después aclarar que no se puede— es el que suena
+    // a que se escondió el problema.
+    for (const [, respuesta] of LOS_DEL_CAMINO_INFELIZ) {
+      const pregunta = respuesta.indexOf('¿');
+
+      expect(pregunta, `"${respuesta}" no cierra con una salida`).toBeGreaterThan(0);
+      // Hay texto antes de la pregunta: la mala noticia no arranca por la salida.
+      expect(respuesta.slice(0, pregunta).trim().length).toBeGreaterThan(20);
+    }
   });
 
   it('avisa que son el tono y no un molde para copiar (T52e)', () => {
