@@ -823,6 +823,76 @@ describe('contestar antes de ofrecer (RNF-4, T52b)', () => {
   });
 });
 
+describe('la hora que no existe en ninguna de sus dos lecturas (RF-5.2, RF-5.3, A3)', () => {
+  /**
+   * Lo medido el 2026-11-21, y son las "dos preguntas de mas" del builder.
+   * Pidio un turno *"a las 8"* para el viernes 27. El agente **ya tenia los
+   * horarios del dia** --`19:30:42 buscar_disponibilidad -> ok`-- y aun asi
+   * pregunto *"A las 8 de la manana o de la noche?"* (`19:31:12`), cuando
+   * **ninguna de las dos existe**: la manana cierra 12:00 y lo ultimo del
+   * viernes es 18:40. Despues llamo a `preparar_turno` con las 20:00, que es la
+   * otra mitad del mismo recorrido y la arregla A2.
+   *
+   * Va en el prompt y no en la descripcion de una herramienta por lo mismo que
+   * la regla de contestar primero: es una conducta --que mirar antes de
+   * preguntar-- y eso se lee antes de elegir herramienta. El dato ya estaba en
+   * la mano; lo que faltaba era la instruccion de mirarlo.
+   */
+  function reglaDeLaHoraAmbigua(): string {
+    const renglones = promptDeFunes()
+      .split('\n')
+      .filter((renglon) => /hora \*\*ambigua\*\*|hora ambigua/i.test(renglon));
+
+    expect(renglones, 'el renglon de la hora ambigua').toHaveLength(1);
+
+    return renglones[0] ?? '';
+  }
+
+  it('dice que con ninguna de las dos lecturas tomable no se pregunta cual', () => {
+    const regla = reglaDeLaHoraAmbigua();
+
+    expect(regla).toMatch(/ninguna de las dos/i);
+    expect(regla).toMatch(/no le preguntes cu[aá]l|no preguntes cu[aá]l/i);
+  });
+
+  it('manda decir que a esa hora no atiende, que es lo que RF-5.2 pide en positivo', () => {
+    // La mitad escrita en positivo: sin esto la regla dice que no pregunte y no
+    // dice que conteste, y el modelo se queda sin salida.
+    expect(reglaDeLaHoraAmbigua()).toMatch(/no atend[eé]s|a esa hora no/i);
+  });
+
+  it('manda ofrecerle lo que si hay', () => {
+    expect(reglaDeLaHoraAmbigua()).toMatch(/lo que s[ií] (hay|tengas|ten[eé]s)/i);
+  });
+
+  it('dice por que la repregunta no sirve, que es el motivo y no el reto', () => {
+    // El motivo importa mas que la prohibicion: una repregunta entre dos horas
+    // que no existen no se puede contestar bien.
+    expect(reglaDeLaHoraAmbigua()).toMatch(/no existen|no te sirve|no se puede/i);
+  });
+
+  it('con una sola lectura tomable tampoco pregunta (RF-5.3)', () => {
+    // La otra mitad de RF-5.3: si solo una de las dos se puede tomar, los
+    // horarios que ya tiene contestan cual era, asi que preguntar sobra.
+    expect(reglaDeLaHoraAmbigua()).toMatch(/una sola|la [uú]nica/i);
+  });
+
+  it('la mala noticia va antes que la salida, como los ejemplos del camino infeliz', () => {
+    const regla = reglaDeLaHoraAmbigua();
+    const noAtiende = regla.search(/no atend[eé]s|a esa hora no/i);
+    const laSalida = regla.search(/lo que s[ií] (hay|tengas|ten[eé]s)/i);
+
+    expect(noAtiende).toBeGreaterThanOrEqual(0);
+    expect(laSalida).toBeGreaterThan(noAtiende);
+  });
+
+  it('no nombra ninguna herramienta', () => {
+    for (const nombre of NOMBRES_DE_HERRAMIENTAS) {
+      expect(reglaDeLaHoraAmbigua()).not.toContain(nombre);
+    }
+  });
+});
+
 describe('el error que no es culpa suya (T52d, RNF-2)', () => {
   /**
    * De la segunda conversación real (2026-11-13, 12:51): la API de Claude

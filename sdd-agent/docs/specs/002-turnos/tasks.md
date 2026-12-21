@@ -145,13 +145,42 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       builder; lo que sí se hizo es **anotarlo en el propio fixture**, con la fecha y el motivo, para
       que no siga pareciendo vigente.
 
-- [ ] **A3. La hora ambigua que no existe en ninguna de sus dos lecturas.** *"a las 8"* cuando ni las
-      08:00 ni las 20:00 se pueden tomar se contesta con que a esa hora no se atiende, y **no** con
-      una repregunta sobre cuál de las dos.
-      *Cubre:* **RF-5.2** y **RF-5.3** (mientras el sistema ya tenga los horarios del día, no pregunta
-      nada que esos horarios contesten).
+- [x] **A3. La hora ambigua que no existe en ninguna de sus dos lecturas.** Hecha el
+      **2026-12-18**. Un renglón nuevo en `COMO_TRABAJAS` (`systemPrompt.ts:349`), entre las reglas de
+      qué preguntar y qué no: la hora ambigua se mira contra los horarios que ya están en la mano
+      **antes** de preguntar nada; con **ninguna de las dos** lecturas tomable se dice que a esa hora
+      no se atiende y se ofrece lo que sí hay; con **una sola** se va con esa sin preguntar.
+      *Cubre:* **RF-5.2** y **RF-5.3**.
       *Hecho cuando:* el caso del recorrido —`19:30:42 buscar_disponibilidad → ok` y aun así
-      *"¿A las 8 de la mañana o de la noche?"* a las `19:31:12`— no vuelve a pasar, con test.
+      *"¿A las 8 de la mañana o de la noche?"* a las `19:31:12`— no vuelve a pasar, con test. **Cubierto
+      a medias, y conviene decirlo:** el test fija que la regla está y qué dice, no que el modelo la
+      obedezca. Que deje de preguntar se mide en **A25**, que repite el recorrido entero; esta tarea no
+      gasta un token.
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test` →
+      **3.029 pasados en 84 archivos** (eran 3.022; +7) · `typecheck`, `lint`, `build` y `format:check`
+      en verde.
+
+      **Es prompt y no plomería, y el motivo está medido.** Lo del 2026-11-21 no fue que al agente le
+      faltara un dato: a las `19:30:42` ya tenía los horarios del día y preguntó igual treinta segundos
+      después. Agregar un hecho nuevo no arregla a alguien que no miró el que tenía, y esa es
+      exactamente la distinción que RF-5.3 escribe —*"mientras el sistema ya tenga en la mano los
+      horarios del día"*—. Por eso va donde va, que además es donde el repo ya midió que pesa más que
+      la descripción de una herramienta.
+
+      **Por qué el renglón dice tres cosas y no una.** RF-5.2 prohíbe la repregunta, y una prohibición
+      sola deja al modelo sin salida: va con la mitad en positivo —decir que no se atiende y ofrecer lo
+      que sí hay— y con el **motivo**, que es que una pregunta entre dos horas que no existen no se
+      puede contestar bien. La tercera es RF-5.3 llevada al caso de al lado: si **una sola** de las dos
+      lecturas se puede tomar, los horarios ya contestan cuál era y preguntar sobra. Y el orden de la
+      frase es el de los tres ejemplos del camino infeliz: primero la mala noticia, después la salida.
+
+      **Tres mutantes.** (a) sacar la mitad que ofrece → caen **2**, la del ofrecimiento y la del
+      orden; (b) invertir el orden —la salida antes que la mala noticia— → cae **1**, la del orden, que
+      es la que no podría caer sola si el test mirara solo que las dos palabras están; (c) sacar la
+      mitad de la lectura única → cae **1**, la de RF-5.3. Siete tests nuevos, los siete rojos antes
+      por la misma causa: el renglón no existía.
+
+      **Lo que cuesta:** 544 caracteres, ~147 tokens en cada vuelta de cada ciclo.
 
 - [ ] **A4. El círculo que cierra la hora que el cliente sí eligió.** Cuando pidió una hora imposible
       y después eligió una buena de la lista ofrecida, la cancelación tiene algo que ofrecer.
