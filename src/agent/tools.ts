@@ -98,7 +98,9 @@ export const HERRAMIENTAS_POR_NOMBRE = {
   registrar_nombre: {
     descripcion:
       'Guarda cómo se llama el cliente. Usala cuando te dice su nombre, o cuando pide ' +
-      'cambiarlo. No la uses para el nombre de otra persona: eso va en `preparar_turno`.',
+      'cambiarlo. No la uses para el nombre de otra persona: eso va en `preparar_turno`. ' +
+      'Y **no la llames con el nombre que ya tenés arriba**: ese ya está guardado, y ' +
+      'volver a guardarlo gasta el turno de respuesta sin cambiar nada.',
     argumentos: z.object({
       nombre: nombreDePersona.describe(
         'Cómo se llama, tal cual te lo dijo: si dijo nombre y apellido, van los dos. Lo ' +

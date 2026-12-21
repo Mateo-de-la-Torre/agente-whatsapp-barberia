@@ -138,6 +138,16 @@ beforeAll(async () => {
 beforeEach(async () => {
   if (!hayBase) return;
   await prisma.turno.deleteMany({ where: { barberiaId: { in: [ids.barberia, ids.otra] } } });
+
+  // **Los nombres también, y esto se encontró con A6.** El `beforeEach` limpiaba
+  // los turnos y nada más, así que el nombre que escribía un test se lo
+  // encontraba el siguiente: para cuando corrían los del espejo, `sinNombre` ya
+  // se llamaba "Mateo" y volvían a escribirle el mismo valor sin que se notara.
+  // Desde que el ejecutor no reescribe lo que ya está, eso dejaba dos tests en
+  // rojo diciendo la verdad. Cada uno arranca de la fila como la declara el
+  // fixture.
+  await prisma.cliente.update({ where: { id: ids.sinNombre }, data: { nombre: null } });
+  await prisma.cliente.update({ where: { id: ids.conNombre }, data: { nombre: 'Juan' } });
 });
 
 /** Un turno de este cliente, corrido respecto de AHORA. */
@@ -338,6 +348,108 @@ describe('el aislamiento entre barberías', () => {
         espejoFalso().puertos,
       ),
     ).rejects.toThrow();
+  });
+});
+
+describe('el nombre que ya estaba (A6)', () => {
+  /**
+   * **Medido dos veces: el 2026-11-21 y en el Anexo 3.** El primer ciclo de la
+   * sesion fue `19:21:02 registrar_nombre -> ok` y le escribio a la fila el
+   * nombre que ya estaba guardado desde el 2026-11-12. No rompia nada --el
+   * valor es el mismo-- pero se gastaba el ciclo del saludo, que es justo el
+   * que RF-6 quiere.
+   *
+   * Y cuesta mas que un ciclo: el ejecutor encola un job de calendario **por
+   * cada turno futuro**, asi que una escritura redundante manda a reescribir
+   * eventos de Google que no cambian en nada.
+   */
+  async function ponerleDeNombre(clienteId: string, nombre: string): Promise<void> {
+    await prisma.cliente.update({ where: { id: clienteId }, data: { nombre } });
+  }
+
+  prueba('el mismo nombre no encola un solo job de calendario', async () => {
+    await ponerleDeNombre(ids.conNombre, 'Mateo');
+    await nuevoTurno(ids.conNombre, DIA_MS);
+    const espejo = espejoFalso();
+
+    const salida = await registrarNombre(
+      prisma,
+      { barberiaId: ids.barberia, clienteId: ids.conNombre, ahora: AHORA },
+      { nombre: 'Mateo' },
+      espejo.puertos,
+    );
+
+    expect(salida.resultado).toBe('ok');
+    expect(espejo.encolados).toEqual([]);
+  });
+
+  prueba('y tampoco toca la fila', async () => {
+    await ponerleDeNombre(ids.conNombre, 'Mateo');
+    const escribir = vi.spyOn(prisma.cliente, 'updateMany');
+
+    try {
+      await registrarNombre(
+        prisma,
+        { barberiaId: ids.barberia, clienteId: ids.conNombre, ahora: AHORA },
+        { nombre: 'Mateo' },
+        espejoFalso().puertos,
+      );
+
+      expect(escribir).not.toHaveBeenCalled();
+    } finally {
+      escribir.mockRestore();
+    }
+  });
+
+  prueba('el mismo nombre escrito de otra manera tampoco, que es el caso fino', async () => {
+    // La comparacion va **despues** de normalizar: "  mateo " es el mismo
+    // nombre que "Mateo", y compararlo crudo lo haria escribir igual.
+    await ponerleDeNombre(ids.conNombre, 'Mateo');
+    await nuevoTurno(ids.conNombre, DIA_MS);
+    const espejo = espejoFalso();
+
+    const salida = await registrarNombre(
+      prisma,
+      { barberiaId: ids.barberia, clienteId: ids.conNombre, ahora: AHORA },
+      { nombre: '  mateo  ' },
+      espejo.puertos,
+    );
+
+    expect(salida.resultado).toBe('ok');
+    expect(await nombreDe(ids.conNombre)).toBe('Mateo');
+    expect(espejo.encolados).toEqual([]);
+  });
+
+  prueba('pero uno distinto se escribe y encola, que es RF-1.5 intacto', async () => {
+    await ponerleDeNombre(ids.conNombre, 'Mateo');
+    const turno = await nuevoTurno(ids.conNombre, DIA_MS);
+    const espejo = espejoFalso();
+
+    const salida = await registrarNombre(
+      prisma,
+      { barberiaId: ids.barberia, clienteId: ids.conNombre, ahora: AHORA },
+      { nombre: 'Lucas' },
+      espejo.puertos,
+    );
+
+    expect(salida.resultado).toBe('ok');
+    expect(await nombreDe(ids.conNombre)).toBe('Lucas');
+    expect(espejo.encolados).toEqual([turno]);
+  });
+
+  prueba('el cliente de otra barberia sigue sin tocarse y avisa', async () => {
+    // La guardia del inquilino no se puede haber aflojado con la comparacion
+    // nueva: si la fila no es de esta barberia, no se lee ni se escribe nada.
+    await expect(
+      registrarNombre(
+        prisma,
+        { barberiaId: ids.barberia, clienteId: ids.deLaOtra, ahora: AHORA },
+        { nombre: 'Intocable' },
+        espejoFalso().puertos,
+      ),
+    ).rejects.toThrow(/no es de la barber/i);
+
+    expect(await nombreDe(ids.deLaOtra)).toBe('Intocable');
   });
 });
 

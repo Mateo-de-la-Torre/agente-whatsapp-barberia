@@ -79,6 +79,29 @@ export async function registrarNombre(
   // vacío y que el barbero vea un cliente sin identificar y sin teléfono.
   if (nombre.length === 0) return { resultado: 'NOMBRE_INVALIDO' };
 
+  // **El nombre que ya estaba no se vuelve a escribir (A6).** Medido dos veces
+  // —el 2026-11-21 y el Anexo 3—: el modelo llamó a esta herramienta con el
+  // nombre que el propio prompt le acababa de dar (`systemPrompt.ts:547` dice
+  // *"ya lo tenés guardado"*), y la fila recibió el mismo valor que ya tenía.
+  //
+  // Escribirlo no rompía nada; lo que cuesta está abajo. `reescribirSusEventos`
+  // encola un job **por cada turno futuro**, así que una escritura que no
+  // cambia nada manda a reescribir eventos de Google idénticos a los que ya
+  // están. Por eso la comparación corta antes de las dos cosas.
+  //
+  // Va **después** de normalizar, que es la mitad fina: `"  mateo "` es el
+  // mismo nombre que `"Mateo"`, y compararlo crudo lo dejaría pasar.
+  //
+  // Si la fila no existe o no es de esta barbería, esto no decide nada: sigue
+  // de largo y la escritura de abajo es la que avisa, para que el error salga
+  // de un solo lugar.
+  const guardado = await db.cliente.findFirst({
+    where: { id: contexto.clienteId, barberiaId: contexto.barberiaId },
+    select: { nombre: true },
+  });
+
+  if (guardado !== null && guardado.nombre === nombre) return { resultado: 'ok', nombre };
+
   // `updateMany` y no `update` para poder exigir **también** la barbería: el
   // `clienteId` lo pone el backend desde la conversación y no el modelo, así
   // que uno ajeno sería un bug nuestro, pero un bug que escribe en la fila de

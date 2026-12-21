@@ -253,12 +253,46 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       de ellos preexistentes: el fixture perdió el campo viejo, que es la señal de que el cambio de
       forma llegó a todos lados.
 
-- [ ] **A6. El `registrar_nombre` que reescribe el nombre que ya estaba.** `registrar-nombre.ts:82` no
-      compara contra lo guardado y la descripción de la herramienta no excluye el nombre que el prompt
-      ya le da. No rompe nada —escribe el mismo valor— pero **gasta el ciclo del saludo**.
+- [x] **A6. El `registrar_nombre` que reescribe el nombre que ya estaba.** Hecha el **2026-12-21**.
+      El arreglo fue **en los dos lados**, y están divididos por lo que cada uno puede: el ejecutor
+      corta la escritura, la descripción intenta cortar la llamada.
       *Cubre:* la duda abierta de §9 de la spec, medida dos veces (2026-11-21 y Anexo 3).
       *Hecho cuando:* está decidido y escrito si el arreglo va en el ejecutor, en la descripción de la
-      herramienta o en los dos, y el caso medido no vuelve a gastar el ciclo.
+      herramienta o en los dos, y el caso medido no vuelve a gastar el ciclo. ✔ con la mitad
+      determinista medida; la otra mitad se mide en A25.
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test` →
+      **3.049 pasados en 84 archivos** (eran 3.043; +6) · `typecheck`, `lint`, `build` y `format:check`
+      en verde.
+
+      **Costaba más que un ciclo, y eso no estaba escrito.** La spec decía *"no rompe nada —escribe el
+      mismo valor— pero se gasta el ciclo del saludo"*. Hay un costo abajo que nadie había mirado:
+      `reescribirSusEventos` encola un job de calendario **por cada turno futuro confirmado**, así que
+      una escritura que no cambia nada manda a reescribir eventos de Google idénticos a los que ya
+      están. Eso es tráfico contra la API de un tercero, no un ciclo perdido. Es lo que convierte esta
+      tarea de cosmética en real, y es lo que miden los tests.
+
+      **Por qué los dos lados y no uno.** El ejecutor es lo único determinista, pero corre **después**
+      de que el modelo decidió: puede evitar la escritura y los jobs, nunca el ciclo. Lo único que
+      está antes de la llamada es la descripción de la herramienta. Y el prompt ya decía *"ya lo tenés
+      guardado"* (`systemPrompt.ts:547`) sin alcanzar, así que la descripción se suma pero no se le
+      confía: la mitad que importa está en el código.
+
+      **La comparación va después de normalizar**, que es la mitad fina: `"  mateo "` es el mismo
+      nombre que `"Mateo"`, y compararlo crudo lo dejaría pasar igual. La guardia del inquilino no se
+      aflojó: si la fila no es de esta barbería, la lectura nueva no decide nada y el error sigue
+      saliendo del mismo lugar de siempre.
+
+      **Tres mutantes.** (a) sacar la comparación → caen **3**; (b) comparar contra el argumento crudo
+      en vez del normalizado → cae **1**, justo el caso fino; (c) volver atrás la descripción → cae
+      **1**. 
+
+      **Y una fuga del fixture, encontrada por el cambio.** El `beforeEach` del test limpiaba los
+      turnos pero **no los nombres**, así que el nombre que escribía un test se lo encontraba el
+      siguiente: para cuando corrían los del espejo, `sinNombre` ya se llamaba *"Mateo"* y le volvían
+      a escribir el mismo valor sin que se notara. Al dejar de reescribir lo que ya está, **dos tests
+      preexistentes se pusieron rojos diciendo la verdad**. Se arregló en la raíz —cada test arranca
+      de la fila como la declara el fixture— y no tocándolos uno por uno. Es la segunda fuga de esta
+      clase en la spec; la primera fue la de A2.
 
 ---
 

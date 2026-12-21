@@ -224,6 +224,18 @@ describe('los parámetros de cada herramienta', () => {
   });
 });
 
+describe('registrar_nombre: cuando no hay que llamarla (A6)', () => {
+  it('la descripción dice que el nombre que ya está no se vuelve a guardar', () => {
+    // Medido dos veces: el modelo la llamó con el nombre que el propio prompt
+    // le acababa de dar. El ejecutor ya no escribe de más, pero el ciclo sólo
+    // se ahorra antes de la llamada, y esto es lo único que está antes.
+    const { descripcion } = HERRAMIENTAS_POR_NOMBRE.registrar_nombre;
+
+    expect(descripcion).toMatch(/ya (lo )?ten[eé]s|ya está guardado|el que ya/i);
+    expect(descripcion).toMatch(/no la (uses|llames)/i);
+  });
+});
+
 describe('registrar_nombre: lo que se acepta antes de ejecutar', () => {
   const { argumentos } = HERRAMIENTAS_POR_NOMBRE.registrar_nombre;
 
