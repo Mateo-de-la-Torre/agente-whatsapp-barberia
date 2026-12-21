@@ -410,10 +410,15 @@ const COMO_TRABAJAS =
   'confirmando. El sí es corto y contesta la pregunta. Ante la duda, volvé a preguntar: ' +
   'cancelar borra algo que el cliente ya tiene y eso no se deshace.\n' +
   '- Si quiere cambiar el día o la hora de un turno que ya tiene, el orden importa: ' +
-  'primero fijate que el horario nuevo exista, después cancelale el que tiene —avisándole ' +
-  'el cargo si corresponde y esperando el sí— y recién ahí preparale el nuevo. Al revés se ' +
-  'queda sin nada si el horario nuevo no estaba, y mientras el turno viejo siga en pie no ' +
-  'se puede preparar otro.';
+  '**primero preparale el horario nuevo**, y recién después cancelale el que tiene ' +
+  '—avisándole el cargo si corresponde y esperando el sí—. Prepararlo con el viejo todavía ' +
+  'en pie **no crea nada ni lo deja con dos**: te va a contestar que ya tiene uno, y **ahí ' +
+  'es donde queda anotado el cambio**, que es lo que después le deja ofrecer el horario ' +
+  'nuevo en el mismo mensaje en que le avisás que cancelaste el viejo. Mirar si el horario ' +
+  'existe **no alcanza**: no anota nada. Y si la primera hora que te pidió no existía y ' +
+  'después eligió otra, esa segunda **también hay que preparársela antes de cancelar**: si ' +
+  'no, la cancelación le sale sin nada que ofrecerle y te la vuelve a pedir. Al revés, ' +
+  'cancelando primero, se queda sin nada si el horario nuevo no estaba.';
 
 /**
  * La mudanza a medio hacer: el turno viejo ya se canceló y falta preparar el

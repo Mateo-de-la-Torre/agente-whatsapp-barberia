@@ -279,6 +279,100 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     expect(final.id).not.toBe(viejo.id);
   });
 
+  prueba('el recorrido del 2026-11-21: pidio una hora imposible y despues una buena', async () => {
+    // **El tramo que RF-2.5 nombra.** El 2026-11-21 a las 19:45:34 la
+    // cancelacion salio pelada --*"Listo, cancele el turno: el martes a las
+    // 18:00."*-- aunque el cliente habia elegido las 18:40 treinta y seis
+    // segundos antes, y tuvo que escribir *"y tengo turno?"* tres minutos mas
+    // tarde para que apareciera algo.
+    //
+    // Lo que lo destraba es A2: la primera hora, la imposible, ya no contesta
+    // con una pregunta sobre cambiar el turno, asi que el cliente llega a
+    // elegir una hora de verdad **sin haber dicho que si a nada**.
+    const viejo = await darleElDelMartes();
+
+    // (1) Las 20:00 de un viernes, que esta grilla no tiene. Antes de A2 esto
+    //     contestaba YA_TIENE_TURNO; ahora dice que esa hora no existe.
+    const imposible = await prepararTurno(prisma, contexto(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(VIERNES, '20:00').toISOString(),
+    });
+    expect(imposible.resultado).toBe('SLOT_NO_VALIDO');
+
+    // Y **no anota mudanza**, que es lo que su guardia siempre hizo bien:
+    // prometer las 20:00 seria inventar disponibilidad.
+    expect((await elEstado()).mudanza).toBeNull();
+    expect(await turnosActivos()).toBe(1);
+
+    // (2) Ahora si elige una que existe. Teniendo turno, esto no crea nada:
+    //     informa, y **aca queda anotado el cambio**. Es el paso que el
+    //     2026-11-21 no ocurrio.
+    const buena = await prepararTurno(prisma, contexto(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(VIERNES, '12:00').toISOString(),
+    });
+    expect(buena.resultado).toBe('YA_TIENE_TURNO');
+    expect((await elEstado()).mudanza?.turnoId).toBe(viejo.id);
+
+    // (3) El cargo primero, que no escribe nada.
+    const aviso = await cancelarTurnoDelCliente(
+      prisma,
+      contexto(),
+      { confirmado: false },
+      ESPEJO_FALSO,
+    );
+    expect(aviso.resultado).toBe('AVISO_DE_CANCELACION');
+
+    // (4) Y la cancelacion **con algo que ofrecer**, que es RF-2.5 entero: el
+    //     circulo lo cierra la hora que el cliente si eligio, no la que pidio
+    //     primero.
+    const cancelado = await cancelarTurnoDelCliente(
+      prisma,
+      contexto(),
+      { confirmado: true },
+      ESPEJO_FALSO,
+    );
+    expect(cancelado.resultado).toBe('CANCELADO');
+    expect(await turnosActivos()).toBe(0);
+
+    const mensaje = await textoDe(cancelado);
+    expect(mensaje).toMatch(/¿Te preparo el .*12:00\?/);
+    // Y no nombra la hora que no existia: eso seria prometer las 20:00.
+    expect(mensaje).not.toContain('20:00');
+
+    // (5) El si cierra el recorrido.
+    const nuevo = await prepararTurno(prisma, contexto(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(VIERNES, '12:00').toISOString(),
+    });
+    expect(nuevo.resultado).toBe('ok');
+  });
+
+  prueba('sin pasar por preparar, la cancelacion sigue saliendo pelada (DT3)', async () => {
+    // **La decision de DT3, fijada como test.** Si el cliente elige la hora
+    // buena y el modelo cancela sin preparar nada, no hay cambio anotado y la
+    // cancelacion no ofrece: el sistema no inventa una intencion de mover a
+    // partir de una busqueda. Lo que hace que esto no pase es el orden del
+    // prompt, no un segundo lugar donde escribir la mudanza.
+    await darleElDelMartes();
+
+    const imposible = await prepararTurno(prisma, contexto(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(VIERNES, '20:00').toISOString(),
+    });
+    expect(imposible.resultado).toBe('SLOT_NO_VALIDO');
+
+    const cancelado = await cancelarTurnoDelCliente(
+      prisma,
+      contexto(),
+      { confirmado: true },
+      ESPEJO_FALSO,
+    );
+
+    expect(cancelado.resultado).toBe('CANCELADO');
+    expect(await textoDe(cancelado)).not.toMatch(/¿Te preparo/);
+  });
+
   prueba('una cancelación que no es mudanza no ofrece nada', async () => {
     // El cliente que cancela porque no puede ir no tiene que recibir una
     // oferta de un turno que nunca pidió mover.

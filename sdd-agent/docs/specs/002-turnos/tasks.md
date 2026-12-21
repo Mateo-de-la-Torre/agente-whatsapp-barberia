@@ -182,13 +182,43 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
 
       **Lo que cuesta:** 544 caracteres, ~147 tokens en cada vuelta de cada ciclo.
 
-- [ ] **A4. El círculo que cierra la hora que el cliente sí eligió.** Cuando pidió una hora imposible
-      y después eligió una buena de la lista ofrecida, la cancelación tiene algo que ofrecer.
-      *Cubre:* **RF-2.5**. **DT3**: decidir, con el test delante, si alcanza con que la segunda vuelta
-      pase por `preparar_turno` —que con A2 termina en `ok` con su `propuesta`— o si hace falta anotar
-      mudanza en el camino que no pasa por el ejecutor.
-      *Hecho cuando:* el tramo medido del 2026-11-21 —`19:45:34 CANCELADO` pelado y el cliente
-      escribiendo *"y tengo turno?"* tres minutos después— se reproduce primero y después pasa.
+- [x] **A4. El círculo que cierra la hora que el cliente sí eligió.** Hecha el **2026-12-21**. El
+      recorrido del 2026-11-21 reproducido de punta a punta en `tests/agent/executors/mudanza.test.ts`,
+      y el renglón del orden del cambio reescrito en `systemPrompt.ts:412` para que diga **cómo** se
+      mira el horario nuevo.
+      *Cubre:* **RF-2.5**.
+      *Hecho cuando:* el tramo medido —`19:45:34 CANCELADO` pelado y el cliente escribiendo *"y tengo
+      turno?"* tres minutos después— se reproduce primero y después pasa. ✔
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test` →
+      **3.037 pasados en 84 archivos** (eran 3.029; +8) · `typecheck`, `lint`, `build` y `format:check`
+      en verde.
+
+      **DT3 contestada: no hace falta un segundo lugar donde escribir la mudanza, y no conviene.** El
+      código ya cerraba el círculo; lo que fallaba era que el modelo no pasaba por el punto que lo
+      escribe. Agregar una segunda escritura —por ejemplo inferir la intención de mover desde una
+      búsqueda— le prometería un turno nuevo a cualquiera que buscó horarios teniendo uno, que es
+      justo lo que el test *"una cancelación que no es mudanza no ofrece nada"* defiende desde T52f.
+      La escritura queda en un solo punto y lo que cambia es el orden que la alimenta.
+
+      **La causa verdadera, que no estaba escrita en la spec.** El renglón del orden decía *"primero
+      fijate que el horario nuevo exista"* **sin decir cómo**, y eso se cumple buscando
+      disponibilidad, que **no escribe nada**. Por ahí se fue el 2026-11-21: el modelo siguió la regla
+      al pie de la letra y la mudanza nunca se anotó. Peor, el renglón cerraba con *"mientras el turno
+      viejo siga en pie no se puede preparar otro"*, que es **falso** —preparar con el viejo en pie es
+      exactamente lo que anota el cambio (T52f)— y le decía al modelo que no hiciera lo único que
+      servía. Esa cláusula se fue; en su lugar el renglón dice que se prepara primero, que con el
+      viejo en pie eso no crea nada ni lo deja con dos, que **ahí** queda anotado el cambio, y que si
+      la primera hora no existía la segunda también hay que prepararla antes de cancelar.
+
+      **Cuatro mutantes.** En el prompt: (a) volver a *"fijate que exista"* → cae **1**, la del cómo;
+      (b) sacar el *"no crea nada"* → cae **1**; (c) sacar la mitad de la segunda hora → cae **1**, la
+      de RF-2.5. Los tres matan un test distinto. Y en el código, (d) el orden de antes de A2 → caen
+      **los 2 tests nuevos del recorrido**, que es lo que prueba que miden el arreglo y no algo que ya
+      pasaba.
+
+      **Lo que esta tarea no demuestra**, igual que A3: los tests del prompt fijan que el renglón está
+      y qué dice, no que el modelo lo obedezca. Que el recorrido no se repita se mide en **A25**. Lo
+      que sí queda demostrado con base de verdad es que, **siguiendo ese orden**, el círculo cierra.
 
 - [ ] **A5. El catálogo sale con el saludo, cualquiera sea la función del primer ciclo.**
       `bienvenida.ts:69` deja de exigir `respuestaDirecta`; entra *"el primer ciclo no fue una

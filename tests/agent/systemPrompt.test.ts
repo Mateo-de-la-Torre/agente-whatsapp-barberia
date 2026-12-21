@@ -1041,17 +1041,63 @@ describe('nada queda fijo en el código (principio 5)', () => {
   });
 });
 
-describe('el orden para cambiar un turno de día (RF-5.4, T38)', () => {
-  it('dice que primero se mira el horario nuevo y después se cancela', () => {
-    // Cancelar primero lo dejaría sin turno si el horario nuevo no estaba, y al
-    // revés no se puede: mientras el viejo viva, preparar frena con
-    // YA_TIENE_TURNO (RF-3.5). El orden no es de ninguna herramienta en
-    // particular, así que ninguna descripción puede contarlo sola.
-    const prompt = promptDeFunes();
+describe('el orden para cambiar un turno de día (RF-5.4, T38, RF-2.5)', () => {
+  function reglaDelCambio(): string {
+    const renglones = promptDeFunes()
+      .split('\n')
+      .filter((renglon) => /cambiar el día o la hora/i.test(renglon));
 
-    expect(prompt).toMatch(/cambiar el día o la hora/i);
-    expect(prompt).toMatch(/primero fijate que el horario nuevo exista/i);
-    expect(prompt).toMatch(/recién ahí preparale el nuevo/i);
+    expect(renglones, 'el renglón del orden del cambio').toHaveLength(1);
+
+    return renglones[0] ?? '';
+  }
+
+  it('dice que primero va el horario nuevo y después la cancelación', () => {
+    // Cancelar primero lo dejaría sin turno si el horario nuevo no estaba. El
+    // orden no es de ninguna herramienta en particular, así que ninguna
+    // descripción puede contarlo sola.
+    const regla = reglaDelCambio();
+
+    expect(regla).toMatch(/primero/i);
+    expect(regla).toMatch(/después cancelale|despu[eé]s cancel/i);
+  });
+
+  it('dice **cómo** se mira el horario nuevo, que es preparándolo (A4)', () => {
+    // **El renglón decía "fijate que el horario nuevo exista" y nada más.** Eso
+    // se cumple buscando disponibilidad, que no escribe nada: por ahí se fue el
+    // 2026-11-21. Lo que anota el cambio es preparar el horario nuevo teniendo
+    // el viejo en pie, que es el único punto donde se escribe la mudanza.
+    expect(reglaDelCambio()).toMatch(/preparale el horario nuevo|preparale primero el horario/i);
+  });
+
+  it('aclara que preparar con el viejo en pie no crea un segundo turno', () => {
+    // Sin esto, "preparale el nuevo antes de cancelar" se lee como que va a
+    // quedar con dos, y el modelo no lo hace.
+    expect(reglaDelCambio()).toMatch(/no crea nada|no le crea|no se crea/i);
+  });
+
+  it('dice que ahí es donde queda anotado el cambio', () => {
+    expect(reglaDelCambio()).toMatch(/queda anotado|se anota/i);
+  });
+
+  it('cubre la segunda hora, que es RF-2.5', () => {
+    // El caso medido: la primera hora no existía y el cliente eligió otra. Esa
+    // segunda también hay que prepararla antes de cancelar, o la cancelación
+    // sale sin nada que ofrecer.
+    const regla = reglaDelCambio();
+
+    expect(regla).toMatch(/no exist[ií]a|no estaba/i);
+    expect(regla).toMatch(/antes de cancelar|también hay que prepar/i);
+  });
+
+  it('dice qué le pasa al cliente si eso no se hace', () => {
+    expect(reglaDelCambio()).toMatch(/sin nada que ofrecer|te la vuelve a pedir/i);
+  });
+
+  it('no nombra ninguna herramienta', () => {
+    for (const nombre of NOMBRES_DE_HERRAMIENTAS) {
+      expect(reglaDelCambio()).not.toContain(nombre);
+    }
   });
 });
 
