@@ -220,15 +220,38 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       y qué dice, no que el modelo lo obedezca. Que el recorrido no se repita se mide en **A25**. Lo
       que sí queda demostrado con base de verdad es que, **siguiendo ese orden**, el círculo cierra.
 
-- [ ] **A5. El catálogo sale con el saludo, cualquiera sea la función del primer ciclo.**
-      `bienvenida.ts:69` deja de exigir `respuestaDirecta`; entra *"el primer ciclo no fue una
-      consulta, una cancelación ni un cambio de su turno"*.
-      *Cubre:* **RF-6.1**, **D7** y **RNF-3** (la condición vive en el código, no en el prompt: T52l
-      ya demostró que el modelo no sostiene esta). **DT4**: `CicloDelSaludo` deja de recibir un
-      booleano que significa *"no hubo función"* y pasa a recibir **cuál** fue.
+- [x] **A5. El catálogo sale con el saludo, cualquiera sea la función del primer ciclo.** Hecha el
+      **2026-12-21**. `bienvenida.ts` ya no pregunta si hubo función sino **cuál**, contra un conjunto
+      de tres (`SIN_CATALOGO`), y `orchestrator.ts:482` le pasa el nombre en vez del booleano.
+      *Cubre:* **RF-6.1**, **D7** y **RNF-3** (la condición vive en el código, no en el prompt).
+      **DT4** cumplida: `CicloDelSaludo` dejó de recibir un booleano que significaba *"no hubo
+      función"* y recibe `funcion: string | null`.
       *Hecho cuando:* una sesión que arranca con `registrar_nombre` recibe el catálogo —el caso medido
       del `19:21:02`—, y la que arranca con `consultar_turno` **no** lo recibe. `nombraUnServicio`
-      sigue filtrando al que ya dijo qué quiere.
+      sigue filtrando al que ya dijo qué quiere. ✔ Los tres, con test.
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test` →
+      **3.043 pasados en 84 archivos** (eran 3.037; +6) · `typecheck`, `lint`, `build` y `format:check`
+      en verde.
+
+      **El conjunto quedó en tres y no en dos, y la tercera no está en D7.** D7 nombra *"una consulta,
+      una cancelación o un cambio de su turno"*; implementarlo al pie de la letra habría dejado entrar
+      a **`listar_servicios`**, que manda la lista él mismo y le habría mandado dos al que pregunta los
+      precios. Ese era el motivo verdadero de la condición vieja —no *que hubiera* función, sino
+      **cuál**— y por eso se queda. Lo dice el comentario del test que ya existía desde T52l; D7 lo
+      pasó por alto al resumirla.
+
+      **El "cambio de su turno" de D7 no tiene su propia exclusión, y es a propósito.** En un primer
+      ciclo un cambio se materializa como `preparar_turno → YA_TIENE_TURNO`, que es un **resultado** y
+      no una función, así que taparlo pedía que `bienvenida` mirara resultados además de funciones.
+      No se hizo porque **A18 borra ese freno entero** (RF-7): sería código escrito para eliminarse en
+      la fase 3. Queda anotado acá y no en una deuda suelta.
+
+      **Tres mutantes.** (a) sacar `listar_servicios` del conjunto → cae **1**, la de las dos listas;
+      (b) sacar `consultar_turno` → cae **1**, la de D7; (c) volver a la condición vieja —*"hubo
+      función"*— → caen **3**: `registrar_nombre`, `buscar_disponibilidad` y `derivar`, que son
+      exactamente el *"cualquiera sea la función"* del requisito. Ocho tests arrancaron en rojo, tres
+      de ellos preexistentes: el fixture perdió el campo viejo, que es la señal de que el cambio de
+      forma llegó a todos lados.
 
 - [ ] **A6. El `registrar_nombre` que reescribe el nombre que ya estaba.** `registrar-nombre.ts:82` no
       compara contra lo guardado y la descripción de la herramienta no excluye el nombre que el prompt

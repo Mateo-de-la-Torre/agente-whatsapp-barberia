@@ -479,7 +479,7 @@ export async function ejecutarCiclo(
     const catalogo = await mandarElCatalogo(db, enviar, telefono, {
       barberiaId: barberia.id,
       sesionNueva,
-      respuestaDirecta: decision.tipo === 'respuesta',
+      funcion: decision.tipo === 'funcion' ? decision.funcion : null,
       mensajes,
     });
 

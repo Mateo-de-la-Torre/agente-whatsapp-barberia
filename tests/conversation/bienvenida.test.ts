@@ -63,7 +63,7 @@ function ciclo(sobre: Partial<CicloDelSaludo> = {}): CicloDelSaludo {
   return {
     barberiaId: 'una-barberia',
     sesionNueva: true,
-    respuestaDirecta: true,
+    funcion: null,
     mensajes: delCliente('hola'),
     ...sobre,
   };
@@ -104,6 +104,52 @@ describe('catalogoDelSaludo: el que no dijo qué quiere', () => {
     );
 
     expect(catalogo).not.toBeNull();
+  });
+});
+
+describe('catalogoDelSaludo: cualquiera sea la función del primer ciclo (RF-6.1)', () => {
+  /**
+   * **El caso medido del 2026-11-21.** El primer ciclo de la sesión fue
+   * `19:21:02 registrar_nombre -> ok` y el catálogo no apareció hasta las
+   * `19:29:45`, ocho minutos después y porque el cliente lo pidió. La condición
+   * vieja pedía que el agente hubiera contestado **sin** función, y registrar el
+   * nombre es una función.
+   */
+  it('la sesión que arranca registrando el nombre lo recibe', async () => {
+    const { db } = baseCon(SERVICIOS);
+
+    const catalogo = await catalogoDelSaludo(db, ciclo({ funcion: 'registrar_nombre' }));
+
+    expect(catalogo).not.toBeNull();
+    expect(catalogo?.lista).toBeDefined();
+  });
+
+  it('y la que arranca buscando horarios también, que es el "cualquiera sea"', async () => {
+    const { db } = baseCon(SERVICIOS);
+
+    expect(await catalogoDelSaludo(db, ciclo({ funcion: 'buscar_disponibilidad' }))).not.toBeNull();
+  });
+
+  it('y la que arranca derivando', async () => {
+    const { db } = baseCon(SERVICIOS);
+
+    expect(await catalogoDelSaludo(db, ciclo({ funcion: 'derivar' }))).not.toBeNull();
+  });
+
+  it('pero el que dijo qué quiere sigue sin recibirlo, haya función o no', async () => {
+    // `nombraUnServicio` es el filtro que importa de verdad, y no se tocó: con
+    // la condición nueva tiene que seguir ganando.
+    const { db } = baseCon(SERVICIOS);
+
+    const catalogo = await catalogoDelSaludo(
+      db,
+      ciclo({
+        funcion: 'registrar_nombre',
+        mensajes: delCliente('hola, soy Mateo, quiero un corte'),
+      }),
+    );
+
+    expect(catalogo).toBeNull();
   });
 });
 
@@ -163,14 +209,32 @@ describe('catalogoDelSaludo: cuando no va', () => {
 
   // Si el modelo llamó a una herramienta es porque sabía qué hacer. Y
   // `listar_servicios` manda la lista él mismo: sin esta condición, el que
-  // pregunta los precios la recibiría dos veces.
-  it('no va cuando el ciclo ejecutó una función', async () => {
+  // pregunta los precios la recibiría dos veces. **Es la única de las tres
+  // exclusiones que no habla de un turno**, y la que D7 no nombra: se queda
+  // igual, porque el motivo no era que hubiera función sino cuál.
+  it('no va cuando el ciclo listó los servicios, que ya mandan la lista', async () => {
     const { db, findMany } = baseCon(SERVICIOS);
 
-    const catalogo = await catalogoDelSaludo(db, ciclo({ respuestaDirecta: false }));
+    const catalogo = await catalogoDelSaludo(db, ciclo({ funcion: 'listar_servicios' }));
 
     expect(catalogo).toBeNull();
     expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('ni cuando el ciclo fue a ver el turno que ya tiene (D7)', async () => {
+    const { db, findMany } = baseCon(SERVICIOS);
+
+    const catalogo = await catalogoDelSaludo(db, ciclo({ funcion: 'consultar_turno' }));
+
+    expect(catalogo).toBeNull();
+    // La consulta se corta antes de leer el catálogo: es una de las dos baratas.
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('ni cuando arrancó cancelando (D7)', async () => {
+    const { db } = baseCon(SERVICIOS);
+
+    expect(await catalogoDelSaludo(db, ciclo({ funcion: 'cancelar_turno' }))).toBeNull();
   });
 
   it('con un solo servicio no hay nada que elegir', async () => {
