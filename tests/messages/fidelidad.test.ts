@@ -66,6 +66,23 @@ const TURNO = {
   duracionTexto: CORTE.duracionTexto,
 };
 
+/** El segundo turno del cliente, para el plural de RF-7.3. */
+const EL_JUEVES = {
+  fecha: '2026-11-26',
+  dia: 'el jueves',
+  diaConNumero: 'el jueves 26',
+  hora: '16:00',
+};
+
+const OTRO_TURNO = {
+  ...EL_JUEVES,
+  servicio: CORTE.nombre,
+  precio: CORTE.precio,
+  precioEnPesos: CORTE.precioEnPesos,
+  duracionMin: CORTE.duracionMin,
+  duracionTexto: CORTE.duracionTexto,
+};
+
 const PENALIDAD = {
   hayPenalidad: true,
   porcentaje: 50,
@@ -198,6 +215,18 @@ const LA_TABLA: Array<[string, string, DatosDeLaLlamada | undefined, string[]]> 
     'Tenés Corte de pelo el martes a las 11:00. 40 min, $17.000.',
     hechos({ turno: TURNO }),
     [],
+  ],
+  [
+    'los dos turnos que tiene, cuando tiene dos (RF-7.3, A16)',
+    'Tenés el martes a las 11:00 y el jueves a las 16:00.',
+    hechos({ turnos: [TURNO, OTRO_TURNO] }),
+    [],
+  ],
+  [
+    'y el turno que no tiene, con la lista de uno',
+    'Tenés el martes a las 11:00 y el jueves a las 16:00.',
+    hechos({ turnos: [TURNO] }),
+    ['hora:16:00', 'dia:jueves'],
   ],
   [
     'el monto de la penalidad y su porcentaje (R10, D9)',

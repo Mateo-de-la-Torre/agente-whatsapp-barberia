@@ -634,6 +634,120 @@ describe('datosDeLaSalida: las otras funciones que dicen una fecha', () => {
  * nada —y porque ese es justamente el mensaje que el modelo tiene que poder
  * redactar: es el del 2026-11-19 que motivó la spec entera—.
  */
+/**
+ * Los turnos que el cliente tiene, en plural (RF-7.3, A16).
+ *
+ * **Acá se cumple o se incumple RF-7.3**, y no en `compose.ts`. El requisito
+ * pide que, teniendo más de un turno, todo lo que el sistema diga nombre **de
+ * cuál** está hablando. La segunda vuelta escribe desde los hechos y el guardia
+ * de fidelidad le bloquea toda cifra que los hechos no nombren, así que un
+ * segundo turno que no viaje por acá es un turno que el modelo **no puede**
+ * nombrar aunque quiera: la regla invertida de R12, otra vez.
+ *
+ * Ningún ejecutor llena `turnos` todavía —`consultar_turno` lo hace en A17—,
+ * así que la salida se arma a mano, que es como se prueba esta capa desde R11.
+ */
+describe('los turnos que tiene, en plural (RF-7.3, A16)', () => {
+  /** El segundo turno: otro día y otra hora, que es lo que hay que distinguir. */
+  const EL_LUNES = {
+    ...TURNO,
+    id: 'turno-2',
+    inicio: new Date('2026-11-23T14:00:00.000Z'),
+    fecha: '2026-11-23',
+    hora: '11:00',
+  };
+
+  function conDosTurnos(turnos: unknown[] = [TURNO, EL_LUNES]): SalidaDeUnEjecutor {
+    return {
+      resultado: 'TURNO_ACTIVO',
+      turno: TURNO,
+      turnos,
+    } as unknown as SalidaDeUnEjecutor;
+  }
+
+  it('los dos viajan, cada uno con su día y su hora', () => {
+    const datos = datosDeLaSalida(conDosTurnos(), EL_SABADO);
+
+    expect(datos?.turnos?.map((turno) => [turno.fecha, turno.hora])).toEqual([
+      ['2026-11-21', '09:20'],
+      ['2026-11-23', '11:00'],
+    ]);
+  });
+
+  it('y cada uno con su día en palabras, que es distinto', () => {
+    // Uno dice "hoy" y el otro nombra el día: es lo que le deja al texto decir
+    // de cuál habla sin recitar una fecha en números.
+    const datos = datosDeLaSalida(conDosTurnos(), EL_SABADO);
+
+    expect(datos?.turnos?.map((turno) => turno.dia)).toEqual(['hoy', 'el lunes']);
+    expect(datos?.turnos?.map((turno) => turno.diaConNumero)).toEqual([
+      'el sábado 21',
+      'el lunes 23',
+    ]);
+  });
+
+  it('con el precio y la duración de cada uno, que el texto puede nombrar', () => {
+    const datos = datosDeLaSalida(conDosTurnos(), EL_SABADO);
+
+    expect(datos?.turnos?.[1]).toMatchObject({
+      servicio: 'Corte de pelo',
+      precioEnPesos: '$17.000',
+      duracionTexto: '40 min',
+    });
+  });
+
+  it('no los reordena: el orden lo decide quien los junta', () => {
+    // El dominio ya los devuelve del más próximo al más lejano (A15). Si esta
+    // capa también ordenara, habría dos lugares donde arreglar el orden y uno
+    // de los dos quedaría viejo.
+    const datos = datosDeLaSalida(conDosTurnos([EL_LUNES, TURNO]), EL_SABADO);
+
+    expect(datos?.turnos?.map((turno) => turno.hora)).toEqual(['11:00', '09:20']);
+  });
+
+  it('`turno` y `turnos` conviven, porque contestan preguntas distintas', () => {
+    // `turno` es de cuál habla **este** mensaje —y es también por donde sale la
+    // propuesta, que el texto nombra igual—; `turnos` es cuáles tiene.
+    const datos = datosDeLaSalida(conDosTurnos(), EL_SABADO);
+
+    expect(datos?.turno?.hora).toBe('09:20');
+    expect(datos?.turnos).toHaveLength(2);
+  });
+
+  it('sin la lista, los mensajes de hoy no cambian', () => {
+    const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+
+    expect(datos).not.toHaveProperty('turnos');
+  });
+
+  it('y la lista vacía no viaja, igual que los horarios', () => {
+    // Un `[]` en los hechos no dice nada que el mensaje pueda escribir, y lo
+    // que no se usa no se manda: esto viaja en cada llamada.
+    const datos = datosDeLaSalida(conDosTurnos([]), EL_SABADO);
+
+    expect(datos).not.toHaveProperty('turnos');
+  });
+
+  it('uno ilegible no se lleva puestos a los otros', () => {
+    // Un turno sin fecha o sin servicio es un bug nuestro, no un dato del
+    // cliente. Entre contarle de menos y no contarle nada, se cuenta lo que se
+    // pudo leer: el mensaje queda incompleto, no vacío.
+    const datos = datosDeLaSalida(conDosTurnos([TURNO, { fecha: '2026-11-23' }]), EL_SABADO);
+
+    expect(datos?.turnos).toHaveLength(1);
+    expect(datos?.turnos?.[0]?.hora).toBe('09:20');
+  });
+
+  it('y la lista tampoco lleva ids ni instantes en UTC (RF-4.3)', () => {
+    const texto = JSON.stringify(datosDeLaSalida(conDosTurnos(), EL_SABADO));
+
+    for (const prohibida of PROHIBIDAS) {
+      expect(texto).not.toContain(prohibida);
+    }
+    expect(texto).not.toContain('turno-2');
+  });
+});
+
 describe('datosDeLaSalida: los tres indicadores', () => {
   describe('escrituraConfirmada', () => {
     it('confirmar_turno ok: el turno se escribió en este ciclo', () => {

@@ -1007,12 +1007,53 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       typecheck, lint, build y format:check, los cuatro limpios. Sin migración: la base ya permitía
       dos turnos, lo que no existía era la consulta que los viera.
 
-- [ ] **A16. Los hechos en plural.** `datos-de-la-salida.ts:222` lleva `turno?: TurnoDeLosDatos`,
-      singular. Aparece el plural.
+- [x] **A16. Los hechos en plural.** *(2026-12-22)* `datos-de-la-salida.ts:222` llevaba `turno?:
+      TurnoDeLosDatos`, singular. Apareció `turnos?: TurnoDeLosDatos[]`.
       *Cubre:* **RF-7.3**, y es **donde se cumple o se incumple**: si los hechos llevan un turno y el
       cliente tiene dos, el modelo no puede nombrar el otro — el guardia de fidelidad de la 007 le
       bloquea el mensaje.
       *Hecho cuando:* un cliente con dos turnos produce hechos con los dos, y un test lo fija.
+
+      **`turno` y `turnos` conviven, y no es una excepción a DT6.** Es la pregunta obvia
+      después de A15, y la respuesta es que no son dos respuestas a la misma pregunta: `turno` es **de
+      cuál habla este mensaje** —y es por donde sale también la propuesta, que el texto nombra igual—
+      y `turnos` es **cuáles tiene**. Un mensaje puede necesitar los dos a la vez: *"te cancelo el del
+      martes; te queda el del jueves"*. Lo que DT6 prohíbe es que la misma pregunta tenga dos fuentes,
+      y eso sigue valiendo: la de *"qué turnos tiene"* es una sola, `turnosFuturosActivos`.
+
+      **La mitad que vive en el guardia.** `LO_QUE_MUESTRA` en `fidelidad.ts` es un `Record<keyof
+      DatosDeLaLlamada, …>`, así que el campo nuevo **no compila** hasta que alguien diga qué cifras
+      respalda: las mismas cinco del turno —hora, día, día con número, precio y duración— por cada uno
+      de los que tiene. Sin esa entrada el guardia ignora la lista y rechaza el texto correcto, que es
+      exactamente el falso positivo que R9 vio venir. Con ella, un *"tenés el martes a las 11:00 y el
+      jueves a las 16:00"* pasa, y el mismo texto con un solo turno en los hechos se bloquea por las
+      dos cifras del segundo.
+
+      **Tres decisiones chicas, cada una con su test.** (1) **No reordena**: el orden llega hecho del
+      dominio, del más próximo al más lejano, y dos lugares que ordenan son uno que algún día queda
+      viejo. (2) **La lista vacía no viaja**, igual que `horarios`: un `[]` no le deja al texto nada
+      que decir y esto se manda en cada llamada. (3) **El turno ilegible se saltea en vez de tirar la
+      lista entera**: un turno sin fecha o sin servicio es un bug nuestro y no un dato del cliente, y
+      entre contarle de menos y no contarle nada, de menos es lo menos malo —el molde determinista
+      sigue diciendo la verdad abajo—.
+
+      **Ningún ejecutor llena `turnos` todavía, y es el orden del plan, no un olvido.** La §5 lo pone
+      antes que `consultar_turno` (A17) por un motivo: el modelo escribe **desde los hechos** y el
+      guardia le bloquea toda cifra que no esté ahí, así que si la capa de los hechos llegara después,
+      el ejecutor plural produciría mensajes que el guardia rechaza. Los tests arman la salida a mano,
+      que es como se prueba esta capa desde R11. Lo que **no** se tocó: el prompt y la descripción de
+      ninguna herramienta —el campo viaja en el JSON de los hechos, que el redactor serializa entero—
+      ni los moldes de `compose.ts`, que siguen hablando de *"el turno"* y son punto 3 de la §5.
+
+      **11 tests nuevos** —9 en `datos-de-la-salida.test.ts`, incluido el que fija que la lista no
+      lleva ids ni instantes en UTC (RF-4.3), y 2 filas en la tabla de `fidelidad.test.ts`—.
+      **Mutantes:** el guardia sin mirar la lista mata 2 —las dos filas nuevas—; proyectar solo el
+      primero, 5; la lista dada vuelta, 3; no saltear el ilegible, 1; y la lista vacía viajando, 1.
+      Ninguno sobrevivió.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **78 pasados** y `npm test` **3.209 pasados en 85
+      archivos** (+11, de 3.198) · typecheck, lint, build y format:check, los cuatro limpios. Sin
+      migración.
 
 - [ ] **A17. `consultar_turno` cuenta todos.** Hoy `turnoQueViene` devuelve el más próximo y
       `consultar_turno` contesta `TURNO_ACTIVO` con ese.

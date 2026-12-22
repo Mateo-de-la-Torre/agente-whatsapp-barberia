@@ -220,6 +220,25 @@ export type DatosDeLaLlamada = {
   servicio?: ServicioDeLosDatos;
   servicios?: ServicioDeLosDatos[];
   turno?: TurnoDeLosDatos;
+  /**
+   * **Todos** los turnos que el cliente tiene por delante (RF-7.3).
+   *
+   * Convive con `turno` y no lo reemplaza, que es la pregunta obvia después de
+   * DT6: no son dos respuestas a la misma pregunta. `turno` es **de cuál habla
+   * este mensaje** —y es también por donde sale la propuesta, que el texto
+   * nombra igual—; `turnos` es **cuáles tiene**. Un mensaje puede necesitar los
+   * dos: *"te cancelo el del martes; te queda el del jueves"*.
+   *
+   * Es el campo donde RF-7.3 se cumple o se incumple. La segunda vuelta
+   * escribe desde los hechos y el guardia de fidelidad bloquea toda cifra que
+   * los hechos no nombren, así que un turno que no viaje acá es uno que el
+   * modelo no puede nombrar aunque el cliente lo tenga. Por eso entra antes
+   * que el ejecutor que lo va a llenar (A17).
+   *
+   * Viaja solo cuando hay alguno, igual que `horarios`: un `[]` no le deja al
+   * texto nada que decir y esto se manda en cada llamada.
+   */
+  turnos?: TurnoDeLosDatos[];
   horarios?: HoraDeLosDatos[];
   penalidad?: PenalidadDeLosDatos;
   /** T52d: la hora que el cliente escribió, cuando el mensaje la nombra. */
@@ -337,6 +356,8 @@ interface SalidaMirable {
   servicio?: unknown;
   servicios?: unknown;
   turno?: unknown;
+  /** Los que el cliente tiene, cuando la salida los junta (A16). */
+  turnos?: unknown;
   propuesta?: unknown;
   horarios?: unknown;
   penalidad?: unknown;
@@ -420,6 +441,22 @@ export function datosDeLaSalida(
   // un servicio— y el texto las nombra igual, así que salen por la misma clave.
   const turno = comoTurno(mirable.turno ?? mirable.propuesta, instante);
   if (turno !== undefined) datos.turno = turno;
+
+  // Y cuáles tiene, que es otra pregunta (RF-7.3). El orden llega hecho desde
+  // el dominio —del más próximo al más lejano— y acá no se vuelve a ordenar:
+  // dos lugares que ordenan son uno que algún día queda viejo.
+  //
+  // El que no se puede leer se saltea en vez de tirar la lista entera. Un turno
+  // sin fecha o sin servicio es un bug nuestro y no un dato del cliente, y
+  // entre contarle de menos y no contarle nada, de menos es lo menos malo: el
+  // molde determinista sigue diciendo la verdad abajo.
+  if (Array.isArray(mirable.turnos)) {
+    const todos = mirable.turnos
+      .map((uno) => comoTurno(uno, instante))
+      .filter((uno): uno is TurnoDeLosDatos => uno !== undefined);
+
+    if (todos.length > 0) datos.turnos = todos;
+  }
 
   if (Array.isArray(mirable.horarios) && mirable.horarios.length > 0) {
     datos.horarios = (mirable.horarios as HorarioOfrecido[]).map((horario) =>

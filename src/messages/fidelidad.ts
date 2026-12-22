@@ -225,6 +225,17 @@ const LO_QUE_MUESTRA: Record<keyof DatosDeLaLlamada, QueMuestra> = {
           hechos.turno.precioEnPesos,
           hechos.turno.duracionTexto,
         ],
+  // Los mismos cinco del turno, por cada uno de los que tiene (RF-7.3). Sin
+  // esta entrada, el texto que nombra el segundo turno se bloquea entero: es
+  // la mitad del requisito que vive en este archivo.
+  turnos: (hechos) =>
+    (hechos.turnos ?? []).flatMap((turno) => [
+      turno.hora,
+      turno.dia,
+      turno.diaConNumero,
+      turno.precioEnPesos,
+      turno.duracionTexto,
+    ]),
   horarios: (hechos) =>
     (hechos.horarios ?? []).flatMap((hora) => [hora.hora, hora.dia, hora.diaConNumero]),
   // Los dos de D10. El cero también viaja, así que "$0" queda respaldado.
