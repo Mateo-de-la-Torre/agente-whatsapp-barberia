@@ -638,33 +638,39 @@ describe('la carrera contra el reloj', () => {
   /**
    * La misma base, pero con un turno futuro que ya no es futuro.
    *
-   * `turnoFuturoActivo` filtra por `inicio >= ahora`, así que por el camino
+   * `turnosFuturosActivos` filtra por `inicio >= ahora`, así que por el camino
    * normal un turno pasado sale como `SIN_TURNO` antes de llegar al dominio.
    * La rama `TURNO_YA_PASO` existe para la carrera: lo leyó cuando todavía
    * faltaba y para cuando la transacción corre, ya empezó. Se arma porque el
    * ejecutor pide un `Pick` de Prisma y no el cliente entero.
+   *
+   * El doble es de `findMany` y no de `findFirst` desde A15: la consulta del
+   * dominio devuelve la lista de turnos que el cliente tiene por delante
+   * (RF-7.1), y acá adentro esa lista tiene uno solo.
    */
   function conUnTurnoQueYaEmpezo(inicio: Date, id: string): BaseDeCancelacion {
     const turno: PrismaClient['turno'] = {
       ...prisma.turno,
-      findFirst: (() =>
-        Promise.resolve({
-          id,
-          inicio,
-          fin: new Date(inicio.getTime() + 40 * MINUTO_MS),
-          nombreTercero: null,
-          // El precio vive en el turno, no en el servicio: es la forma que
-          // devuelve el `select` de `turnoFuturoActivo`.
-          precio: new Prisma.Decimal(PRECIO_CORTE),
-          servicio: {
-            id: ids.corte,
-            nombre: 'Corte de pelo',
-            duracionMin: 40,
+      findMany: (() =>
+        Promise.resolve([
+          {
+            id,
+            inicio,
+            fin: new Date(inicio.getTime() + 40 * MINUTO_MS),
+            nombreTercero: null,
+            // El precio vive en el turno, no en el servicio: es la forma que
+            // devuelve el `select` de `turnosFuturosActivos`.
+            precio: new Prisma.Decimal(PRECIO_CORTE),
+            servicio: {
+              id: ids.corte,
+              nombre: 'Corte de pelo',
+              duracionMin: 40,
+            },
           },
-          // Doble vuelta por el tipo de Prisma: `findFirst` no devuelve una
+          // Doble vuelta por el tipo de Prisma: `findMany` no devuelve una
           // promesa pelada sino su propio cliente, con los métodos para
           // encadenar relaciones. Lo único que se usa acá es el `await`.
-        })) as unknown as PrismaClient['turno']['findFirst'],
+        ])) as unknown as PrismaClient['turno']['findMany'],
     };
 
     return {

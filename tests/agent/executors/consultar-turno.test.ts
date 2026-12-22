@@ -8,8 +8,8 @@ import { aUtc } from '../../../src/domain/time';
  * `consultar_turno` (T38): qué turno tiene el cliente por delante (RF-4.1), y
  * qué se le contesta cuando no tiene ninguno (RF-4.2).
  *
- * La consulta de fondo —`turnoFuturoActivo`— es del dominio y ya está probada
- * en T37. Lo que se prueba acá es lo que agrega el ejecutor: que el turno salga
+ * La consulta de fondo —`turnosFuturosActivos`— es del dominio y ya está
+ * probada en T37 y A15. Lo que se prueba acá es lo que agrega el ejecutor: que el turno salga
  * **en la zona de la barbería** y no en UTC, que la dirección venga de la base,
  * que el tercero se nombre, y sobre todo los cuatro casos en que un turno **no
  * tiene que aparecer**: el que ya pasó, el cancelado, el de otro cliente y el
@@ -252,9 +252,12 @@ describe('el turno que tiene por delante (RF-4.1)', () => {
     expect(salida.turno.nombreTercero).toBe('Benja');
   });
 
-  prueba('con dos por delante, el más próximo', async () => {
-    // RF-3.5 dice que no debería haber dos, pero la base los permite y el que
-    // pregunta "cuándo tengo" se refiere al que viene.
+  prueba('con dos por delante, el más próximo (hasta A17)', async () => {
+    // **Acá se colapsa el plural de A15, y es a propósito.** Desde RF-7.1 el
+    // dominio devuelve los dos y este ejecutor se queda con el primero: la
+    // tarea que lo hace contarlos todos es A17, y este test es el que va a
+    // cambiar de expectativa ahí. Hoy el que pregunta "cuándo tengo" recibe
+    // el que viene, que es lo mismo que recibía antes de A15.
     await agendar({ inicio: enFunes(MIERCOLES, '10:00') });
     await agendar({ inicio: enFunes(MARTES, '18:00') });
 

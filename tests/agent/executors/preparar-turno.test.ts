@@ -769,6 +769,24 @@ describe('el cliente ya tiene un turno (RF-3.5)', () => {
     expect(salida.turno.servicio.nombre).toBe('Corte de pelo');
   });
 
+  prueba('con dos por delante, el freno nombra el más próximo (A15)', async () => {
+    // **El otro lado del plural de A15.** El dominio devuelve los dos y esta
+    // rama se queda con el primero. Quedándose con el otro, al cliente se le
+    // nombraría el turno de la semana que viene teniendo uno el sábado, y la
+    // mudanza que se anota acá abajo soltaría el horario equivocado, que es
+    // justo lo que T52f vino a tapar. El freno entero lo saca RF-7.2; mientras
+    // esté, el turno del que habla es el que viene.
+    const elQueViene = await darleUnTurno(enFunes(SABADO, '10:00'));
+    await darleUnTurno(enFunes(MARTES_QUE_VIENE, '11:00'));
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'YA_TIENE_TURNO') throw new Error('se esperaba YA_TIENE_TURNO');
+    expect(salida.turno.fecha).toBe(SABADO);
+    expect(salida.turno.hora).toBe('10:00');
+    expect((await mudanzaGuardada())?.turnoId).toBe(elQueViene.id);
+  });
+
   prueba('anota la mudanza: qué quiso y qué turno se lo bloqueaba (T52f)', async () => {
     // Es el instante exacto en que el sistema se entera de que el cliente
     // quiso otro horario teniendo uno. Sin esto, la intención viaja solo

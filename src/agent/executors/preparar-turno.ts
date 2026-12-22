@@ -5,7 +5,7 @@ import {
   type ParametrosAgenda,
   type ServicioAgenda,
 } from '../../domain/availability';
-import { turnoFuturoActivo } from '../../domain/booking';
+import { turnosFuturosActivos } from '../../domain/booking';
 import type { Politica } from '../../domain/policy';
 import { aLocal, type Fecha, type Hora } from '../../domain/time';
 import {
@@ -571,11 +571,18 @@ export async function prepararTurno(
 
   // RF-3.5: a quien ya tiene turno hay que decirle eso, y no ofrecerle
   // alternativas para un segundo turno que no va a poder sacar.
-  const vigente = await turnoFuturoActivo(db, {
-    barberiaId: contexto.barberiaId,
-    clienteId: contexto.clienteId,
-    ahora: contexto.ahora,
-  });
+  //
+  // El dominio devuelve todos los que tiene (A15) y acá se mira el primero: el
+  // freno sigue siendo el de hoy, y **sacarlo es RF-7.2**, que es otra tarea.
+  // Cuando llegue, lo que cambia es esta rama entera y no esta línea.
+  const vigente =
+    (
+      await turnosFuturosActivos(db, {
+        barberiaId: contexto.barberiaId,
+        clienteId: contexto.clienteId,
+        ahora: contexto.ahora,
+      })
+    )[0] ?? null;
 
   if (vigente !== null) {
     await olvidarPropuesta(db, contexto.conversacionId);

@@ -11,7 +11,7 @@ import {
   cancelarTurno,
   cerrarTurnosVencidos,
   crearTurno,
-  turnoFuturoActivo,
+  turnosFuturosActivos,
 } from '../../src/domain/booking';
 
 /**
@@ -746,28 +746,41 @@ describe('crearTurno', () => {
   });
 
   /**
-   * El turno que el cliente tiene por delante (T37).
+   * Los turnos que el cliente tiene por delante (T37, en plural desde A15).
    *
    * Lo necesita `preparar_turno` para RF-3.5 —"ya tenés turno el jueves a las
-   * 11, ¿lo querés cambiar por este?"— y lo va a necesitar `consultar_turno` en
-   * T38, así que nace compartido en vez de adentro de un ejecutor.
+   * 11, ¿lo querés cambiar por este?"— y `consultar_turno` para RF-4.1, así que
+   * vive acá y no adentro de un ejecutor.
+   *
+   * **Nació en singular y pasó a lista con RF-7.1.** Un cliente puede tener más
+   * de un turno futuro, y con la función en singular el sistema no tenía cómo
+   * enterarse del segundo: la base lo permitía y nadie lo miraba. Los dos
+   * llamadores todavía se quedan con el primero —eso lo cambian A16 y A17—, y
+   * eso se prueba en los tests de ellos; lo que cambia acá es de dónde sale el
+   * dato. **DT6:** la singular no sobrevive al lado de la plural.
    */
-  describe('turnoFuturoActivo (RF-3.5, RF-4.1)', () => {
+  describe('turnosFuturosActivos (RF-3.5, RF-4.1, RF-7.1)', () => {
     /** Un rato antes del turno. Negativo para caer después. */
     const antesDel = (horas: number) => new Date(INICIO.getTime() - horas * 60 * 60 * 1000);
     const desde = (ahora: Date) => ({ barberiaId: ids.barberia, clienteId: ids.cliente, ahora });
+    const enDias = (dias: number) => new Date(INICIO.getTime() + dias * 24 * 60 * 60 * 1000);
+    /** El segundo turno de RF-7.1: una semana después del de siempre. */
+    const LA_SEMANA_QUE_VIENE = enDias(7);
 
-    pruebaConBase('sin ningún turno no devuelve nada', async () => {
-      expect(await turnoFuturoActivo(prisma, desde(antesDel(1)))).toBeNull();
+    pruebaConBase('sin ningún turno la lista viene vacía', async () => {
+      // Vacía y no `null`: el que pregunta recorre, y no tiene que acordarse de
+      // preguntar antes si hay algo.
+      expect(await turnosFuturosActivos(prisma, desde(antesDel(1)))).toEqual([]);
     });
 
     pruebaConBase('devuelve el turno con los datos del servicio', async () => {
       await crearTurno(prisma, corte());
 
-      const turno = await turnoFuturoActivo(prisma, desde(antesDel(5)));
+      const turnos = await turnosFuturosActivos(prisma, desde(antesDel(5)));
 
-      expect(turno).not.toBeNull();
-      if (turno === null) return;
+      expect(turnos).toHaveLength(1);
+      const turno = turnos[0];
+      if (turno === undefined) return;
       expect(turno.inicio.toISOString()).toBe(INICIO.toISOString());
       // El nombre, la duración y el precio salen de la base: son lo que el
       // ejecutor le muestra al cliente para que decida si lo cambia.
@@ -777,11 +790,61 @@ describe('crearTurno', () => {
       expect(turno.nombreTercero).toBeNull();
     });
 
+    pruebaConBase('con dos por delante vienen los dos, el más próximo primero', async () => {
+      // **El corazón de RF-7.1**, y el test que cambió de expectativa: hasta
+      // A15 decía "con dos turnos futuros devuelve el más próximo", porque la
+      // función devolvía uno y el segundo era algo que la base permitía y el
+      // sistema no sabía mirar. El orden es el del cliente: lo primero que
+      // tiene por delante va primero.
+      await crearTurno(prisma, corte({ inicio: LA_SEMANA_QUE_VIENE }));
+      await crearTurno(prisma, corte());
+
+      const turnos = await turnosFuturosActivos(prisma, desde(antesDel(5)));
+
+      expect(turnos.map((turno) => turno.inicio.toISOString())).toEqual([
+        INICIO.toISOString(),
+        LA_SEMANA_QUE_VIENE.toISOString(),
+      ]);
+    });
+
+    pruebaConBase('el precio es un número en todos y no solo en el primero', async () => {
+      // `Turno.precio` es `Decimal` en la base y de este lado nadie quiere eso.
+      // Con un turno la conversión se ve igual de bien hecha que mal hecha; el
+      // que convierte solo el primero se delata recién con el segundo.
+      await crearTurno(prisma, corte({ inicio: LA_SEMANA_QUE_VIENE }));
+      await crearTurno(prisma, corte());
+
+      const turnos = await turnosFuturosActivos(prisma, desde(antesDel(5)));
+
+      expect(turnos.map((turno) => turno.precio)).toEqual([10000, 10000]);
+      expect(turnos.every((turno) => typeof turno.precio === 'number')).toBe(true);
+    });
+
+    pruebaConBase('el cancelado no se cuela entre los que quedan', async () => {
+      const masLejos = enDias(14);
+      await crearTurno(prisma, corte());
+      await crearTurno(prisma, corte({ inicio: LA_SEMANA_QUE_VIENE }));
+      await crearTurno(prisma, corte({ inicio: masLejos }));
+      // Cancela el más próximo, que es el de `INICIO`: los otros dos siguen.
+      await cancelarTurno(prisma, {
+        barberiaId: ids.barberia,
+        clienteId: ids.cliente,
+        ahora: antesDel(10),
+      });
+
+      const turnos = await turnosFuturosActivos(prisma, desde(antesDel(5)));
+
+      expect(turnos.map((turno) => turno.inicio.toISOString())).toEqual([
+        LA_SEMANA_QUE_VIENE.toISOString(),
+        masLejos.toISOString(),
+      ]);
+    });
+
     pruebaConBase('un turno que ya pasó no cuenta', async () => {
       await crearTurno(prisma, corte());
 
       // Una hora después del turno: ya ocurrió, así que no impide sacar otro.
-      expect(await turnoFuturoActivo(prisma, desde(antesDel(-1)))).toBeNull();
+      expect(await turnosFuturosActivos(prisma, desde(antesDel(-1)))).toEqual([]);
     });
 
     pruebaConBase('el turno que arranca justo ahora todavía cuenta', async () => {
@@ -789,7 +852,7 @@ describe('crearTurno', () => {
 
       // Mismo criterio que `cancelarTurno`: el turno de este minuto es el de
       // ahora, no uno que pasó.
-      expect(await turnoFuturoActivo(prisma, desde(INICIO))).not.toBeNull();
+      expect(await turnosFuturosActivos(prisma, desde(INICIO))).toHaveLength(1);
     });
 
     pruebaConBase('un turno cancelado no cuenta', async () => {
@@ -800,19 +863,19 @@ describe('crearTurno', () => {
         ahora: antesDel(10),
       });
 
-      expect(await turnoFuturoActivo(prisma, desde(antesDel(5)))).toBeNull();
+      expect(await turnosFuturosActivos(prisma, desde(antesDel(5)))).toEqual([]);
     });
 
     pruebaConBase('el turno de otro cliente no cuenta', async () => {
       await crearTurno(prisma, vecino());
 
       expect(
-        await turnoFuturoActivo(prisma, {
+        await turnosFuturosActivos(prisma, {
           barberiaId: ids.otraBarberia,
           clienteId: ids.cliente,
           ahora: antesDel(5),
         }),
-      ).toBeNull();
+      ).toEqual([]);
     });
 
     pruebaConBase('el turno del mismo cliente en otra barbería no cuenta', async () => {
@@ -821,37 +884,29 @@ describe('crearTurno', () => {
       await crearTurno(prisma, vecino());
 
       expect(
-        await turnoFuturoActivo(prisma, {
+        await turnosFuturosActivos(prisma, {
           barberiaId: ids.barberia,
           clienteId: ids.clienteVecino,
           ahora: antesDel(5),
         }),
-      ).toBeNull();
-    });
-
-    pruebaConBase('con dos turnos futuros devuelve el más próximo', async () => {
-      const masTarde = new Date(INICIO.getTime() + 7 * 24 * 60 * 60 * 1000);
-      await crearTurno(prisma, corte({ inicio: masTarde }));
-      await crearTurno(prisma, corte());
-
-      const turno = await turnoFuturoActivo(prisma, desde(antesDel(5)));
-
-      expect(turno?.inicio.toISOString()).toBe(INICIO.toISOString());
+      ).toEqual([]);
     });
 
     pruebaConBase('trae el nombre del tercero cuando el turno es para otro', async () => {
       await crearTurno(prisma, corte({ nombreTercero: 'Benja' }));
 
-      expect((await turnoFuturoActivo(prisma, desde(antesDel(5))))?.nombreTercero).toBe('Benja');
+      const turnos = await turnosFuturosActivos(prisma, desde(antesDel(5)));
+
+      expect(turnos[0]?.nombreTercero).toBe('Benja');
     });
 
     pruebaConBase('rechaza un ahora inválido antes de consultar la base', async () => {
       // El mensaje, y no un `toThrow()` pelado: sin la validación, Prisma
       // también lanza al recibir un `Invalid Date` en el filtro, y el test
       // pasaría igual sin que nadie haya revisado nada.
-      await expect(turnoFuturoActivo(prisma, desde(new Date('no es una fecha')))).rejects.toThrow(
-        /no es una fecha válida/i,
-      );
+      await expect(
+        turnosFuturosActivos(prisma, desde(new Date('no es una fecha'))),
+      ).rejects.toThrow(/no es una fecha válida/i);
     });
   });
 
@@ -964,7 +1019,7 @@ describe('crearTurno', () => {
 
     pruebaConBase('rechaza un ahora inválido antes de tocar la base', async () => {
       // El mensaje y no un `toThrow()` pelado, por lo mismo que en
-      // `turnoFuturoActivo`: sin la validación, Prisma también lanza con un
+      // `turnosFuturosActivos`: sin la validación, Prisma también lanza con un
       // `Invalid Date` en el filtro y el test pasaría sin probar nada.
       await expect(
         cerrarTurnosVencidos(prisma, alcance(new Date('no es una fecha'))),

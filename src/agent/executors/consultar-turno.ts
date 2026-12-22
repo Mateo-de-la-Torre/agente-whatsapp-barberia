@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
-import { turnoFuturoActivo } from '../../domain/booking';
+import { turnosFuturosActivos } from '../../domain/booking';
 import type { Politica } from '../../domain/policy';
 import { aLocal, type Fecha, type Hora } from '../../domain/time';
 import type { ServicioPropuesto } from './preparar-turno';
@@ -13,7 +13,7 @@ import type { ServicioPropuesto } from './preparar-turno';
  * confirmado, que es el único que el cliente puede querer decir cuando escribe
  * "¿cuándo tengo?".
  *
- * La consulta vive en el dominio —`turnoFuturoActivo`, escrita en T37 porque
+ * La consulta vive en el dominio —`turnosFuturosActivos`, escrita en T37 porque
  * `preparar_turno` la necesitaba para RF-3.5— y este archivo solo le agrega lo
  * que hace falta para contárselo al cliente: la fecha y la hora **en la zona de
  * la barbería** y la dirección. Nada se calcula dos veces.
@@ -107,9 +107,14 @@ export async function turnoQueViene(
   contexto: ContextoConsultarTurno,
 ): Promise<{ negocio: DatosDelNegocio; turno: TurnoActivo } | null> {
   const negocio = await leerDatosDelNegocio(db, contexto.barberiaId);
-  const turno = await turnoFuturoActivo(db, contexto);
+  // **Acá se colapsa el plural de A15**, y es a propósito y por una tarea: el
+  // dominio devuelve todos los turnos que el cliente tiene por delante
+  // (RF-7.1) y esta función todavía habla de uno. El que los cuenta a todos es
+  // `consultar_turno` en A17; hasta entonces *"el turno"* es el que viene, que
+  // es lo que contestaba antes y lo que `cancelar_turno` usa para el cargo.
+  const turno = (await turnosFuturosActivos(db, contexto))[0];
 
-  if (turno === null) return null;
+  if (turno === undefined) return null;
 
   const local = aLocal(turno.inicio, negocio.zona);
 

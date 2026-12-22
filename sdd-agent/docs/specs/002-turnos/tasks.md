@@ -944,13 +944,68 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
 
 ## Fase 3 — Más de un turno por cliente (RF-7)
 
-- [ ] **A15. El plural en el dominio.** `turnoFuturoActivo` (`domain/booking.ts:322`) devuelve uno;
-      pasa a devolver la lista ordenada.
+- [x] **A15. El plural en el dominio.** *(2026-12-22)* `turnoFuturoActivo` (`domain/booking.ts:322`)
+      devolvía uno; ahora es `turnosFuturosActivos` y devuelve la lista ordenada.
       *Cubre:* **RF-7.1**. **DT6**: la singular **no** sobrevive al lado de la plural — se borra en
       esta misma tarea y sus dos llamadores (`preparar-turno.ts:422` y `turnoQueViene`) se adaptan
       acá, porque una fuente de verdad doble sobre *"qué turnos tiene"* es lo que después nadie
       recuerda.
       *Hecho cuando:* la suite pasa con la lista, y ningún archivo llama a la singular.
+
+      **La lista, vacía cuando no hay nada, y en orden de cliente**: primero lo que tiene más cerca.
+      `findFirst` pasó a `findMany` —el índice `(clienteId, estado)` sirve el filtro igual; lo que
+      cambió es que el orden ya no *elige*, ordena— y la conversión de `Decimal` a número ahora va
+      adentro del `map`. Vacía y no `null` porque el que pregunta recorre: no tiene que acordarse de
+      preguntar antes si hay algo.
+
+      **Sin `take`, y es una decisión.** El tope de turnos futuros existe —hoy nada frena a alguien
+      que reserve diez— pero es un límite **de la barbería**, y por RNF-3 va a la base con su propia
+      tarea, no escondido en el `select` de una consulta del dominio.
+
+      **Lo que esta tarea no cambia, a propósito: lo que el cliente lee.** Los dos llamadores se
+      siguen quedando con el primero, cada uno con su línea escrita de por qué y con la tarea que lo
+      va a cambiar: `turnoQueViene` hasta **A17**, y el freno de RF-3.5 en `preparar_turno` hasta
+      **RF-7.2**, que no lo mueve sino que se lleva la rama entera. Que no se note desde afuera es
+      exactamente lo que se buscaba: A15 pone el dato donde hacía falta y **A16** —los hechos— es
+      donde RF-7.3 se cumple o se incumple, porque el guardia de fidelidad de la 007 le bloquea al
+      modelo toda cifra que los hechos no nombren.
+
+      **Por qué DT6 y no las dos conviviendo.** La singular era cómoda y seguiría compilando; el
+      problema es que la pregunta *"qué turnos tiene este cliente"* tendría dos respuestas correctas
+      según a quién se le pregunte, y la que queda vieja no la recuerda nadie. `git grep
+      turnoFuturoActivo` no devuelve nada en `src/` ni en `tests/`, que es la prueba de la tarea.
+
+      **Una expectativa cambió a propósito**, y es la que la tarea venía a cambiar: *"con dos turnos
+      futuros devuelve el más próximo"* pasó a *"con dos por delante vienen los dos, el más próximo
+      primero"*. Lo de antes no era un invariante del negocio: era la consecuencia de que el sistema
+      no supiera mirar el segundo. El comentario que decía *"RF-3.5 dice que no debería haber dos"*
+      se fue con ella.
+
+      **Un doble de test tuvo que cambiar**, y conviene saber por qué: `cancelar-turno.test.ts` arma
+      un `turno.findFirst` falso para la carrera de `TURNO_YA_PASO` —el turno que empieza entre que
+      se lo leyó y que corre la transacción—. Ahora el doble es de `findMany` y devuelve una lista de
+      uno. Es la única parte de la suite que conocía la forma de la consulta.
+
+      **3 tests nuevos** —2 en `booking.test.ts`: el precio convertido **en todos** y no solo en el
+      primero, y el cancelado que no se cuela entre los que quedan; más 1 en
+      `preparar-turno.test.ts`—. Los otros diez del dominio son los de T37 adaptados a la lista, y
+      uno de ellos es el que cambió de expectativa.
+      **Mutantes:** la lista al revés (`inicio: 'desc'`) mata 3 —los dos del orden y el de
+      `consultar_turno`—; sin filtrar `estado: 'confirmado'`, 10 en 4 archivos; sin convertir el
+      `Decimal`, 30; y `turnoQueViene` quedándose con el último en vez del primero, 1.
+
+      **El quinto sobrevivió, y de ahí salió el test de `preparar_turno`.** Con el freno de RF-3.5
+      mirando el turno **más lejano** en vez del más próximo, los 3.197 seguían en verde: nada fijaba
+      de cuál de los dos habla `YA_TIENE_TURNO`, y el error no es cosmético —la mudanza de T52f se
+      anota en esa misma rama, así que soltaría el horario equivocado—. El test que faltaba le da dos
+      turnos al cliente y le pide uno tercero: el que se nombra es el del sábado, y el `turnoId` de
+      la mudanza es el de ése. Segunda vez en esta spec, después de A14, que el mutante encuentra la
+      protección escrita y sin nadie mirándola.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **78 pasados** y `npm test` **3.198 pasados en 85
+      archivos** (+3, de 3.195) ·
+      typecheck, lint, build y format:check, los cuatro limpios. Sin migración: la base ya permitía
+      dos turnos, lo que no existía era la consulta que los viera.
 
 - [ ] **A16. Los hechos en plural.** `datos-de-la-salida.ts:222` lleva `turno?: TurnoDeLosDatos`,
       singular. Aparece el plural.

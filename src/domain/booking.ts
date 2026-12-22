@@ -303,14 +303,26 @@ export interface TurnoDelCliente {
 }
 
 /**
- * El turno confirmado que el cliente tiene por delante, o `null` si no tiene
- * ninguno.
+ * Los turnos confirmados que el cliente tiene por delante, del más próximo al
+ * más lejano. Lista vacía si no tiene ninguno.
  *
  * Lo usa `preparar_turno` para RF-3.5 —antes de dejar un segundo turno listo
  * hay que decirle que ya tiene uno y ofrecerle cambiarlo— y `consultar_turno`
  * para RF-4.1. Vive acá y no en un ejecutor porque las dos tareas la necesitan
  * igual, y porque es la misma pregunta que `cancelarTurno` se hace adentro de su
  * transacción: cuál es el próximo.
+ *
+ * **Devuelve la lista y no el próximo** (RF-7.1, A15). Un cliente puede tener
+ * más de un turno futuro —la base siempre lo permitió— y con la función en
+ * singular el sistema no tenía manera de enterarse del segundo: el dato se
+ * perdía acá, antes de que nadie pudiera decidir qué hacer con él. Los dos
+ * llamadores todavía se quedan con el primero, y cada uno dice en su línea
+ * por qué; lo que no hay es **dos** fuentes de verdad sobre *"qué turnos
+ * tiene"* (**DT6**), porque de ésas la que queda vieja no la recuerda nadie.
+ *
+ * Sin `take`: el tope de turnos futuros es un límite de la barbería y va a la
+ * base cuando RF-7 lo defina (RNF-3), no escondido en el `select` de una
+ * consulta del dominio.
  *
  * El filtro lleva la barbería **y** el cliente: el turno que alguien tiene en
  * otro negocio no existe para este, y nadie puede mirar el de otra persona.
@@ -319,20 +331,19 @@ export interface TurnoDelCliente {
  * El turno que arranca en este mismo minuto todavía cuenta, igual que en
  * `cancelarTurno`: es el turno de ahora, no uno que pasó.
  */
-export async function turnoFuturoActivo(
+export async function turnosFuturosActivos(
   db: BaseDeConsulta,
   datos: { barberiaId: string; clienteId: string; ahora: Date },
-): Promise<TurnoDelCliente | null> {
+): Promise<TurnoDelCliente[]> {
   const { barberiaId, clienteId, ahora } = datos;
 
   if (Number.isNaN(ahora.getTime())) {
     throw new Error('El momento actual no es una fecha válida.');
   }
 
-  // `findFirst` con el orden y no `findMany`: el índice `(clienteId, estado)`
-  // sirve el filtro y de ahí sale el más próximo. Si hubiera dos —RF-3.5 dice
-  // que no debería, pero la base los permite— el que importa es el que viene.
-  const turno = await db.turno.findFirst({
+  // El índice `(clienteId, estado)` sirve el filtro igual que cuando esto era
+  // un `findFirst`; lo que cambia es que el orden ya no elige, ordena.
+  const turnos = await db.turno.findMany({
     where: {
       barberiaId,
       clienteId,
@@ -350,16 +361,12 @@ export async function turnoFuturoActivo(
     },
   });
 
-  if (turno === null) {
-    return null;
-  }
-
-  return {
+  return turnos.map((turno) => ({
     ...turno,
     // El precio es `Decimal` en la base y nadie de este lado quiere eso: se
     // convierte en el borde, igual que en `listar_servicios`.
     precio: turno.precio.toNumber(),
-  };
+  }));
 }
 
 /** Lo único que el cierre necesita de Prisma. A diferencia de la consulta, escribe. */
@@ -370,7 +377,7 @@ export type BaseDeCierre = Pick<PrismaClient, 'turno'>;
  *
  * `completado` está en el enum desde la fase 1 y hasta acá **no lo escribía
  * nadie**: los turnos viejos se quedaban `confirmado` para siempre. No rompía
- * ninguna consulta —`turnoFuturoActivo` filtra por la fecha además del estado,
+ * ninguna consulta —`turnosFuturosActivos` filtra por la fecha además del estado,
  * así que el invariante se sostenía por `inicio` y no por el estado— pero el
  * dato mentía, y es el dato que el barbero se lleva en el export (RNF-7) y el
  * que la 001b necesita para que *"no vino"* tenga contra qué contrastarse.
