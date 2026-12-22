@@ -668,12 +668,61 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       `cancelar_turno(confirmado: true)` —lo que el 2026-11-04 prohibe— mata exactamente los 2 que
       lo cuidan en `shortcuts.test.ts`.
 
-- [ ] **A11. Si no se puede distinguir, se pregunta cuál.** Entre cancelar y mover, cuando el mensaje
-      no alcanza para saberlo, se pregunta las dos cosas — y **nunca** se contesta con el detalle del
-      turno como si le hubieran preguntado qué turno tiene.
+- [x] **A11. Si no se puede distinguir, se pregunta cuál.** *(2026-12-22)* Entre cancelar y mover,
+      cuando el mensaje no alcanza para saberlo, se pregunta las dos cosas — y **nunca** se contesta
+      con el detalle del turno como si le hubieran preguntado qué turno tiene.
       *Cubre:* **RF-1.3**.
       *Hecho cuando:* el tramo medido de las `22:03` —dos `consultar_turno → TURNO_ACTIVO` seguidos
       sobre un turno que el cliente ya había dicho que no iba a usar— no vuelve a pasar.
+
+      **Los tres que A8 dejó no fallaban por A8: fallaba otra regla del prompt ganándole.** De los
+      seis que A8 dejó abiertos, tres se fueron con A9 y A10 —iban a *mover*— y los otros tres
+      —*"no puedo"*, *"se me complico"*, *"mil disculpas, se me complicó todo hoy"*— eran los que
+      A8 anotó como *"mensajes cortos donde el modelo repreguntó"*. Buscando dónde escribir la
+      regla apareció el motivo, y no estaba del lado del aviso: el bullet de derivar cierra con
+      *"si no entendés qué quiere, volvé a preguntarle: tenés margen de sobra para repreguntar"*, y
+      un *"no puedo"* pelado **es** exactamente *"no entendés qué quiere"*. El modelo hacía lo que
+      el prompt le pedía. Por eso A11 no agrega un ejemplo más —A8 ya midió que por ahí no— ni
+      toca la descripción de la herramienta, que **ya nombra el caso** (*"cuando avisa que no va a
+      poder ir, que se le complicó o que se le pasó"*) y no alcanzó: el prompt pesa más que la
+      descripción, y acá eso se vuelve a ver.
+
+      **Dos renglones, y uno de los dos va en el bullet ajeno.** En el de repreguntar se le abre su
+      **única** excepción —la duda de si está avisando que no llega al turno que ya tiene no se
+      repregunta a mano—, escrita ahí y no tres bullets más abajo, porque es ahí donde compite; va
+      con otras palabras que el bullet del aviso a propósito, para que siga habiendo **un solo**
+      bullet que diga *"no va a poder ir"* y el prompt no tenga dos copias de la misma regla. En el
+      del aviso entra la mitad que es RF-1.3: con el mensaje corto se arranca **igual**, porque
+      **ese primer paso es la pregunta** —ofrece cancelarlo o moverlo, y encima dice el cargo, que
+      el modelo no sabe—, equivocarse ahí no cuesta nada porque no se cancela nada, y lo que no va
+      **nunca** es contestarle el detalle de su turno. Con un borde: si lo último que le ofreciste
+      fue un horario, un *"no"* ahí es sobre **ese horario**.
+
+      **Medido** (RNF-5, autorizado antes de gastar; US$ 0,0189 + US$ 0,0240):
+      el corpus de A7 pasó de **24 de 30 (80 %)** a **29 de 30 (96,7 %)**, con los tres cortos
+      verdes. Queda uno: `np-otro-dia-mejor` —*"uf hoy imposible, otro día mejor"*—, que eligió
+      `consultar_turno`, que es justo lo que RF-1.3 prohíbe; es el que dice las dos cosas a la vez
+      (*hoy no* + *otro día*) y se queda anotado para el cierre de RF-1. **Sin regresión y mejor
+      que en A8**: el mapeo dio **100 %, 38 de 38 medidos** —A8 midió 34 de 38 por timeouts, acá no
+      hubo ninguno—, con los tres `consultar_turno` y los cinco de elección de horario verdes, que
+      eran los dos riesgos de tocar una regla que gobierna toda la conversación. Latencia mediana
+      1,9 y 2,1 s, máxima 4,0 s.
+
+      **El único desajuste de argumentos no lo trajo A11, y está verificado:**
+      `cancela-confirmando-el-cargo` esperaba `confirmado: true` y llegó `false`. Antes de atribuirlo
+      se fue a buscar la corrida de A8 al transcripto de la sesión: ahí dio **3 de 4** con **el
+      mismo caso** desajustado. Es el que su propia nota llama frágil —falló en las seis primeras
+      corridas de T51 y pasó en la séptima— y queda abierto, no tapado.
+
+      **Los 12 tests** son de `tests/agent/systemPrompt.test.ts`: que la excepción esté en el bullet
+      de repreguntar y con otras palabras que el del aviso, que diga adónde ir y no solo que no
+      repregunte, que siga sin fijar un número (RNF-3), las seis de la mitad de RF-1.3, el borde
+      del horario recién ofrecido, y dos candados: que **ningún** texto de los tres casos que se
+      iban a medir aparezca en el prompt —copiarlo lo volvería no-evidencia, como le pasó a
+      `np-me-colgue`— y que nada de esto nombre una herramienta ni un argumento (T32, T33).
+      **Mutantes:** sacarle la excepción al bullet de repreguntar mata 2; sacarle el borde del
+      horario recién ofrecido mata 1 —el único que lo cuida, y es el falso positivo que la regla
+      podría crear—.
 
 - [ ] **A12. La confirmación que se saca, y la que no se saca nunca.** Sin penalidad y con el cambio
       ya aceptado, la confirmación de la cancelación desaparece. Con penalidad **se queda**, con el

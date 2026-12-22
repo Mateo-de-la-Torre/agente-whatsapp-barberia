@@ -1713,6 +1713,153 @@ describe('avisar que no llega no es preguntar qué turno tiene (RF-1.1, A8)', ()
   });
 });
 
+/**
+ * **La duda entre cancelar y mover no se repregunta a mano** (RF-1.3, A11).
+ *
+ * **Lo que A8 dejó medido y sin explicar.** De los 30 del corpus quedaron seis
+ * fallando; tres iban a *mover*, que todavía no existía, y los otros tres
+ * —*"no puedo"*, *"se me complico"*, *"mil disculpas, se me complicó todo
+ * hoy"*— son mensajes donde el modelo **repreguntó** en vez de llamar. A8 los
+ * anotó como *"mensajes cortos"* y los dejó para acá.
+ *
+ * **Y no fallaban porque la regla de A8 fuera floja: fallaban porque otra regla
+ * del prompt les gana.** Al bullet de derivar le cierra esta frase: *"si no
+ * entendés qué quiere, volvé a preguntarle: tenés margen de sobra para
+ * repreguntar"*. Un *"no puedo"* pelado es exactamente *"no entendés qué
+ * quiere"*, así que el modelo hizo lo que el prompt le pide. Por eso A11 **no
+ * agrega un ejemplo más** —A8 ya mostró que por ahí no— ni toca la descripción
+ * de la herramienta, que ya nombra el caso y no alcanzó: le abre a esa regla su
+ * única excepción, en el bullet donde vive, y completa el del aviso con la
+ * mitad que es RF-1.3.
+ *
+ * **La excepción se sostiene sola, y es el argumento entero:** el primer paso
+ * de cancelar **es** la pregunta de RF-1.3 —ofrece las dos salidas— y la hace
+ * mejor que el modelo, porque además dice el cargo. Repreguntar a mano es más
+ * lento, pierde el cargo y deja el turno en pie.
+ */
+describe('la duda entre cancelar y mover no se repregunta a mano (RF-1.3, A11)', () => {
+  /** El bullet del aviso, el mismo único que fija A8. */
+  function reglaDelAviso(): string {
+    const bullets = promptDeFunes().split('\n- ');
+    const encontrado = bullets.filter((bullet) => /no va a poder ir/i.test(bullet));
+
+    expect(encontrado, 'el bullet del aviso').toHaveLength(1);
+
+    return encontrado[0] ?? '';
+  }
+
+  /** El bullet que dice que hay margen para repreguntar: el que competía. */
+  function reglaDeRepreguntar(): string {
+    const bullets = promptDeFunes().split('\n- ');
+    const encontrado = bullets.filter((bullet) => /margen de sobra/i.test(bullet));
+
+    expect(encontrado, 'el bullet de repreguntar').toHaveLength(1);
+
+    return encontrado[0] ?? '';
+  }
+
+  it('la regla general de repreguntar le abre su excepción, y ahí mismo', () => {
+    // **Acá y no en otro bullet.** Es la regla que gana en ese punto de la
+    // decisión: la excepción escrita tres bullets más abajo no compite con
+    // ella, compite con el recuerdo de ella.
+    const regla = reglaDeRepreguntar();
+
+    expect(regla).toMatch(/margen de sobra/i);
+    // **Con otras palabras que el bullet del aviso, y no por estilo.**
+    // `reglaDelAviso` se queda con el único bullet que dice *"no va a poder
+    // ir"*: repetir ahí esa frase partiría ese filtro en dos y dejaría al
+    // prompt con dos copias de la misma regla, que es lo que T32 evita.
+    expect(regla).toMatch(/no llega al turno|avisando que no/i);
+    expect(regla).not.toMatch(/no va a poder ir/i);
+  });
+
+  it('y la excepción dice adónde ir, no solo que no repregunte', () => {
+    // Una prohibición sin salida deja al modelo sin nada que hacer con el
+    // mensaje. El vocabulario es el mismo de A8 —*"camino de cancelar"*—, que
+    // es lo que ata las dos reglas sin depender de en qué orden quedaron.
+    expect(reglaDeRepreguntar()).toMatch(/camino de cancelar/i);
+  });
+
+  it('sigue sin fijar un número de repreguntas (RNF-3)', () => {
+    // El tope es `maxRepreguntas` de la barbería y lo aplica el código (T48).
+    // La excepción nueva no puede colar una cifra por la ventana.
+    const prompt = promptDeFunes();
+
+    expect(prompt).not.toMatch(/repregunt\w*\s+(una|dos|tres|\d+)\s+ve(z|ces)/i);
+    expect(prompt).toMatch(/margen/i);
+  });
+
+  it('el bullet del aviso cubre también el mensaje corto, que es RF-1.3', () => {
+    expect(reglaDelAviso()).toMatch(/cort|no estás seguro|no sabés a qué/i);
+  });
+
+  it('y dice qué hacer con él: arrancar igual, no preguntarle a qué se refiere', () => {
+    const regla = reglaDelAviso();
+
+    expect(regla).toMatch(/igual/i);
+    expect(regla).toMatch(/a qué se refiere|qué quiso decir|qué quiere decir/i);
+  });
+
+  it('porque ese primer paso **es** la pregunta de RF-1.3, y ofrece las dos', () => {
+    // Es lo que convierte la prohibición en una mejora: no se le pide que
+    // pregunte menos, se le muestra quién pregunta mejor.
+    const regla = reglaDelAviso();
+
+    expect(regla).toMatch(/es la pregunta|esa pregunta la hace|la pregunta la hace/i);
+    expect(regla).toMatch(/cancelarlo o moverlo|las dos salidas/i);
+  });
+
+  it('y la hace mejor, porque sabe el cargo y él no', () => {
+    expect(reglaDelAviso()).toMatch(/cargo/i);
+  });
+
+  it('equivocarse ahí no cuesta nada, que es lo que lo vuelve la salida segura', () => {
+    // El mismo argumento con el que A8 le sacó el miedo a la herramienta,
+    // aplicado al caso en que de verdad no sabe: si no se cancela nada, probar
+    // es gratis y la respuesta del cliente desempata.
+    expect(reglaDelAviso()).toMatch(/no se cancela nada|no rompe nada|no cancela nada/i);
+  });
+
+  it('lo único prohibido sigue siendo contestarle el detalle del turno (RF-1.3)', () => {
+    // La segunda mitad del requisito, literal: *"y nunca contestar con el
+    // detalle del turno como si le hubieran preguntado qué turno tiene"*. Es el
+    // tramo medido de las 22:03.
+    expect(reglaDelAviso()).toMatch(/qué turno tiene|detalle de su turno/i);
+  });
+
+  it('con un solo borde: un "no puedo" sobre el horario recién ofrecido es del horario', () => {
+    // El falso positivo que la regla podría crear, y el único que importa: si
+    // lo último que le ofreciste fue un horario, esa negativa es sobre **ese
+    // horario**. Sin esto, A11 rompería los casos de elección del otro corpus.
+    const regla = reglaDelAviso();
+
+    expect(regla).toMatch(/último que le ofreciste|si le ofreciste|recién le ofreciste/i);
+    expect(regla).toMatch(/ese horario/i);
+  });
+
+  it('no se agregó ningún ejemplo, y menos uno del corpus que se va a medir', () => {
+    // **La leccion de A8, que acá vale el doble.** Un caso del corpus copiado en
+    // el prompt deja de ser evidencia de que generaliza: es lo que le pasó a
+    // `np-me-colgue`. Estos tres son los que A11 viene a arreglar, así que si
+    // alguno aparece acá, la medición de A11 no prueba nada.
+    const prompt = promptDeFunes().toLowerCase();
+
+    for (const delCorpus of ['no puedo', 'mil disculpas', 'se me complic']) {
+      expect(prompt, delCorpus).not.toContain(delCorpus);
+    }
+    expect(promptDeFunes().match(/me re colgué/g) ?? []).toHaveLength(1);
+  });
+
+  it('y nada de esto nombra una herramienta ni un argumento (T32, T33)', () => {
+    for (const nombre of NOMBRES_DE_HERRAMIENTAS) {
+      expect(reglaDelAviso(), nombre).not.toContain(nombre);
+      expect(reglaDeRepreguntar(), nombre).not.toContain(nombre);
+    }
+    expect(reglaDelAviso()).not.toMatch(/confirmado/i);
+    expect(reglaDeRepreguntar()).not.toMatch(/confirmado/i);
+  });
+});
+
 describe('la persona del mostrador (R23, RF-1.1)', () => {
   const prompt = promptDeFunes();
 
