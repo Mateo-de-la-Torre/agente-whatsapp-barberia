@@ -280,7 +280,7 @@ const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
   PROPUESTA_VENCIDA: [{ resultado: 'PROPUESTA_VENCIDA', servicio: CORTE, horarios: HORARIOS }],
   SIN_TURNO: [{ resultado: 'SIN_TURNO' }],
   TURNO_YA_PASO: [{ resultado: 'TURNO_YA_PASO' }],
-  TURNO_ACTIVO: [{ resultado: 'TURNO_ACTIVO', turno: TURNO }],
+  TURNO_ACTIVO: [{ resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] }],
   AVISO_DE_CANCELACION: [
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: PENALIDAD },
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: SIN_CARGO },

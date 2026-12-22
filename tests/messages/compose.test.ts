@@ -423,11 +423,32 @@ describe('lo que respalda el texto ante el modelo (T52n)', () => {
   // T52j —un test del armado no cubre el cableado— puesta del lado del
   // compositor, que es el único punto donde pasan las ocho funciones.
   it('componer los llena, y dicen lo mismo que el texto', () => {
-    const mensaje = componer({ resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO }, CONTEXTO);
+    const mensaje = componer(
+      { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO, turnos: [TURNO_ACTIVO] },
+      CONTEXTO,
+    );
 
     expect(mensaje.datos?.turno?.fecha).toBe(TURNO_ACTIVO.fecha);
     expect(mensaje.datos?.turno?.hora).toBe(TURNO_ACTIVO.hora);
     expect(mensaje.texto).toContain(TURNO_ACTIVO.hora);
+  });
+
+  it('con dos turnos los hechos llevan los dos, y el molde todavía nombra uno (A17)', () => {
+    // **El molde sigue en singular a propósito**: ponerlo en plural es A21. Y
+    // alcanza, porque los dos lados salen de acá y no dicen lo mismo:
+    // `TURNO_ACTIVO` cae del lado del modelo, así que lo que el cliente lee se
+    // escribe **desde los hechos** —y ahí están los dos—; el molde es lo que
+    // sale cuando esa vuelta falla, y nombrar uno de los dos no es mentir.
+    // Hasta A21 ése es el precio de que la segunda vuelta se caiga.
+    const elLunes = { ...TURNO_ACTIVO, id: 'turno-2', fecha: '2026-11-02', hora: '10:00' };
+    const mensaje = componer(
+      { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO, turnos: [TURNO_ACTIVO, elLunes] },
+      CONTEXTO,
+    );
+
+    expect(mensaje.datos?.turnos?.map((turno) => turno.hora)).toEqual(['14:00', '10:00']);
+    expect(mensaje.texto).toContain('14:00');
+    expect(mensaje.texto).not.toContain('10:00');
   });
 
   it('y no viajan cuando el texto no afirma ningún dato', () => {
@@ -751,7 +772,7 @@ describe('los botones del aviso (002, RF-1.2.1, D8, A10)', () => {
     // aunque la conversación venga de antes.
     for (const salida of [
       { resultado: 'CANCELADO', turno: TURNO_ACTIVO, penalidad: CON_CARGO },
-      { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO },
+      { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO, turnos: [TURNO_ACTIVO] },
       { resultado: 'SIN_TURNO' },
       { resultado: 'TURNO_YA_PASO' },
     ] satisfies SalidaDeUnEjecutor[]) {
@@ -1573,7 +1594,7 @@ describe('RNF-4: el texto es para WhatsApp, que no entiende Markdown', () => {
     { resultado: 'ok', nombre: 'Mateo' },
     { resultado: 'ok', propuesta: PROPUESTA },
     { resultado: 'ok', turno: TURNO_CONFIRMADO, pedirNombre: true },
-    { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO },
+    { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO, turnos: [TURNO_ACTIVO] },
     { resultado: 'SIN_TURNO' },
     { resultado: 'TURNO_YA_PASO' },
     { resultado: 'SIN_PROPUESTA' },
@@ -2108,7 +2129,11 @@ describe('el mismo texto, dos veces seguidas (T52m)', () => {
     // Dos `consultar_turno` del mismo turno componen el mismo texto: el agujero
     // no es solo de los textos fijos, y por eso la cura no puede ser caso por
     // caso.
-    const activo: SalidaDeUnEjecutor = { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO };
+    const activo: SalidaDeUnEjecutor = {
+      resultado: 'TURNO_ACTIVO',
+      turno: TURNO_ACTIVO,
+      turnos: [TURNO_ACTIVO],
+    };
     const primera = texto(activo);
 
     expect(conLoUltimo(primera, activo).texto).not.toBe(primera);

@@ -400,6 +400,26 @@ describe('la cancelación: con `confirmado: true` (RF-5.1, RF-5.3)', () => {
     expect(guardado.canceladoEn?.toISOString()).toBe(AHORA.toISOString());
   });
 
+  prueba('con dos por delante cancela el más próximo y deja el otro en pie (A17)', async () => {
+    // **El freno que A17 dejó sin nadie mirándolo, y que encontró el mutante.**
+    // Desde que `consultar_turno` lee la lista por su cuenta, el `[0]` de
+    // `turnoQueViene` quedó sirviendo nada más que a este camino y al de
+    // confirmar —y éste es el único de la spec que **borra** algo—. Cancelar el
+    // más lejano no es un error cosmético: le saca al cliente un turno que el
+    // mensaje no nombró. Cuál se cancela de verdad lo decide A20 con el turno
+    // del que se viene hablando; hasta entonces es el que viene, y esto es lo
+    // que lo fija.
+    const elQueViene = await agendar({ inicio: enFunes(MARTES, '14:00') });
+    const elLejano = await agendar({ inicio: enFunes(MARTES, '20:00') });
+
+    const salida = await cancelar(true);
+
+    if (salida.resultado !== 'CANCELADO') throw new Error('se esperaba CANCELADO');
+    expect(salida.turno.id).toBe(elQueViene.id);
+    expect((await estadoDe(elQueViene.id)).estado).toBe('cancelado');
+    expect((await estadoDe(elLejano.id)).estado).toBe('confirmado');
+  });
+
   prueba('sin turno no cancela nada', async () => {
     const salida = await cancelar(true);
 

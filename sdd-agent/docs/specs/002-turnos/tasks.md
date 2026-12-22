@@ -1055,10 +1055,62 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       archivos** (+11, de 3.198) · typecheck, lint, build y format:check, los cuatro limpios. Sin
       migración.
 
-- [ ] **A17. `consultar_turno` cuenta todos.** Hoy `turnoQueViene` devuelve el más próximo y
-      `consultar_turno` contesta `TURNO_ACTIVO` con ese.
-      *Cubre:* **RF-7.3**.
-      *Hecho cuando:* con dos turnos el cliente recibe los dos, cada uno con día y hora.
+- [x] **A17. `consultar_turno` cuenta todos.** *(2026-12-22)* `turnoQueViene` devolvía el más
+      próximo y `consultar_turno` contestaba `TURNO_ACTIVO` con ése.
+      *Cubre:* **RF-7.3**, del lado del ejecutor: A16 dejó el campo donde el requisito se cumple y
+      ésta es la tarea que lo llena.
+      *Hecho cuando:* con dos turnos el cliente recibe los dos, cada uno con día y hora. ✔
+
+      **`TURNO_ACTIVO` pasó a llevar las dos respuestas.** `turno` es **de cuál habla este mensaje**
+      —el que viene, hasta que RF-7.4 guarde de cuál se viene hablando— y `turnos` son **todos los
+      que tiene**, del más próximo al más lejano. Con un turno solo son el mismo y la diferencia no
+      se nota; con dos, la primera es la pregunta que RF-7.3 manda contestar.
+
+      **La lista es requerida y no opcional, y es la decisión de la tarea.** `TURNO_ACTIVO` es el
+      único código cuyo trabajo entero es contestar qué turnos tiene, así que uno sin la lista no
+      significa nada: no hay un caso en que no se sepa. Opcional tenía dos costos y ninguna ventaja
+      —todo el que la leyera tendría que mirar `turno` también por las dudas, y el molde plural de
+      A21 necesitaría un `?? [turno]`, que es justo la rama que un día imprime el singular sin que
+      nadie se entere—. El precio lo pagaron **20 fixtures** de cuatro archivos de tests, que ahora
+      nombran la lista: es churn mecánico, y cada uno quedó diciendo algo cierto.
+
+      **Con un turno la lista lo trae igual**, y los hechos terminan llevando el mismo turno dos
+      veces. Es a propósito: la alternativa —mandarla recién desde dos— convierte *"cuáles tiene"* en
+      una respuesta condicional que A20 y A21 tendrían que recordar, y el ahorro son unos pocos
+      campos repetidos en el único mensaje que habla de turnos que ya existen. Tiene test y mutante.
+
+      **Una sola conversión a hora local.** `enLaZona` es ahora el único lugar donde un turno que ya
+      existe se cuenta en la zona de la barbería, y recibe el turno en vez de leerlo: con una lectura
+      por lado, el día que una se olvide de `aLocal` el cliente recibe la hora en UTC y el test que
+      mira eso es el de la otra. `turnoQueViene` no es una consulta aparte —pide la lista y se queda
+      con la cabeza—, así que *"qué turnos tiene"* lo sigue contestando una sola consulta (**DT6**).
+
+      **El molde sigue en singular a propósito, y alcanza.** Ponerlo en plural es A21. Mientras tanto
+      el cliente recibe los dos porque `TURNO_ACTIVO` cae **del lado del modelo** y la segunda vuelta
+      escribe desde los hechos; el molde es lo que sale cuando esa vuelta falla, y nombrar uno de los
+      dos no es mentir. Hay un test en `compose.test.ts` que fija las dos mitades a la vez —los
+      hechos con los dos, el texto con uno— y que es el que A21 va a dar vuelta.
+
+      **El mutante volvió a encontrar una protección sin nadie mirándola, y van tres.** Con
+      `turnoQueViene` devolviendo el **último** de la lista en vez del primero, los 3.218 quedaban en
+      verde: desde que `consultar_turno` lee la lista por su cuenta, ese `[0]` quedó sirviendo nada
+      más que a `cancelar_turno` y a `confirmar_turno`, y ningún test les daba dos turnos. No es
+      cosmético: cancelar es **el único camino de la spec que borra algo**, y el mutante le cancelaba
+      al cliente el turno más lejano, que es uno que el mensaje no nombró. El test que faltaba le da
+      dos turnos y cancela: el que se cancela es el de las 14:00 y el de las 20:00 queda confirmado.
+      Después de A14 y A15, tercera vez en esta spec.
+
+      **10 tests nuevos** —7 en `consultar-turno.test.ts` (el plural, el borde de uno solo, la zona
+      de cada uno, el precio de cada uno, los cuatro que no tienen que aparecer contra la lista y el
+      `SIN_TURNO` sin lista), 1 en `index.test.ts` que es el cableado hasta los hechos, 1 en
+      `compose.test.ts` y 1 en `cancelar-turno.test.ts`—.
+      **Mutantes:** la lista colapsada a `[turno]` mata 5; la lista dada vuelta, 6; `turnoQueViene`
+      tomando el último, **0 y después 1** —el de arriba—; todos mapeados con el primero, 5; y la
+      lista viajando recién desde dos, 2.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **78 pasados** y `npm test` **3.219 pasados en 85
+      archivos** (+10, de 3.209) · typecheck, lint, build y format:check, los cuatro limpios. Sin
+      migración: `turnoDelQueHablamos` es A19 y es la primera de la spec que toca el schema.
 
 - [ ] **A18. `preparar_turno` deja de frenar.** `YA_TIENE_TURNO` deja de ser un freno: pedir un turno
       teniendo otro lo toma como uno más.

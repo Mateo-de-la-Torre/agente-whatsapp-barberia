@@ -268,7 +268,7 @@ describe('término 2: el mensaje afirma una escritura que ya ocurrió (RF-2.1)',
   // justo el mensaje que el modelo tiene que poder redactar: el del 2026-11-19
   // que motivó la spec entera.
   it('no alcanza con que el turno exista: TURNO_ACTIVO no afirma ninguna escritura', () => {
-    const activo = mensaje({ resultado: 'TURNO_ACTIVO', turno: TURNO });
+    const activo = mensaje({ resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] });
 
     expect(activo.datos?.escrituraConfirmada).toBe(false);
     expect(esDeterminista(activo)).toBe(false);
@@ -369,7 +369,7 @@ describe('del lado del modelo: lo que esta spec vino a redactar', () => {
   const DEL_MODELO: Array<[string, unknown]> = [
     // El del 2026-11-19: el modelo desmintió este mensaje, y por eso existe la
     // spec. Tiene que poder redactarlo.
-    ['TURNO_ACTIVO', { resultado: 'TURNO_ACTIVO', turno: TURNO }],
+    ['TURNO_ACTIVO', { resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] }],
     ['la oferta de horarios', CON_HORARIOS],
     ['el catálogo de un servicio solo', UN_SERVICIO],
     ['AGENDA_LLENA', { resultado: 'AGENDA_LLENA', servicio: CORTE }],
@@ -529,7 +529,7 @@ const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
   PROPUESTA_VENCIDA: [{ resultado: 'PROPUESTA_VENCIDA', servicio: CORTE, horarios: HORARIOS }],
   SIN_TURNO: [{ resultado: 'SIN_TURNO' }],
   TURNO_YA_PASO: [{ resultado: 'TURNO_YA_PASO' }],
-  TURNO_ACTIVO: [{ resultado: 'TURNO_ACTIVO', turno: TURNO }],
+  TURNO_ACTIVO: [{ resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] }],
   AVISO_DE_CANCELACION: [
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: PENALIDAD },
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: SIN_CARGO },

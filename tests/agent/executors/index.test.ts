@@ -694,22 +694,27 @@ describe('el turno que ya existe (T38)', () => {
     await prisma.turno.deleteMany({ where: { barberiaId: ids.barberia } });
   }
 
-  /** Un turno confirmado del cliente del contexto, con su bloque. */
-  async function agendar() {
-    await limpiar();
+  /**
+   * Un turno confirmado del cliente del contexto, con su bloque.
+   *
+   * Desde A17 acepta otro inicio y puede no limpiar antes: es lo que deja
+   * darle **dos** turnos al mismo cliente, que es el caso de RF-7.
+   */
+  async function agendar(inicio: Date = INICIO_T38, limpiarAntes = true) {
+    if (limpiarAntes) await limpiar();
     const turno = await prisma.turno.create({
       data: {
         barberiaId: ids.barberia,
         clienteId: ids.cliente,
         servicioId: ids.corte,
-        inicio: INICIO_T38,
-        fin: new Date(INICIO_T38.getTime() + 40 * 60 * 1000),
+        inicio,
+        fin: new Date(inicio.getTime() + 40 * 60 * 1000),
         precio: 17000, // el del corte de este archivo
         estado: 'confirmado',
       },
     });
     await prisma.bloqueOcupado.create({
-      data: { barberiaId: ids.barberia, inicio: INICIO_T38, turnoId: turno.id },
+      data: { barberiaId: ids.barberia, inicio, turnoId: turno.id },
     });
 
     return turno;
@@ -723,6 +728,27 @@ describe('el turno que ya existe (T38)', () => {
     expect(salida.resultado).toBe('TURNO_ACTIVO');
     expect(salida.texto).toContain('Corte de pelo');
     expect(salida.texto).toContain('14:00');
+  });
+
+  prueba('y con dos turnos los cuenta los dos, cada uno con dia y hora (RF-7.3)', async () => {
+    // **El cableado de A17**, que es lo que la tarea pide: el ejecutor junta
+    // los dos y los hechos del mensaje los llevan. La lista de arriba —la del
+    // ejecutor solo— prueba que los junta; esta prueba que llegan hasta donde
+    // el modelo los lee, que es la unica capa desde la que el cliente los
+    // puede recibir mientras el molde siga en singular (A21).
+    await agendar();
+    await agendar(new Date(INICIO_T38.getTime() + 25 * 60 * 60 * 1000), false);
+
+    const salida = await despachar('consultar_turno');
+
+    expect(salida.resultado).toBe('TURNO_ACTIVO');
+    expect(salida.datos?.turnos?.map((turno) => [turno.fecha, turno.hora])).toEqual([
+      ['2027-05-04', '14:00'],
+      ['2027-05-05', '15:00'],
+    ]);
+    // Y los dos con el dia en palabras, que es con lo que el texto los nombra.
+    expect(salida.datos?.turnos?.every((turno) => turno.dia.length > 0)).toBe(true);
+    expect(salida.datos?.turnos?.every((turno) => turno.diaConNumero.length > 0)).toBe(true);
   });
 
   prueba('y sin turno lo dice y ofrece sacar uno (RF-4.2)', async () => {

@@ -1,11 +1,18 @@
 import type { PrismaClient } from '@prisma/client';
-import { turnosFuturosActivos } from '../../domain/booking';
+import { turnosFuturosActivos, type TurnoDelCliente } from '../../domain/booking';
 import type { Politica } from '../../domain/policy';
 import { aLocal, type Fecha, type Hora } from '../../domain/time';
 import type { ServicioPropuesto } from './preparar-turno';
 
 /**
- * `consultar_turno` (RF-4.1, RF-4.2): qué turno tiene el cliente por delante.
+ * `consultar_turno` (RF-4.1, RF-4.2, RF-7.3): qué turnos tiene el cliente por
+ * delante.
+ *
+ * **Contesta dos preguntas con una sola lectura**, y desde A17 son dos de
+ * verdad: `turnos` es **cuáles tiene** —todos, del más próximo al más lejano— y
+ * `turno` es **de cuál habla este mensaje**. Mientras el cliente tiene uno solo
+ * son el mismo y la diferencia no se nota; teniendo dos, la primera es la que
+ * RF-7.3 pide contestar y la segunda la que decide de cuál se habla.
  *
  * **No tiene argumentos**, por lo mismo que `confirmar_turno`: el cliente sale
  * de la conversación y no de lo que diga el modelo, así que nadie puede
@@ -53,7 +60,31 @@ export interface TurnoActivo {
 }
 
 export type SalidaConsultarTurno =
-  | { resultado: 'TURNO_ACTIVO'; turno: TurnoActivo }
+  | {
+      resultado: 'TURNO_ACTIVO';
+      /**
+       * De cuál habla el mensaje. Es el más próximo hasta que RF-7.4 traiga el
+       * turno del que se viene hablando, y es el que escribe el molde.
+       */
+      turno: TurnoActivo;
+      /**
+       * Y **cuáles tiene**, todos (RF-7.3), del más próximo al más lejano.
+       *
+       * **Requerido y no opcional**, que es la decisión de esta tarea. Es el
+       * único código cuyo trabajo entero es contestar qué turnos tiene, así que
+       * un `TURNO_ACTIVO` sin la lista no significa nada: no hay un caso en que
+       * no se sepa. Opcional tendría dos consecuencias feas y ninguna ventaja
+       * —todo el que la lea tendría que mirar `turno` también por las dudas, y
+       * el molde plural de A21 necesitaría un `?? [turno]` que es exactamente la
+       * rama que un día imprime el singular sin que nadie se entere—.
+       *
+       * Con un solo turno la lista lo trae igual, y los hechos terminan
+       * llevando el mismo turno dos veces. Es a propósito: las dos preguntas se
+       * contestan siempre, y el precio son unos pocos campos repetidos en el
+       * único mensaje que habla de turnos que ya existen.
+       */
+      turnos: TurnoActivo[];
+    }
   /** RF-4.2: no tiene ninguno. El mensaje lo dice y ofrece sacar uno. */
   | { resultado: 'SIN_TURNO' };
 
@@ -97,48 +128,81 @@ export async function leerDatosDelNegocio(
 }
 
 /**
+ * Un turno del dominio, contado en la zona de la barbería.
+ *
+ * Es el único lugar donde se hace esa conversión para un turno que ya existe, y
+ * por eso recibe el turno en vez de leerlo: si cada lectura la hiciera por su
+ * cuenta, el día que una se olvide de `aLocal` el cliente recibe la hora en UTC
+ * y el test que lo mira es el de la otra.
+ */
+function enLaZona(turno: TurnoDelCliente, negocio: DatosDelNegocio): TurnoActivo {
+  const local = aLocal(turno.inicio, negocio.zona);
+
+  return {
+    id: turno.id,
+    inicio: turno.inicio,
+    fecha: local.fecha,
+    hora: local.hora,
+    servicio: { ...turno.servicio, precio: turno.precio },
+    direccion: negocio.direccion,
+    nombreTercero: turno.nombreTercero,
+  };
+}
+
+/**
+ * Todos los turnos que el cliente tiene por delante, con la barbería ya
+ * resuelta (RF-7.1, RF-7.3).
+ *
+ * La lista llega ordenada del dominio —del más próximo al más lejano— y acá no
+ * se vuelve a ordenar: dos lugares que ordenan son uno que algún día queda
+ * viejo. Puede venir vacía, y esa es la respuesta a *"no tengo ninguno"*.
+ */
+export async function turnosQueVienen(
+  db: BaseDeTurnoDelCliente,
+  contexto: ContextoConsultarTurno,
+): Promise<{ negocio: DatosDelNegocio; turnos: TurnoActivo[] }> {
+  const negocio = await leerDatosDelNegocio(db, contexto.barberiaId);
+  const turnos = await turnosFuturosActivos(db, contexto);
+
+  return { negocio, turnos: turnos.map((turno) => enLaZona(turno, negocio)) };
+}
+
+/**
  * El turno que viene, con la barbería ya resuelta, o `null` si no tiene.
  *
- * Las dos funciones de esta tarea empiezan por acá: consultar lo cuenta y
- * cancelar lo usa para calcular el cargo antes de tocar nada.
+ * **Acá se colapsa el plural, y queda un solo lugar donde pasa.** Lo usan
+ * `cancelar_turno` y `confirmar_turno`, que todavía hablan de *"el turno"*: el
+ * primero para calcular el cargo antes de tocar nada y el segundo para el que
+ * vuelve a tocar Confirmar. Los dos arrancan con *"el que viene"* porque es lo
+ * único que hay hasta que RF-7.4 guarde de cuál se viene hablando (A19), y es
+ * **A20** la tarea que le saca a cancelar esta lectura.
+ *
+ * No es una consulta aparte: pide la lista y se queda con la cabeza, así que
+ * *"qué turnos tiene"* lo sigue contestando una sola consulta (DT6).
  */
 export async function turnoQueViene(
   db: BaseDeTurnoDelCliente,
   contexto: ContextoConsultarTurno,
 ): Promise<{ negocio: DatosDelNegocio; turno: TurnoActivo } | null> {
-  const negocio = await leerDatosDelNegocio(db, contexto.barberiaId);
-  // **Acá se colapsa el plural de A15**, y es a propósito y por una tarea: el
-  // dominio devuelve todos los turnos que el cliente tiene por delante
-  // (RF-7.1) y esta función todavía habla de uno. El que los cuenta a todos es
-  // `consultar_turno` en A17; hasta entonces *"el turno"* es el que viene, que
-  // es lo que contestaba antes y lo que `cancelar_turno` usa para el cargo.
-  const turno = (await turnosFuturosActivos(db, contexto))[0];
+  const { negocio, turnos } = await turnosQueVienen(db, contexto);
+  const turno = turnos[0];
 
   if (turno === undefined) return null;
 
-  const local = aLocal(turno.inicio, negocio.zona);
-
-  return {
-    negocio,
-    turno: {
-      id: turno.id,
-      inicio: turno.inicio,
-      fecha: local.fecha,
-      hora: local.hora,
-      servicio: { ...turno.servicio, precio: turno.precio },
-      direccion: negocio.direccion,
-      nombreTercero: turno.nombreTercero,
-    },
-  };
+  return { negocio, turno };
 }
 
 export async function consultarTurno(
   db: BaseDeTurnoDelCliente,
   contexto: ContextoConsultarTurno,
 ): Promise<SalidaConsultarTurno> {
-  const leido = await turnoQueViene(db, contexto);
+  const { turnos } = await turnosQueVienen(db, contexto);
+  // El primero y la lista entera, que son las dos preguntas: el molde habla de
+  // uno (hasta A21) y los hechos los llevan a todos, que es desde donde el
+  // modelo escribe y lo único que le deja nombrar el segundo (RF-7.3).
+  const turno = turnos[0];
 
-  return leido === null
-    ? { resultado: 'SIN_TURNO' }
-    : { resultado: 'TURNO_ACTIVO', turno: leido.turno };
+  if (turno === undefined) return { resultado: 'SIN_TURNO' };
+
+  return { resultado: 'TURNO_ACTIVO', turno, turnos };
 }

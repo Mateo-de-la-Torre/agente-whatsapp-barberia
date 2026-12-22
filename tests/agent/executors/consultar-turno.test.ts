@@ -15,6 +15,12 @@ import { aUtc } from '../../../src/domain/time';
  * tiene que aparecer**: el que ya pasó, el cancelado, el de otro cliente y el
  * de otro inquilino.
  *
+ * Desde A17 el ejecutor contesta **dos preguntas distintas** con una sola
+ * lectura: `turno` es el que viene —de cuál habla el mensaje— y `turnos` son
+ * todos los que tiene (RF-7.3). El segundo describe es el de la lista, y los
+ * cuatro casos de arriba se vuelven a probar ahí: una lista es más fácil de
+ * sobre-leer que un `findFirst`.
+ *
  * Va contra Postgres porque eso último es un filtro de consulta: con dobles no
  * se prueba nada.
  *
@@ -164,6 +170,7 @@ async function agendar(
     inicio?: Date;
     estado?: 'confirmado' | 'cancelado';
     nombreTercero?: string | null;
+    precio?: number;
   } = {},
 ) {
   const inicio = sobre.inicio ?? enFunes(MARTES, '14:00');
@@ -175,7 +182,7 @@ async function agendar(
       servicioId: sobre.servicioId ?? ids.corte,
       inicio,
       fin: new Date(inicio.getTime() + 40 * 60 * 1000),
-      precio: 17000, // el del corte de este archivo
+      precio: sobre.precio ?? 17000, // el del corte de este archivo
       estado: sobre.estado ?? 'confirmado',
       nombreTercero: sobre.nombreTercero ?? null,
     },
@@ -252,12 +259,11 @@ describe('el turno que tiene por delante (RF-4.1)', () => {
     expect(salida.turno.nombreTercero).toBe('Benja');
   });
 
-  prueba('con dos por delante, el más próximo (hasta A17)', async () => {
-    // **Acá se colapsa el plural de A15, y es a propósito.** Desde RF-7.1 el
-    // dominio devuelve los dos y este ejecutor se queda con el primero: la
-    // tarea que lo hace contarlos todos es A17, y este test es el que va a
-    // cambiar de expectativa ahí. Hoy el que pregunta "cuándo tengo" recibe
-    // el que viene, que es lo mismo que recibía antes de A15.
+  prueba('con dos por delante, `turno` sigue siendo el más próximo', async () => {
+    // El campo que ya existía no cambia de significado en A17: de los dos que
+    // el cliente tiene, `turno` es **de cuál habla este mensaje**, y hasta que
+    // RF-7.4 traiga el turno del que se viene hablando ése es el que viene.
+    // Los dos los trae `turnos`, que es el describe de abajo.
     await agendar({ inicio: enFunes(MIERCOLES, '10:00') });
     await agendar({ inicio: enFunes(MARTES, '18:00') });
 
@@ -266,6 +272,96 @@ describe('el turno que tiene por delante (RF-4.1)', () => {
     if (salida.resultado !== 'TURNO_ACTIVO') throw new Error('se esperaba TURNO_ACTIVO');
     expect(salida.turno.fecha).toBe(MARTES);
     expect(salida.turno.hora).toBe('18:00');
+  });
+});
+
+describe('todos los que tiene, y no solo el que viene (RF-7.3, A17)', () => {
+  prueba('con dos por delante vienen los dos, el más próximo primero', async () => {
+    await agendar({ inicio: enFunes(MIERCOLES, '10:00') });
+    await agendar({ inicio: enFunes(MARTES, '18:00') });
+
+    const salida = await consultar();
+
+    if (salida.resultado !== 'TURNO_ACTIVO') throw new Error('se esperaba TURNO_ACTIVO');
+    expect(salida.turnos.map((turno) => [turno.fecha, turno.hora])).toEqual([
+      [MARTES, '18:00'],
+      [MIERCOLES, '10:00'],
+    ]);
+  });
+
+  prueba('con uno solo la lista lo trae igual, y no queda vacía', async () => {
+    // El borde que decide si el resto de la cadena puede confiar en la lista:
+    // si con un turno `turnos` viniera vacío, todo lo que lea la lista tendría
+    // que acordarse de mirar `turno` también.
+    await agendar({ inicio: enFunes(MARTES, '18:00') });
+
+    const salida = await consultar();
+
+    if (salida.resultado !== 'TURNO_ACTIVO') throw new Error('se esperaba TURNO_ACTIVO');
+    expect(salida.turnos).toHaveLength(1);
+    expect(salida.turnos[0]?.id).toBe(salida.turno.id);
+  });
+
+  prueba('cada uno con su hora en la zona de la barbería, no en UTC', async () => {
+    // Las 10:00 del miércoles en Funes son las 13:00 UTC. El primero ya lo
+    // probaba el describe de arriba; lo que se prueba acá es que la conversión
+    // la reciba **cada uno** de la lista y no solamente la cabeza.
+    await agendar({ inicio: enFunes(MARTES, '18:00') });
+    await agendar({ inicio: enFunes(MIERCOLES, '10:00') });
+
+    const salida = await consultar();
+
+    if (salida.resultado !== 'TURNO_ACTIVO') throw new Error('se esperaba TURNO_ACTIVO');
+    expect(salida.turnos.map((turno) => turno.hora)).toEqual(['18:00', '10:00']);
+  });
+
+  prueba('y con el precio de ese turno, que es el que su dueño aceptó', async () => {
+    // `Turno.precio` y no el del servicio de hoy (ver `TurnoActivo.servicio`).
+    // Con dos turnos del mismo servicio a precios distintos, el que copie el
+    // del primero en todos se nota acá y en ningún otro lado.
+    await agendar({ inicio: enFunes(MARTES, '18:00'), precio: 17000 });
+    await agendar({ inicio: enFunes(MIERCOLES, '10:00'), precio: 25000 });
+
+    const salida = await consultar();
+
+    if (salida.resultado !== 'TURNO_ACTIVO') throw new Error('se esperaba TURNO_ACTIVO');
+    expect(salida.turnos.map((turno) => turno.servicio.precio)).toEqual([17000, 25000]);
+  });
+
+  prueba('el cancelado, el que ya pasó y el de otro no se cuelan en la lista', async () => {
+    // Los mismos cuatro casos del `findFirst`, contra la lista: con un turno
+    // solo, un filtro de más o de menos se tapaba con el `[0]`.
+    await agendar({ inicio: enFunes(MARTES, '18:00') });
+    await agendar({ inicio: enFunes(MIERCOLES, '10:00') });
+    await agendar({ inicio: enFunes(MARTES, '14:00'), estado: 'cancelado' });
+    await agendar({ inicio: enFunes(MARTES, '07:00') });
+    await agendar({ inicio: enFunes(MARTES, '20:00'), clienteId: ids.otroCliente });
+
+    const salida = await consultar();
+
+    if (salida.resultado !== 'TURNO_ACTIVO') throw new Error('se esperaba TURNO_ACTIVO');
+    expect(salida.turnos.map((turno) => turno.hora)).toEqual(['18:00', '10:00']);
+  });
+
+  prueba('y el de otra barbería tampoco entra en la lista', async () => {
+    await agendar({ inicio: enFunes(MARTES, '18:00') });
+    await agendar({
+      barberiaId: ids.otra,
+      servicioId: ids.corteDeLaOtra,
+      inicio: enFunes(MIERCOLES, '10:00'),
+    });
+
+    const salida = await consultar();
+
+    if (salida.resultado !== 'TURNO_ACTIVO') throw new Error('se esperaba TURNO_ACTIVO');
+    expect(salida.turnos).toHaveLength(1);
+  });
+
+  prueba('sin ningún turno no hay lista: `SIN_TURNO` no la lleva', async () => {
+    const salida = await consultar();
+
+    expect(salida.resultado).toBe('SIN_TURNO');
+    expect('turnos' in salida).toBe(false);
   });
 });
 

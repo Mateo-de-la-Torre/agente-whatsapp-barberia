@@ -139,7 +139,10 @@ describe('datosDeLaSalida: el caso que motivó la tarea', () => {
   // El 2026-11-19 el modelo desmintió este mismo turno: el texto decía "el
   // sábado a las 09:20" y el `tool_result` solo decía TURNO_ACTIVO.
   it('TURNO_ACTIVO lleva la fecha, la hora y el servicio que el texto dice', () => {
-    const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+    const datos = datosDeLaSalida(
+      { resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] },
+      EL_SABADO,
+    );
 
     expect(datos?.turno).toMatchObject({
       fecha: '2026-11-21',
@@ -151,7 +154,7 @@ describe('datosDeLaSalida: el caso que motivó la tarea', () => {
   });
 
   it('y no lleva el id ni el instante en UTC', () => {
-    const texto = textoDeLosDatos({ resultado: 'TURNO_ACTIVO', turno: TURNO });
+    const texto = textoDeLosDatos({ resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] });
 
     for (const prohibida of PROHIBIDAS) {
       expect(texto).not.toContain(prohibida);
@@ -162,18 +165,19 @@ describe('datosDeLaSalida: el caso que motivó la tarea', () => {
   });
 
   it('la dirección sí, porque el texto la dice', () => {
-    const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+    const datos = datosDeLaSalida(
+      { resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] },
+      EL_SABADO,
+    );
 
     expect(datos?.turno?.direccion).toBe('Guayacán 2271, S2132 Funes, Santa Fe');
   });
 
   // RF-3.7: el turno puede ser para otro, y el mensaje lo nombra.
   it('para quién es, cuando el turno es de un tercero', () => {
+    const deJoaquin = { ...TURNO, nombreTercero: 'Joaquín' };
     const datos = datosDeLaSalida(
-      {
-        resultado: 'TURNO_ACTIVO',
-        turno: { ...TURNO, nombreTercero: 'Joaquín' },
-      },
+      { resultado: 'TURNO_ACTIVO', turno: deJoaquin, turnos: [deJoaquin] },
       EL_SABADO,
     );
 
@@ -181,7 +185,10 @@ describe('datosDeLaSalida: el caso que motivó la tarea', () => {
   });
 
   it('y no aparece el campo cuando el turno es suyo', () => {
-    const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+    const datos = datosDeLaSalida(
+      { resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] },
+      EL_SABADO,
+    );
 
     expect(datos?.turno).not.toHaveProperty('para');
   });
@@ -205,7 +212,10 @@ describe('datosDeLaSalida: el caso que motivó la tarea', () => {
  */
 describe('datosDeLaSalida: los valores renderizados', () => {
   it('el turno lleva el precio en pesos, la duración en palabras y el día', () => {
-    const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+    const datos = datosDeLaSalida(
+      { resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] },
+      EL_SABADO,
+    );
 
     expect(datos?.turno).toMatchObject({
       precio: 17000,
@@ -380,11 +390,9 @@ describe('datosDeLaSalida: los valores renderizados', () => {
   });
 
   it('un día lejano lleva el número, como en el texto', () => {
+    const lejano = { ...TURNO, fecha: '2026-12-05', hora: '09:20' };
     const datos = datosDeLaSalida(
-      {
-        resultado: 'TURNO_ACTIVO',
-        turno: { ...TURNO, fecha: '2026-12-05', hora: '09:20' },
-      },
+      { resultado: 'TURNO_ACTIVO', turno: lejano, turnos: [lejano] },
       EL_SABADO,
     );
 
@@ -401,7 +409,10 @@ describe('datosDeLaSalida: los valores renderizados', () => {
       yaHuboOferta: false,
     };
 
-    const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, casiMedianoche);
+    const datos = datosDeLaSalida(
+      { resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] },
+      casiMedianoche,
+    );
 
     expect(datos?.turno?.dia).toBe('hoy');
   });
@@ -714,9 +725,15 @@ describe('los turnos que tiene, en plural (RF-7.3, A16)', () => {
     expect(datos?.turnos).toHaveLength(2);
   });
 
-  it('sin la lista, los mensajes de hoy no cambian', () => {
-    const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+  it('una salida sin la lista no la inventa a partir del turno', () => {
+    // Era `TURNO_ACTIVO` hasta A17, que lo obligó a llevarla siempre. El campo
+    // sigue siendo opcional en los hechos, así que el que se prueba acá es
+    // `YA_CONFIRMADO`: lleva un turno y ninguna lista, y la proyección no le
+    // arma una con ese turno adentro. Cuáles tiene es otra pregunta, y esa
+    // salida no la contesta.
+    const datos = datosDeLaSalida({ resultado: 'YA_CONFIRMADO', turno: TURNO }, EL_SABADO);
 
+    expect(datos?.turno?.hora).toBe('09:20');
     expect(datos).not.toHaveProperty('turnos');
   });
 
@@ -804,7 +821,10 @@ describe('datosDeLaSalida: los tres indicadores', () => {
     });
 
     it('TURNO_ACTIVO es false: consultar no escribe, y es el mensaje del 2026-11-19', () => {
-      const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+      const datos = datosDeLaSalida(
+        { resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] },
+        EL_SABADO,
+      );
 
       expect(datos?.escrituraConfirmada).toBe(false);
     });
@@ -914,7 +934,10 @@ describe('datosDeLaSalida: los tres indicadores', () => {
     });
 
     it('no viaja en un mensaje que no ofrece horarios', () => {
-      const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+      const datos = datosDeLaSalida(
+        { resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] },
+        EL_SABADO,
+      );
 
       expect(datos?.primeraOfertaDeLaSesion).toBeUndefined();
     });
@@ -1218,7 +1241,10 @@ describe('datosDeLaSalida: lo que llega a medias', () => {
 
 describe('datosDeLaSalida: lo que tiene que cumplir para viajar', () => {
   it('lo que sale es JSON de ida y vuelta, sin Date ni Decimal', () => {
-    const datos = datosDeLaSalida({ resultado: 'TURNO_ACTIVO', turno: TURNO }, EL_SABADO);
+    const datos = datosDeLaSalida(
+      { resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] },
+      EL_SABADO,
+    );
     const vuelta: unknown = JSON.parse(JSON.stringify(datos));
 
     expect(vuelta).toEqual(datos);
@@ -1307,7 +1333,7 @@ describe('datosDeLaSalida: cancelar o mover (002, RF-1.2, A9)', () => {
     // El borde de A8 visto desde los hechos: avisar que no va a poder ir y
     // preguntar qué turno tiene son dos mensajes distintos, y este es el otro.
     const datos = datosDeLaSalida(
-      { resultado: 'TURNO_ACTIVO', turno: TURNO } as unknown as SalidaDeUnEjecutor,
+      { resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] } as unknown as SalidaDeUnEjecutor,
       EL_SABADO,
     );
 
@@ -1389,7 +1415,11 @@ describe('la lista blanca sigue cerrada (RF-4.3)', () => {
     ['confirmar_turno ok', CONFIRMADO],
     [
       'consultar_turno TURNO_ACTIVO',
-      { resultado: 'TURNO_ACTIVO', turno: CON_POLITICA } as SalidaDeUnEjecutor,
+      {
+        resultado: 'TURNO_ACTIVO',
+        turno: CON_POLITICA,
+        turnos: [CON_POLITICA],
+      } as SalidaDeUnEjecutor,
     ],
     [
       'cancelar_turno CANCELADO',
