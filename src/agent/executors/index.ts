@@ -165,6 +165,11 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
               barberiaId: contexto.barberia.id,
               conversacionId: contexto.estado.id,
               ahora: contexto.ahora,
+              // Acá empieza y termina un pedido del cliente, así que la hora
+              // que pidió, si está libre, se le ofrece sola (RF-3.1, A14). La
+              // otra entrada a este ejecutor —`alternativasA`, desde
+              // `preparar_turno` y `confirmar_turno`— contesta que no.
+              esElPedidoDelCliente: true,
             },
             leido.data,
           ),

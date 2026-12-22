@@ -64,6 +64,24 @@ const SABADO_CORTE = [
   '14:40',
 ];
 
+/**
+ * La grilla entera del sábado 24: nueve bloques, y ninguno libre.
+ *
+ * Acá arriba y no adentro de un `describe` porque la usan dos: el día pedido
+ * sin lugar (RF-4.3) y la hora pedida que es de otro día (RF-3.1, A14).
+ */
+const SABADO_ENTERO = [
+  '2026-10-24T12:20:00.000Z',
+  '2026-10-24T13:00:00.000Z',
+  '2026-10-24T13:40:00.000Z',
+  '2026-10-24T14:20:00.000Z',
+  '2026-10-24T15:00:00.000Z',
+  '2026-10-24T15:40:00.000Z',
+  '2026-10-24T16:20:00.000Z',
+  '2026-10-24T17:00:00.000Z',
+  '2026-10-24T17:40:00.000Z',
+];
+
 const ids = {
   barberia: '',
   cliente: '',
@@ -240,12 +258,23 @@ function prueba(nombre: string, fn: () => Promise<void>) {
   });
 }
 
-function contexto(barberiaId = ids.barberia, ahora = AHORA) {
-  return { barberiaId, conversacionId: ids.conversacion, ahora };
+function contexto(barberiaId = ids.barberia, ahora = AHORA, esElPedidoDelCliente = true) {
+  return { barberiaId, conversacionId: ids.conversacion, ahora, esElPedidoDelCliente };
 }
 
 async function buscar(argumentos: ArgumentosBuscarDisponibilidad, barberiaId = ids.barberia) {
   return buscarDisponibilidad(prisma, contexto(barberiaId), argumentos);
+}
+
+/**
+ * La misma búsqueda, pero juntando alternativas para otro mensaje (A14).
+ *
+ * Es como la llaman `preparar_turno` y `confirmar_turno` por `alternativasA`:
+ * el resultado no es la respuesta a un pedido del cliente sino la lista que
+ * otro mensaje va a ofrecer.
+ */
+async function buscarComoAlternativa(argumentos: ArgumentosBuscarDisponibilidad) {
+  return buscarDisponibilidad(prisma, contexto(ids.barberia, AHORA, false), argumentos);
 }
 
 /** Lo mismo, pero con el reloj corrido: la franja de hoy que ya pasó (T52g). */
@@ -503,6 +532,12 @@ describe('la franja, que es lo que esta tarea vino a cerrar', () => {
   prueba('una hora concreta le gana a la franja', async () => {
     // Si dijo las dos cosas, la hora es más específica. Pasa cuando el modelo
     // manda "a la tarde, tipo 5" como franja y hora a la vez.
+    //
+    // **Desde A14 la respuesta es la hora sola** y no las tres de alrededor
+    // —`['13:20', '14:00', '14:40']` hasta el 2026-12-22—: las 14:00 del
+    // sábado están libres, así que se las ofrece y listo (RF-3.1). Lo que este
+    // test fija sigue siendo lo mismo y se ve mejor: si hubiera ganado la
+    // franja, lo que volvería es la mañana.
     expect(
       await horasDe({
         servicio_id: ids.corte,
@@ -510,7 +545,7 @@ describe('la franja, que es lo que esta tarea vino a cerrar', () => {
         franja: 'mañana',
         hora_preferida: '14:00',
       }),
-    ).toEqual(['13:20', '14:00', '14:40']);
+    ).toEqual(['14:00']);
   });
 
   prueba('una franja que ese día no tiene nada no rechaza el pedido', async () => {
@@ -567,6 +602,173 @@ describe('la hora pedida (RF-2.11, RF-2.12)', () => {
     for (const horario of salida.horarios) {
       expect(horario.fecha).toBe(SABADO);
     }
+  });
+});
+
+/**
+ * RF-3.1: la hora puntual que está libre se ofrece sola (A14).
+ *
+ * **Lo medido, `22:05:52` del anexo.** El cliente escribió *"algo a las 4"*, el
+ * modelo lo leyó bien —`hora_preferida: "16:00"`, que es uno de los tres
+ * aciertos que D1 protege y nadie toca— y lo que volvió fue la grilla del día,
+ * donde el cliente tuvo que elegir de nuevo la hora que acababa de pedir. Lo
+ * que faltaba no era entender: era **contestar**.
+ *
+ * **La decisión es del ejecutor y no del texto**, por lo mismo que
+ * `sinNadaMasTarde` y `franjaVacia`: el dato de la agenda lo da el dominio y
+ * cuándo corresponde usarlo es política. Y acá hace falta algo que ningún
+ * lector de la salida tiene a mano: **qué día pidió**. Sin eso, la hora suelta
+ * coincide con la de cualquier otro día y el mensaje le diría *"sí, tengo las
+ * 14:00"* a quien preguntó por un sábado que está tapado.
+ */
+describe('la hora pedida que está libre se ofrece sola (RF-3.1, A14)', () => {
+  prueba('el caso medido: pide las 16:00 del martes y vuelve esa, sin grilla', async () => {
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: MARTES,
+      hora_preferida: '16:00',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.horarios.map((horario) => horario.hora)).toEqual(['16:00']);
+    expect(salida.pedidaLibre?.hora).toBe('16:00');
+    expect(salida.pedidaLibre?.fecha).toBe(MARTES);
+  });
+
+  prueba('y lo guardado es eso mismo: lo ofrecido es lo que el cliente vio (RF-2.4)', async () => {
+    // Guardar la grilla que no se mostró rompe los atajos de T45 por el lado
+    // más silencioso: los horarios salen en orden cronológico, así que "la
+    // primera" de las tres **no** es la que pidió, y el cliente terminaría con
+    // un turno a una hora que nunca leyó.
+    await prisma.conversacion.update({
+      where: { id: ids.conversacion },
+      data: { horariosOfrecidos: [] },
+    });
+
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: MARTES,
+      hora_preferida: '16:00',
+    });
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+
+    const conversacion = await prisma.conversacion.findUnique({
+      where: { id: ids.conversacion },
+      select: { horariosOfrecidos: true },
+    });
+    expect(conversacion?.horariosOfrecidos).toEqual([salida.horarios[0]?.inicio.toISOString()]);
+  });
+
+  prueba('si esa hora está tomada, sigue valiendo la grilla (RF-3.2)', async () => {
+    await ocupar(['2026-10-20T19:00:00.000Z']); // martes 16:00 local
+
+    try {
+      const salida = await buscar({
+        servicio_id: ids.corte,
+        fecha_preferida: MARTES,
+        hora_preferida: '16:00',
+      });
+
+      if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+      expect(salida.pedidaLibre).toBeNull();
+      expect(salida.horarios).toHaveLength(MAX_HORARIOS_OFRECIDOS);
+      expect(salida.horarios.map((horario) => horario.hora)).not.toContain('16:00');
+    } finally {
+      await liberarTodo();
+    }
+  });
+
+  prueba('una hora que no existe en la grilla tampoco es la suya (T52d intacto)', async () => {
+    // Las 15:00 no son un inicio de turno, así que no hay ninguna hora pedida
+    // que ofrecer: lo que corresponde es la de al lado, que es lo que ya hacía
+    // T52d y lo que RF-3.2 deja en pie.
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: MARTES,
+      hora_preferida: '15:00',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.pedidaLibre).toBeNull();
+    expect(salida.horarios.map((horario) => horario.hora)).toContain('15:20');
+  });
+
+  prueba('la misma hora, pero de otro día, no es la que pidió', async () => {
+    // **El caso que obliga a decidirlo en el ejecutor.** Con el sábado entero
+    // tomado, lo que se le ofrece es de otros días, y entre esos hay un 14:00
+    // —que el sábado también existe—. Darlo por suyo sería contestarle "sí,
+    // tengo las 14:00" justo el día que no hay ni una.
+    await ocupar(SABADO_ENTERO);
+
+    try {
+      const salida = await buscar({
+        servicio_id: ids.corte,
+        fecha_preferida: SABADO,
+        hora_preferida: '14:00',
+      });
+
+      if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+      expect(salida.horarios.map((horario) => horario.hora)).toContain('14:00');
+      expect(salida.horarios.some((horario) => horario.fecha === SABADO)).toBe(false);
+      expect(salida.pedidaLibre).toBeNull();
+    } finally {
+      await liberarTodo();
+    }
+  });
+
+  prueba('sin hora pedida no se achica nada', async () => {
+    const salida = await buscar({ servicio_id: ids.corte, fecha_preferida: MARTES });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.pedidaLibre).toBeNull();
+    expect(salida.horarios).toHaveLength(MAX_HORARIOS_OFRECIDOS);
+  });
+
+  prueba('una franja no es una hora puntual, aunque lo que ofrezca esté libre', async () => {
+    // "A la tarde" se traduce a una hora para **buscar**, no para contestar: el
+    // que pidió una parte del día no pidió una hora, y achicarle la oferta a
+    // una sola sería elegir por él (principio 3).
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: MARTES,
+      franja: 'tarde',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.pedidaLibre).toBeNull();
+    expect(salida.horarios.map((horario) => horario.hora)).toEqual(['16:00', '16:40', '17:20']);
+  });
+
+  prueba('con la pedida libre no se le avisa que no queda nada más tarde', async () => {
+    // El sábado cierra 14:40 y pidió exactamente las 14:40. El borde del día
+    // (T52b) es para el que empuja contra el final y se queda sin saberlo, y
+    // este no empuja contra nada: le estamos dando la hora que pidió. Los dos
+    // avisos juntos son el formulario que RNF-4 viene sacando desde T52b.
+    const salida = await buscar({
+      servicio_id: ids.corte,
+      fecha_preferida: SABADO,
+      hora_preferida: '14:40',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.pedidaLibre?.hora).toBe('14:40');
+    expect(salida.sinNadaMasTarde).toBe(false);
+  });
+
+  prueba('buscando alternativas para otro mensaje, la grilla no se achica', async () => {
+    // **El candado del cableado.** `preparar_turno` y `confirmar_turno` llaman
+    // a este mismo ejecutor por `alternativasA` para juntar lo que otro mensaje
+    // va a listar. Una propuesta vencida que vuelve con un solo horario le saca
+    // opciones justo al que se quedó sin la suya.
+    const salida = await buscarComoAlternativa({
+      servicio_id: ids.corte,
+      fecha_preferida: MARTES,
+      hora_preferida: '16:00',
+    });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.pedidaLibre).toBeNull();
+    expect(salida.horarios).toHaveLength(MAX_HORARIOS_OFRECIDOS);
   });
 });
 
@@ -1019,19 +1221,6 @@ describe('el borde del día (T52b)', () => {
 });
 
 describe('el día pedido que quedó sin lugar (RF-4.3)', () => {
-  /** La grilla entera del sábado 24: nueve bloques, y ninguno libre. */
-  const SABADO_ENTERO = [
-    '2026-10-24T12:20:00.000Z',
-    '2026-10-24T13:00:00.000Z',
-    '2026-10-24T13:40:00.000Z',
-    '2026-10-24T14:20:00.000Z',
-    '2026-10-24T15:00:00.000Z',
-    '2026-10-24T15:40:00.000Z',
-    '2026-10-24T16:20:00.000Z',
-    '2026-10-24T17:00:00.000Z',
-    '2026-10-24T17:40:00.000Z',
-  ];
-
   async function conElSabadoTapado(argumentos: ArgumentosBuscarDisponibilidad) {
     await ocupar(SABADO_ENTERO);
     try {

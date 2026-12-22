@@ -756,6 +756,30 @@ describe('datosDeLaSalida: los tres indicadores', () => {
       expect(datos?.pedida).toBe('19:00');
       expect(datos?.pedidaEstaLibre).toBe(false);
     });
+
+    it('cuando el ejecutor decidió, el hecho es su decisión y no una búsqueda (A14)', () => {
+      // **La hora sola no alcanza, y acá se ve por qué.** Buscarla entre las
+      // ofrecidas da `true` aunque la que esté libre sea la de **otro día**:
+      // el que preguntó por el sábado leería "sí, a las 11:00 lo tengo" sobre
+      // un martes. Quién sabe de qué día hablaba es `buscar_disponibilidad`,
+      // que es el único que vio la fecha pedida, y desde A14 lo deja dicho.
+      const datos = datosDeLaSalida(
+        { ...conPedida('11:00'), pedidaLibre: null } as unknown as SalidaDeUnEjecutor,
+        EL_SABADO,
+      );
+
+      expect(datos?.horarios?.[0]?.hora).toBe('11:00');
+      expect(datos?.pedidaEstaLibre).toBe(false);
+    });
+
+    it('y true cuando dice que esa es la que le está ofreciendo (A14)', () => {
+      const datos = datosDeLaSalida(
+        { ...conPedida('11:00'), pedidaLibre: LAS_ONCE } as unknown as SalidaDeUnEjecutor,
+        EL_SABADO,
+      );
+
+      expect(datos?.pedidaEstaLibre).toBe(true);
+    });
   });
 
   describe('primeraOfertaDeLaSesion', () => {

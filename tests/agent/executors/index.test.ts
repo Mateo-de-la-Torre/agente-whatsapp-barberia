@@ -238,6 +238,27 @@ describe('lo que llega bien se ejecuta', () => {
     expect(conversacion?.horariosOfrecidos).toHaveLength(3);
   });
 
+  prueba('la hora libre que pidió se la ofrece sola (RF-3.1, A14)', async () => {
+    // **El cableado, que es lo único que este archivo prueba de A14.** La
+    // regla vive en el ejecutor y el texto en el compositor; lo que se mira
+    // acá es que el despachador diga que esta búsqueda **es el pedido del
+    // cliente** y no la junta de alternativas que hacen `preparar_turno` y
+    // `confirmar_turno` por el mismo camino.
+    //
+    // Es el mismo test que A12 y A13 necesitaron: el campo es obligatorio, así
+    // que el compilador obliga a poner algo, y un `false` cableado compila y
+    // deja todo lo demás en verde mientras la función desaparece.
+    const salida = await despachar('buscar_disponibilidad', {
+      servicio_id: ids.corte,
+      fecha_preferida: '2027-05-04',
+      hora_preferida: '14:00',
+    });
+
+    expect(salida.resultado).toBe('ok');
+    expect(salida.texto).toMatch(/Sí, tengo hoy a las 14:00/);
+    expect(salida.texto).not.toContain('18:40');
+  });
+
   prueba('la primera oferta de la sesión explica que puede pedir otra cosa (T52b)', async () => {
     // El cable que los mutantes encontraron suelto: `yaHuboOferta` sale del
     // estado que el ciclo leyó **antes** de ejecutar, y de él depende cómo

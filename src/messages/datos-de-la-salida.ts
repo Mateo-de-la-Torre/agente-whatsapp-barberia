@@ -343,6 +343,8 @@ interface SalidaMirable {
   alQueApuntaba?: unknown;
   /** La hora que el cliente nombró, que `buscar_disponibilidad` entrega (R11). */
   pedida?: unknown;
+  /** Y si esa hora es la que se le está ofreciendo, ya decidido (A14). */
+  pedidaLibre?: unknown;
   ultimaFecha?: unknown;
 }
 
@@ -474,9 +476,18 @@ export function datosDeLaSalida(
     conIndicadores.pedida = mirable.pedida;
   }
   if (conIndicadores.pedida !== undefined) {
-    conIndicadores.pedidaEstaLibre = (conIndicadores.horarios ?? []).some(
-      (hora) => hora.hora === conIndicadores.pedida,
-    );
+    // **Cuando el ejecutor ya lo decidió, el hecho es su decisión** (A14).
+    // Buscar la hora entre las ofrecidas da `true` aunque la libre sea la de
+    // **otro día**, y entonces el modelo le contesta "sí, a las 14:00 lo
+    // tengo" a quien preguntó por un sábado que está tapado. Quién sabe de qué
+    // día hablaba es `buscar_disponibilidad`, el único que vio la fecha pedida.
+    //
+    // La cuenta de acá queda para el otro camino, el de `alQueApuntaba`
+    // (T52d), donde la hora pedida es por definición una que no se puede.
+    conIndicadores.pedidaEstaLibre =
+      mirable.pedidaLibre === undefined
+        ? (conIndicadores.horarios ?? []).some((hora) => hora.hora === conIndicadores.pedida)
+        : mirable.pedidaLibre !== null;
   }
   if (conIndicadores.horarios !== undefined) {
     conIndicadores.primeraOfertaDeLaSesion = !contexto.yaHuboOferta;

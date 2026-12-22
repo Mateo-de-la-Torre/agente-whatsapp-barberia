@@ -876,6 +876,93 @@ describe('el horario que soltó, cuando lo pide de vuelta (RF-2.6, A13)', () => 
   });
 });
 
+/**
+ * RF-3.1: la hora que pidió, cuando está libre (A14).
+ *
+ * El mensaje medido el 2026-11-20 a las `22:05:52` contestó *"algo a las 4"*
+ * con la grilla del día, y el cliente tuvo que volver a elegir la hora que
+ * acababa de pedir. Lo que va es contestarle que sí.
+ *
+ * **La marca la pone el ejecutor y acá no se calcula nada** (principio 3): que
+ * ese horario sea el que pidió depende del día, y el día pedido no viaja en la
+ * salida. El compositor solo decide cómo se dice.
+ */
+describe('la hora pedida, cuando está libre (RF-3.1, A14)', () => {
+  /** El primero de `HORARIOS`: mañana a las 14:00. */
+  const LA_PEDIDA = { inicio: MANANA, fecha: '2026-10-27', hora: '14:00' };
+
+  it('se la ofrece sola: el día, la hora y una pregunta', () => {
+    const t = texto({
+      resultado: 'ok',
+      servicio: CORTE,
+      horarios: [LA_PEDIDA],
+      pedida: '14:00',
+      pedidaLibre: LA_PEDIDA,
+      sinNadaMasTarde: false,
+      franjaVacia: null,
+      diaSinLugar: null,
+    });
+
+    expect(t).toBe('Sí, tengo mañana a las 14:00. ¿Te lo tomo?');
+  });
+
+  it('la lista no va al lado: la propuesta no compite con su alternativa', () => {
+    // El ejecutor no devuelve esta combinación —cuando la pedida está libre,
+    // es lo único que ofrece—, pero el molde tiene que sostenerlo igual: es el
+    // mismo criterio de T52d, donde pegarle los otros horarios a una propuesta
+    // concreta devuelve el formulario que esto vino a sacar.
+    const t = texto({
+      resultado: 'ok',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      pedida: '14:00',
+      pedidaLibre: LA_PEDIDA,
+      sinNadaMasTarde: false,
+      franjaVacia: null,
+      diaSinLugar: null,
+    });
+
+    expect(t).not.toContain('14:40');
+    expect(t).not.toMatch(/tengo:/);
+  });
+
+  it('sin la marca, la oferta es la de siempre', () => {
+    const t = texto({
+      resultado: 'ok',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      pedida: '14:00',
+      pedidaLibre: null,
+      sinNadaMasTarde: false,
+      franjaVacia: null,
+      diaSinLugar: null,
+    });
+
+    expect(t).toContain('Para Corte de pelo tengo:');
+    expect(t).toContain('14:40');
+  });
+
+  it('le gana al aviso del borde del día', () => {
+    // Los dos pueden ser ciertos a la vez —la hora que pidió es la última del
+    // día—, y ahí decirle las dos cosas es un aviso de más sobre un mensaje
+    // que ya contesta lo que preguntó. El ejecutor además no manda el borde en
+    // ese caso; la precedencia vive acá igual, que es donde viven las otras.
+    const t = texto({
+      resultado: 'ok',
+      servicio: CORTE,
+      horarios: [LA_PEDIDA],
+      pedida: '14:00',
+      pedidaLibre: LA_PEDIDA,
+      sinNadaMasTarde: true,
+      franjaVacia: null,
+      diaSinLugar: null,
+    });
+
+    expect(t).toBe('Sí, tengo mañana a las 14:00. ¿Te lo tomo?');
+    expect(t).not.toMatch(/más tarde/);
+  });
+});
+
 describe('la oferta de horarios (RF-2.3, RF-2.4)', () => {
   /** Escrita acá a propósito: si el texto del cierre cambia, este test avisa. */
   const SALIDA_ABIERTA_ESPERADA = 'Si te viene mejor otro día u otro horario, decime y me fijo.';

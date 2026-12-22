@@ -104,6 +104,23 @@ export type SalidaBuscarDisponibilidad =
        */
       pedida: Hora | null;
       /**
+       * La hora que pidió **está libre**, y es la única que se le ofrece
+       * (RF-3.1, A14). `null` cuando no pidió hora, cuando esa hora no se
+       * puede, o cuando la búsqueda no contesta un pedido del cliente.
+       *
+       * Es el mismo horario que queda solo en `horarios`, y viaja aparte
+       * porque el mensaje tiene que poder decir **que es el que pidió**: con
+       * un horario suelto, lo único que se puede escribir es "lo que tengo".
+       * El compositor no lo puede deducir —depende del día pedido, que no está
+       * en esta salida— y los hechos tampoco (ver `pedidaEstaLibre`).
+       *
+       * Opcional en el tipo y nunca ausente en la salida de verdad, por lo
+       * mismo que `vuelveAlViejo` en `preparar_turno`: exigirlo obligaría a
+       * tocar una treintena de literales de test que no tienen nada que ver
+       * con esto, y los tests del ejecutor lo piden `null` de frente.
+       */
+      pedidaLibre?: HorarioOfrecido | null;
+      /**
        * El cliente pidió una hora —o una franja— y después del último que se
        * le ofrece no queda nada más ese día (T52b).
        *
@@ -184,6 +201,23 @@ export interface ContextoDisponibilidad {
   conversacionId: string;
   /** El instante del ciclo, que viaja desde el orquestador para poder fijarlo. */
   ahora: Date;
+  /**
+   * Esta búsqueda contesta el pedido del cliente, o junta alternativas para
+   * otro mensaje (A14).
+   *
+   * **La misma función sirve a dos preguntas distintas y recién con RF-3.1 eso
+   * importa.** El cliente que pide una hora y la tiene libre recibe esa hora y
+   * nada más; en cambio `preparar_turno` y `confirmar_turno` llaman acá por
+   * `alternativasA` para juntar **lo que hay** —la lista que va a ofrecer otro
+   * mensaje, el del horario que no se pudo—, y achicarla a una sola le saca
+   * opciones justo al que se quedó sin la suya. El ejecutor no puede deducir
+   * cuál de las dos es: se lo tiene que decir quien llama.
+   *
+   * **Obligatorio y no opcional**, igual que la `mudanza` de A12 y A13: un
+   * llamador nuevo tiene que contestar la pregunta, no heredar el defecto que
+   * a alguien le quedó cómodo.
+   */
+  esElPedidoDelCliente: boolean;
 }
 
 /**
@@ -306,6 +340,36 @@ function diaPedidoSinLugar(fecha: Fecha | null, horarios: HorarioOfrecido[]): Fe
   if (fecha === null) return null;
 
   return horarios.some((horario) => horario.fecha === fecha) ? null : fecha;
+}
+
+/**
+ * La hora que el cliente pidió, si está entre las que se le pueden ofrecer
+ * (RF-3.1, A14).
+ *
+ * **Es `hora_preferida` y no la hora con la que se buscó**: una franja también
+ * se traduce a una hora —el centro de su tramo—, y el que pide "a la tarde" no
+ * pidió una hora. Contestarle con una sola sería elegir por él (principio 3).
+ *
+ * **Y es del día que pidió.** La misma hora de otro día no es la suya: con el
+ * sábado tapado, la búsqueda se derrama al martes y ahí también hay un 14:00;
+ * darlo por bueno le contestaría *"sí, tengo las 14:00"* justo el día que no
+ * queda ninguna. Sin día pedido se mira contra todo lo ofrecido, que es lo
+ * mismo que hacen `franjaQueQuedoVacia` y `diaPedidoSinLugar`.
+ *
+ * **No decide qué horarios hay**, solo elige entre los que ya se eligieron: si
+ * esta función tuviera que buscar en la agenda, estaría en el lugar equivocado.
+ */
+function laPedidaQueEstaLibre(
+  argumentos: ArgumentosBuscarDisponibilidad,
+  horarios: HorarioOfrecido[],
+): HorarioOfrecido | null {
+  const pedida = argumentos.hora_preferida;
+  if (pedida === undefined) return null;
+
+  const fecha = argumentos.fecha_preferida;
+  const delDiaPedido = fecha === undefined ? horarios : horarios.filter((h) => h.fecha === fecha);
+
+  return delDiaPedido.find((horario) => horario.hora === pedida) ?? null;
 }
 
 export async function buscarDisponibilidad(
@@ -435,17 +499,39 @@ export async function buscarDisponibilidad(
 
   // `fecha` y `hora` y no el `InstanteLocal` entero: el `diaSemana` que trae
   // `aLocal` es de la grilla y no le sirve a nadie de este lado.
-  const horarios = evaluado.horarios.map((inicio) => {
+  const encontrados = evaluado.horarios.map((inicio) => {
     const local = aLocal(inicio, zona);
     return { inicio, fecha: local.fecha, hora: local.hora };
   });
+
+  // **RF-3.1: la hora pedida, si está libre, se ofrece sola** (A14). Lo medido
+  // el 2026-11-20: el modelo leyó bien *"algo a las 4"* y la respuesta fue la
+  // grilla del día, donde el cliente volvió a elegir la hora que acababa de
+  // pedir. Es una decisión del ejecutor y no del texto, igual que
+  // `sinNadaMasTarde` y `franjaVacia`: el dato lo da el dominio y cuándo
+  // corresponde usarlo es política.
+  //
+  // Solo cuando la búsqueda contesta al cliente: ver `esElPedidoDelCliente`.
+  const pedidaLibre = contexto.esElPedidoDelCliente
+    ? laPedidaQueEstaLibre(argumentos, encontrados)
+    : null;
+
+  // Lo que se le va a ofrecer, que desde acá abajo es lo único que importa:
+  // lo que se guarda, lo que mira el borde del día y lo que lee el compositor
+  // salen todos de la misma lista. Si lo ofrecido y lo guardado se separaran,
+  // "la primera" resolvería contra algo que el cliente no vio (RF-2.4).
+  const horarios = pedidaLibre === null ? encontrados : [pedidaLibre];
 
   if (horarios.length > 0) {
     // Lo que se ofreció queda guardado para poder cotejar la respuesta del
     // cliente (RF-2.4). Cuando no hay nada que ofrecer **no se toca**: un pedido
     // que no encontró horarios no invalida la oferta que el cliente tiene a la
     // vista en el mensaje anterior.
-    await guardarHorariosOfrecidos(db, contexto.conversacionId, evaluado.horarios);
+    await guardarHorariosOfrecidos(
+      db,
+      contexto.conversacionId,
+      horarios.map((horario) => horario.inicio),
+    );
   }
 
   // El orden importa: sin ningún horario en toda la ventana, lo que corresponde
@@ -471,7 +557,12 @@ export async function buscarDisponibilidad(
     servicio: buscado,
     horarios,
     pedida: argumentos.hora_preferida ?? null,
-    sinNadaMasTarde: pidioHora && !evaluado.hayMasTardeEseDia,
+    pedidaLibre,
+    // Con la hora pedida en la mano, el borde del día se calla (A14): el aviso
+    // de T52b es para el que empuja contra el final del día sin enterarse, y
+    // este no empuja contra nada —le estamos dando lo que pidió—. Dos avisos
+    // sobre un mensaje que ya contesta es el formulario de RNF-4.
+    sinNadaMasTarde: pidioHora && !evaluado.hayMasTardeEseDia && pedidaLibre === null,
     franjaVacia: franjaQueQuedoVacia(pedido, argumentos.fecha_preferida ?? null, horarios),
     diaSinLugar: diaPedidoSinLugar(argumentos.fecha_preferida ?? null, horarios),
   };

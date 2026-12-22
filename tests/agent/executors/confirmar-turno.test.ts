@@ -616,6 +616,20 @@ describe('la propuesta venció', () => {
     expect(salida.horarios.length).toBeGreaterThan(0);
   });
 
+  prueba('y son varias: lo que venció es la propuesta, no el horario (A14)', async () => {
+    // **El otro lado del cable de A14.** Estas alternativas se piden con la
+    // fecha y la hora de la propuesta, y al vencer ese horario casi siempre
+    // sigue libre: si esta búsqueda se pidiera como *el pedido del cliente*,
+    // RF-3.1 la achicaría a ese único horario y el que se quedó sin turno
+    // leería una sola opción, que es lo contrario de "no dejarlo sin salida".
+    const salida = await confirmar({
+      propuesta: propuestaDe({ expiraEn: new Date(AHORA.getTime() - 1000) }),
+    });
+
+    if (salida.resultado !== 'PROPUESTA_VENCIDA') throw new Error('se esperaba vencida');
+    expect(salida.horarios.length).toBeGreaterThan(1);
+  });
+
   prueba('el borde exacto todavía vale', async () => {
     // Vencer es haber pasado, no estar justo en el límite.
     const salida = await confirmar({ propuesta: propuestaDe({ expiraEn: AHORA }) });

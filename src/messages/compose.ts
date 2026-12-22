@@ -820,6 +820,20 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
   }
 
   if ('horarios' in salida) {
+    // **La hora que pidió, cuando está libre** (RF-3.1, A14). Va antes que
+    // todo lo demás porque es lo que el cliente preguntó: el 2026-11-20 a las
+    // 22:05 dijo *"algo a las 4"*, el sistema tenía las 16:00 libres y le
+    // contestó con la grilla del día para que volviera a elegirlas.
+    //
+    // Los otros tres avisos no pueden ser ciertos a la vez que este —el día
+    // pedido tiene lugar, y una franja no es una hora pedida—, salvo el borde
+    // del día, que el ejecutor ya se calla cuando pasa esto. La precedencia
+    // vive igual acá, que es donde viven las otras dos.
+    const laPedida = 'pedidaLibre' in salida ? salida.pedidaLibre : null;
+    if (laPedida !== null && laPedida !== undefined) {
+      return laQuePidio(laPedida, contexto);
+    }
+
     // El camino feliz de RF-2.3, y el mensaje que más se ve.
     //
     // Al que pidió algo más tarde y llegó al final del día se le contesta eso
@@ -944,6 +958,24 @@ function elDeAlLado(apuntaba: AlQueApuntaba, contexto: ContextoDelTexto): string
     `Lo más cerca de las ${pedida} que tengo es ` +
     `${diaEnPalabras(horario.fecha, contexto)} a las ${horario.hora}. ¿Te lo tomo?`
   );
+}
+
+/**
+ * La hora que el cliente pidió, que está libre (RF-3.1, A14).
+ *
+ * Tres cosas y nada más: que sí, cuándo es, y la pregunta. El día va aunque lo
+ * haya dicho él —lo que se reserva es un instante, y el fallo de T39 fue
+ * justamente un día que el cliente no había pedido—, y la hora porque es la
+ * que tiene que reconocer como la suya.
+ *
+ * **Sin la lista al lado**, por lo mismo que `elDeAlLado` (T52d): pegarle los
+ * otros horarios a una propuesta concreta devuelve el formulario que T52b y
+ * T52d vinieron a sacar, y la propuesta compite con su propia alternativa. Y
+ * sin el cierre que invita a pedir otra cosa: a una pregunta de sí o no se
+ * contesta que no, que es la misma salida y una línea menos (RNF-4).
+ */
+function laQuePidio(horario: HorarioOfrecido, contexto: ContextoDelTexto): string {
+  return `Sí, tengo ${diaEnPalabras(horario.fecha, contexto)} a las ${horario.hora}. ¿Te lo tomo?`;
 }
 
 function conLoQueHay(horarios: HorarioOfrecido[], contexto: ContextoDelTexto): string {

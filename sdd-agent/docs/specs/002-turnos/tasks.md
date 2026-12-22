@@ -864,13 +864,81 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       `schema.prisma` no se tocó: `Conversacion.mudanza` ya era `Json` y el campo nuevo vive
       adentro, así que no hubo migración.
 
-- [ ] **A14. La hora puntual libre se ofrece sola.** Habiendo un turno exacto a la hora pedida, la
-      respuesta es esa hora y no la grilla del día.
+- [x] **A14. La hora puntual libre se ofrece sola.** *(2026-12-22)* Habiendo un turno exacto a la
+      hora pedida, la respuesta es esa hora y no la grilla del día.
       *Cubre:* **RF-3.1**, con **RF-3.2** intacto (si no está libre sigue valiendo la de al lado de
       T52d o los horarios que haya).
       *Hecho cuando:* el caso medido —`22:05:52`, *"algo a las 4"* leído como `hora_preferida:
       "16:00"`— se contesta con las 16:00 y no con una lista. **D1**: que el modelo entienda *"algo a
       las 4"* es uno de los tres aciertos protegidos y no se toca.
+
+      **No se tocó nada de lo que el modelo lee para decidir**, y por eso D1 no corre riesgo: ni el
+      prompt ni la descripción de `buscar_disponibilidad`. El modelo ya entendía *"algo a las 4"*;
+      lo que estaba mal era la respuesta, y la respuesta es nuestra.
+
+      **La decide el ejecutor, y no podía decidirla el texto.** Es la misma política que
+      `sinNadaMasTarde` y `franjaVacia` —el dato de la agenda lo da el dominio y cuándo corresponde
+      usarlo lo decide el ejecutor—, pero acá además hace falta algo que **no viaja en la salida**:
+      qué día pidió el cliente. Sin eso, la hora suelta coincide con la de cualquier otro día, y con
+      el sábado tapado el mensaje le contestaría *"sí, tengo las 14:00"* justo el día en que no queda
+      ninguna. El compositor no lo puede deducir y los hechos tampoco.
+
+      **La pieza nueva es una pregunta al llamador: `esElPedidoDelCliente`.** La misma función sirve
+      a dos preguntas distintas y recién ahora eso importa. Al cliente que pide una hora y la tiene
+      libre se le ofrece **esa y nada más**; pero `preparar_turno` y `confirmar_turno` entran al
+      mismo ejecutor por `alternativasA` para juntar **lo que hay**, y esa lista la ofrece otro
+      mensaje —el del horario que no se pudo—. Achicarla ahí le saca opciones justo al que se quedó
+      sin la suya: una propuesta vencida se pide con la fecha y la hora de la propuesta, que al
+      vencer casi siempre **sigue libre**, así que volvería con un solo horario. El ejecutor no puede
+      deducir cuál de las dos preguntas le están haciendo; se lo tiene que decir quien llama, y el
+      campo es obligatorio para que un llamador nuevo tenga que contestarla.
+
+      **Lo que se ofrece es lo que se guarda, y eso no es decoración.** Con la hora pedida libre, la
+      oferta queda en un solo horario y `horariosOfrecidos` se escribe con ese mismo. Guardar la
+      grilla que no se mostró rompe los atajos de T45 por el lado silencioso: los horarios salen en
+      orden cronológico, así que *"la primera"* de las tres **no** es la que pidió, y el cliente
+      terminaría con un turno a una hora que nunca leyó.
+
+      **Y el borde del día se calla** (T52b): ese aviso es para el que empuja contra el final del día
+      sin enterarse, y el que recibe la hora que pidió no empuja contra nada. Dos avisos sobre un
+      mensaje que ya contesta la pregunta es el formulario que RNF-4 viene sacando desde T52b.
+
+      **Las dos mitades que escriben leen la misma decisión.** El molde contesta *"Sí, tengo mañana a
+      las 16:00. ¿Te lo tomo?"* —sin lista al lado, por el mismo motivo que `elDeAlLado` en T52d: una
+      propuesta concreta con los otros horarios pegados compite con su propia alternativa—. Y los
+      hechos de la segunda vuelta nombran **ese solo horario**, así que el modelo no tiene una grilla
+      que tirar aunque quiera: es la regla invertida de R12 jugando a favor. De paso, `pedidaEstaLibre`
+      dejó de calcularse buscando la hora en la lista y pasó a ser la decisión del ejecutor, que es lo
+      que saca del medio la afirmación falsa del día cambiado.
+
+      **Una expectativa vieja cambió a propósito**, y es una sola: *"una hora concreta le gana a la
+      franja"* en `buscar-disponibilidad.test.ts` esperaba `['13:20', '14:00', '14:40']` y ahora
+      espera `['14:00']`. Lo que ese test fija sigue siendo lo mismo y se ve mejor: si hubiera ganado
+      la franja, lo que volvería es la mañana.
+
+      **17 tests nuevos** —`buscar-disponibilidad.test.ts` 9, `compose.test.ts` 4,
+      `datos-de-la-salida.test.ts` 2, `index.test.ts` 1 de cableado y `confirmar-turno.test.ts` 1—.
+      **Mutantes:** sacar el filtro del día pedido mata 1 —el de la hora de otro día—; no callar el
+      borde del día, 1; guardar la grilla en vez de lo ofrecido, 1; hacer que los hechos vuelvan a
+      buscar la hora en la lista, 1; y el despachador con `esElPedidoDelCliente: false`, 1 —el test
+      nuevo de `index.test.ts`, con los otros 3.194 en verde—.
+
+      **El sexto sobrevivió, y de ahí salió un test.** Cablear `alternativasA` como si fuera el pedido
+      del cliente pasaba con los 85 archivos en verde: la protección estaba escrita y no la miraba
+      nadie. El test que faltaba es de `confirmar_turno`, con la propuesta vencida: *lo que venció es
+      la propuesta, no el horario*, así que las alternativas tienen que ser **varias**. Es la tercera
+      vez en esta spec —A12, A13 y ahora— que el campo obligatorio obliga a contestar la pregunta y
+      **no** a contestarla bien.
+
+      **Lo que no cubre:** el que nombra una hora **sin decir el día** sigue recibiendo la grilla. Son
+      dos motivos y el segundo es el que manda. *"Esa hora"* sin día es ambigua —libre, ¿cuándo?— y
+      elegirle el día es decidir por él (principio 3); y sin la fecha, el ejecutor no tiene con qué
+      distinguir ese pedido de la búsqueda de alternativas que `preparar_turno` hace con la hora sola
+      cuando el día quedó fuera de la ventana. Queda anotado: si aparece medido, se abre tarea.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **78 pasados** y `npm test` **3.195 pasados en 85
+      archivos** (+17, de 3.178) · typecheck, lint, build y format:check, los cuatro limpios. Sin
+      migración: no se tocó `prisma/schema.prisma`.
 
 ---
 

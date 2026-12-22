@@ -370,6 +370,13 @@ export async function alternativasA(
       barberiaId: contexto.barberiaId,
       conversacionId: contexto.conversacionId,
       ahora: contexto.ahora,
+      // **No es el pedido del cliente: son alternativas** (A14). Lo que vuelve
+      // de acá lo lista otro mensaje —el del horario que no se pudo—, y la
+      // hora que se pasa por preferencia es justamente la que falló. Si esto
+      // dijera `true`, una propuesta vencida cuyo horario sigue libre volvería
+      // con una sola opción, que es sacarle salidas al que se quedó sin la
+      // suya.
+      esElPedidoDelCliente: false,
     },
     { servicio_id: servicioId, ...preferencia },
   );
