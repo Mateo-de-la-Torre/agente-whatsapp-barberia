@@ -511,22 +511,52 @@ describe('la tasa sobre el corpus de R2: texto que un cliente leyó (RF-6.4)', (
  * y de paso ata el archivo a los moldes de hoy: si un texto del molde cambiara,
  * la línea base dejaría de ser comparable y este test lo dice.
  *
- * **Y lo dijo.** El 2026-12-21, al mudar `hora-que-no-existe` al SLOT_NO_VALIDO
- * que A2 produce desde el 2026-12-18, este test se puso rojo —fue el único de
- * los 3.077—. Es el aviso andando y no un daño: ese registro guarda el texto
- * viejo y los puntajes que un juez le dio **a ese texto**, así que para el caso
- * mudado la línea base **ya no es comparable**, y decirlo es más honesto que
- * reescribirle el `texto` dejándole los puntajes de otro mensaje. Volver a
- * medirla cuesta una corrida con `--claude` y no se paga sin que el builder la
- * pida (RNF-5), así que lo que se exige acá cambia de signo: que el registro
- * siga siendo **exactamente** el texto histórico, para que no se pueda tocar a
+ * **Y lo dijo, dos veces.** El 2026-12-21, al mudar `hora-que-no-existe` al
+ * SLOT_NO_VALIDO que A2 produce desde el 2026-12-18, este test se puso rojo
+ * —fue el único de los 3.077—; el mismo día, A9 le sumó al aviso de cancelar
+ * la segunda salida de RF-1.2 y cayó `no-llega`. Es el aviso andando y no un
+ * daño: esos registros guardan un texto y los puntajes que un juez le dio **a
+ * ese texto**, así que para el caso que cambió la línea base **ya no es
+ * comparable**, y decirlo es más honesto que reescribirle el `texto`
+ * dejándole los puntajes de otro mensaje. Volver a medirla cuesta una corrida
+ * con `--claude` y no se paga sin que el builder la pida (RNF-5), así que lo
+ * que se exige acá cambia de signo: que el registro siga siendo
+ * **exactamente** el texto sobre el que se midió, para que no se pueda tocar a
  * mano y quede pareciendo medido.
  *
  * El guardia de fidelidad, en cambio, se les sigue pidiendo a los cinco: eso no
  * depende de ninguna medición pagada.
  */
+/**
+ * Los textos sobre los que la línea base **sí** se midió, cuando el molde que
+ * los producía ya cambió.
+ *
+ * Es el ancla que separa un registro viejo de uno reescrito a mano. Para
+ * `hora-que-no-existe` el ancla existía sola —`textoQueLeyo`, el texto que el
+ * cliente de verdad leyó— y por eso A8 no necesitó esta tabla. `no-llega` no
+ * tiene texto histórico: el tramo de las 22:03 ya había rotado de Redis cuando
+ * se miró, así que la línea base guardó **el molde del día**. Cuando A9 le
+ * sumó la segunda salida de RF-1.2, ese registro pasó a medir un texto que el
+ * código ya no produce, y sin este literal no habría con qué distinguirlo de
+ * uno editado.
+ *
+ * **Cada renglón se borra solo.** El día que se pague la corrida de
+ * `--linea-base`, el registro vuelve a ser el molde de hoy, la rama de abajo no
+ * se toma y esta tabla deja de mirarse: por eso no hay que acordarse de
+ * limpiarla.
+ */
+const MEDIDOS_SOBRE_UN_MOLDE_QUE_YA_CAMBIO: Record<string, string> = {
+  // A8, el 2026-12-21: la situación se mudó del `YA_TIENE_TURNO` al
+  // `SLOT_NO_VALIDO` que A2 produce. Acá coincide con `textoQueLeyo`.
+  'hora-que-no-existe-molde':
+    'Ya tenés turno para Corte de pelo el martes a las 18:00. ¿Lo querés cambiar por este?',
+  // A9, el 2026-12-21: el aviso dejó de ofrecer solo cancelar (002, RF-1.2).
+  'no-llega-molde':
+    'Corte de pelo, el sábado a las 09:20.\nEstás a tiempo de cancelarlo sin cargo.\n¿Te lo cancelo?',
+};
+
 describe('la línea base de R6, con el guardia de verdad', () => {
-  it('los registros guardados son el molde de hoy, salvo el que se mudó', async () => {
+  it('los registros guardados son el molde de hoy, salvo los que su molde cambió', async () => {
     const crudo = await readFile(resolve(RUTA_DE_LA_LINEA_BASE), 'utf8');
     const registros = z.array(esquemaDelRegistro).parse(JSON.parse(crudo));
 
@@ -555,11 +585,20 @@ describe('la línea base de R6, con el guardia de verdad', () => {
       // ser el molde de hoy y este test tiene que ponerse verde solo, sin que
       // haya que ir a tocarle nada al fixture.
       if (registro.texto !== molde.texto) {
-        // No es el molde de hoy. Entonces tiene que ser **el histórico**, y la
-        // situación lo tiene que declarar: cualquier otro texto acá es uno
-        // escrito a mano, con puntajes que nadie midió sobre él.
-        expect(registro.texto, registro.caso).toBe(situacion.textoQueLeyo);
-        expect(situacion.moldeMudado, registro.caso).toBeDefined();
+        // No es el molde de hoy: el molde cambió después de medirse. Entonces
+        // tiene que ser **exactamente** el texto sobre el que se midió, y eso
+        // lo fija la tabla de arriba. Cualquier otro texto acá es uno escrito a
+        // mano, con puntajes que nadie midió sobre él.
+        expect(registro.texto, registro.caso).toBe(
+          MEDIDOS_SOBRE_UN_MOLDE_QUE_YA_CAMBIO[registro.caso],
+        );
+
+        // Y donde el cliente leyó ese texto de verdad, el del archivo es ese:
+        // la mudanza de A8 no reescribió nada y la situación lo declara.
+        if (situacion.textoQueLeyo !== undefined) {
+          expect(registro.texto, registro.caso).toBe(situacion.textoQueLeyo);
+          expect(situacion.moldeMudado, registro.caso).toBeDefined();
+        }
         continue;
       }
 

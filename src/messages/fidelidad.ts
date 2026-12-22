@@ -239,10 +239,18 @@ const LO_QUE_MUESTRA: Record<keyof DatosDeLaLlamada, QueMuestra> = {
     hechos.alternativa === undefined
       ? []
       : [hechos.alternativa.hora, hechos.alternativa.dia, hechos.alternativa.diaConNumero],
-  // Los tres indicadores son booleanos: no hay cifra que mostrar.
+  // Los indicadores son booleanos: no hay cifra que mostrar.
   escrituraConfirmada: () => [],
   pedidaEstaLibre: () => [],
   primeraOfertaDeLaSesion: () => [],
+  // Los dos de las salidas del aviso (002, RF-1.2) tampoco muestran una cifra,
+  // y conviene saber qué queda sin cubrir: que mover pague el mismo cargo es
+  // **prosa**, así que un *"cambiarlo no te cuesta nada"* pasa por acá sin que
+  // el guardia lo vea. Es el mismo límite que la política inventada de arriba,
+  // y lo ve el juez. Lo que el guardia sí cuida es el monto, que viaja por
+  // `penalidad` y sale una sola vez en el texto.
+  sePuedeMover: () => [],
+  moverCuestaLoMismo: () => [],
   // La fecha en números no la escribe ningún texto —para eso está la de al
   // lado— así que no respalda nada.
   ultimaFecha: () => [],

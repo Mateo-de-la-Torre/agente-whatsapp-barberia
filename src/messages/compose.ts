@@ -253,7 +253,9 @@ const BOTON_SERVICIOS = 'Ver servicios';
  * `confirmar` el mismo toque viejo es inofensivo: no hay propuesta y se le
  * contesta que no tiene nada para confirmar. Cancelar no perdona igual, así
  * que se confirma por texto, que es como venía funcionando antes de T43. El
- * texto del aviso termina en "¿Te lo cancelo?", así que no falta nada.
+ * texto del aviso termina preguntando, así que no falta nada. Los botones de
+ * las dos salidas que A9 le sumó son otra cosa y son A10 de la 002: llegan con
+ * el límite de que el aviso que abre la conversación sale sin ellos.
  */
 const BOTONES_PROPUESTA: BotonDeRespuesta[] = [
   { id: 'confirmar', titulo: 'Confirmar' },
@@ -300,6 +302,18 @@ const SALIDA_EN_EL_BORDE = '¿Te sirve alguno, o te busco otro día?';
  * de los ocho—, así que no gasta la única oferta que RF-6.10 permite.
  */
 const CIERRE_DEL_CATALOGO = '¿Cuál te interesa?';
+
+/**
+ * El cierre del aviso de cancelación (002, RF-1.2).
+ *
+ * **Las dos salidas van en la pregunta y no en una frase aparte**, porque es la
+ * pregunta lo que el cliente contesta: un *"también lo podemos mover"* suelto
+ * arriba y un *"¿te lo cancelo?"* abajo le pide una sola cosa de las dos.
+ *
+ * Y las dos se piden **por escrito**, que es el límite de la 001 (RNF-5): los
+ * botones de A10 son un atajo sobre este texto, nunca la única vía.
+ */
+const PREGUNTA_DEL_AVISO = '¿Te lo cancelo o te busco otro horario?';
 
 export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): MensajeAlCliente {
   const mensaje: MensajeAlCliente = {
@@ -631,15 +645,30 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     const { turno, penalidad } = salida;
     // **No se canceló nada todavía.** La pregunta va al final y el cargo antes,
     // para que no diga que sí sin haber leído cuánto sale (RF-5.2).
+    //
+    // **Las dos salidas en un solo mensaje son la 002, RF-1.2.** El que avisa
+    // que no va a poder ir no pidió que le cancelen nada: ofrecerle solo
+    // cancelar lo obliga a pedir el cambio él, que es exactamente el mensaje de
+    // más que la spec vino a sacar —el recorrido medido del anexo, `22:04:23`
+    // *"mejor un cambio"*—.
+    //
+    // **Y el cargo alcanza a las dos.** Mover no tiene función propia: es
+    // cancelar y volver a reservar (RF-5.4), así que pasa por la misma
+    // `cancelarTurno` y paga la misma penalidad. Decirlo no es prolijidad:
+    // ofrecer el cambio como si fuera gratis es una política inventada
+    // —principio 3— y el guardia de fidelidad **no la agarraría**, porque no es
+    // una cifra. El monto sale una sola vez, que es lo que de verdad pasa: es
+    // el mismo cargo y no dos.
     const cargo = penalidad.hayPenalidad
       ? `Cancelarlo ahora tiene un cargo de ${enPesos(penalidad.monto)}, el ` +
-        `${porcentajeTexto(penalidad.porcentaje)} del servicio.`
-      : 'Estás a tiempo de cancelarlo sin cargo.';
+        `${porcentajeTexto(penalidad.porcentaje)} del servicio. Cambiarlo de horario ` +
+        'también, porque el turno se libera igual.'
+      : 'Estás a tiempo de cancelarlo o cambiarlo de horario sin cargo.';
 
     return juntar([
       `${turno.servicio.nombre}, ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}.`,
       cargo,
-      '¿Te lo cancelo?',
+      PREGUNTA_DEL_AVISO,
     ]);
   }
 

@@ -246,6 +246,41 @@ export type DatosDeLaLlamada = {
    */
   pedidaEstaLibre?: boolean;
   /**
+   * Cambiar el turno de día u hora es **la otra salida** del aviso (002,
+   * RF-1.2).
+   *
+   * El que escribe *"no voy a poder ir"* no pidió que le cancelen nada, y si lo
+   * único que se le ofrece es cancelar, mover corre por su cuenta y le cuesta
+   * el mensaje que la spec vino a ahorrarle. Viaja como hecho y no como una
+   * línea del prompt por la regla invertida de R12: el modelo escribe **desde
+   * los hechos**, así que una salida que los hechos no nombran es una que la
+   * redacción no puede ofrecer —y este mensaje sale **sin botones**, con lo
+   * cual los hechos son lo único que tiene—.
+   *
+   * Hoy es `true` siempre que el aviso exista, porque mientras el turno esté en
+   * pie se puede mover. No es una constante disfrazada: RF-7 trae el caso del
+   * cliente con varios turnos, y ahí cuál se puede mover deja de ser obvio.
+   */
+  sePuedeMover?: boolean;
+  /**
+   * Y mover **paga el mismo cargo** que cancelar.
+   *
+   * Es el campo que de verdad hacía falta. Que un turno se pueda mover lo
+   * adivina cualquiera; que mover cueste lo mismo, no, y es justo lo que se
+   * puede decir mal sin que nadie se entere: el guardia de fidelidad compara
+   * **cifras**, y *"cambiarlo no te cuesta nada"* no tiene ninguna.
+   *
+   * Es verdad por cómo funciona mover, no por una regla de este archivo: no
+   * tiene función propia, es cancelar y volver a reservar (001, RF-5.4), así
+   * que pasa por la misma `cancelarTurno` y por la misma `calcularPenalidad`.
+   *
+   * Viaja **también cuando no hay cargo** —ahí *lo mismo* es cero—, por el
+   * mismo motivo que los dos campos renderizados de `penalidad`: el que decide
+   * no nombrarlo es el texto, y omitirlo obligaría a la redacción a distinguir
+   * "no hay dato" de "el dato es que no cuesta".
+   */
+  moverCuestaLoMismo?: boolean;
+  /**
    * Es la primera oferta de horarios de la sesión (RF-1.3).
    *
    * Sale de `Conversacion.horariosOfrecidos`, el mismo dato con el que T52b
@@ -278,6 +313,18 @@ export type DatosDeLaLlamada = {
  * respaldar.
  */
 const RESULTADO_DERIVADA = 'DERIVADA';
+
+/**
+ * El único código que ofrece las dos salidas de RF-1.2.
+ *
+ * **Se mira el código y no los campos**, que es la excepción a cómo trabaja el
+ * resto del archivo, y el motivo es que acá el código **es** el hecho:
+ * `AVISO_DE_CANCELACION` y `CANCELADO` traen exactamente los mismos dos campos
+ * —`turno` y `penalidad`— y lo único que los separa es el momento, que es
+ * justo lo que decide si queda algo para mover. Es el mismo criterio con el que
+ * `afirmaUnaEscritura` mira `CANCELADO`.
+ */
+const RESULTADO_AVISO_DE_CANCELACION = 'AVISO_DE_CANCELACION';
 
 /**
  * Lo que la proyección sabe leer. Es a propósito más suelto que
@@ -433,6 +480,14 @@ export function datosDeLaSalida(
   }
   if (conIndicadores.horarios !== undefined) {
     conIndicadores.primeraOfertaDeLaSesion = !contexto.yaHuboOferta;
+  }
+
+  // Las dos salidas del aviso (002, RF-1.2). Van **acá** y no en el cuerpo por
+  // el término 4 de la línea: dos banderas no vuelven redactable a un mensaje
+  // que no tiene un solo dato que decir.
+  if (mirable.resultado === RESULTADO_AVISO_DE_CANCELACION) {
+    conIndicadores.sePuedeMover = true;
+    conIndicadores.moverCuestaLoMismo = true;
   }
 
   return conIndicadores;

@@ -513,13 +513,79 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       exactamente los 2 que fijan el disparador y el verbo. Los dos restituidos con python, sin
       `git checkout`.
 
-- [ ] **A9. La segunda puerta: cancelar o mover, en un solo mensaje.**
-      `cancelar_turno(confirmado: false)` ya devuelve `AVISO_DE_CANCELACION` con la penalidad
-      calculada; falta la salida de **mover**, en los hechos y en el molde de respaldo.
-      *Cubre:* **RF-1.2**. El campo va en `datos-de-la-salida.ts` porque desde la 007 es ahí donde el
-      cliente lee: el guardia de fidelidad bloquea toda cifra que no esté en los hechos.
+- [x] **A9. La segunda puerta: cancelar o mover, en un solo mensaje.** Hecha el **2026-12-21**.
+      *Cubre:* **RF-1.2**.
       *Hecho cuando:* el aviso ofrece las dos salidas con la penalidad informada de antemano, y el
-      molde de respaldo dice lo mismo que el modelo puede decir.
+      molde de respaldo dice lo mismo que el modelo puede decir. ✔
+
+      **El mensaje, antes y después.** Terminaba en *"¿Te lo cancelo?"*, que es **una** salida:
+      el que quería mover tenía que pedirlo él, y ese es justamente el mensaje de más que la
+      spec vino a sacar —el recorrido medido del anexo, `22:04:23` *"mejor un cambio"*—. Ahora
+      termina en *"¿Te lo cancelo o te busco otro horario?"*, y las dos salidas van **en la
+      pregunta** y no en una frase suelta arriba: lo que el cliente contesta es la pregunta, así
+      que un *"también lo podemos mover"* dos renglones antes le sigue pidiendo una sola cosa.
+
+      **Lo que de verdad costaba decidir no era ofrecer mover: era cuánto sale.** Mover no tiene
+      función propia —es cancelar y volver a reservar, 001 RF-5.4—, así que pasa por la misma
+      `cancelarTurno` y por la misma `calcularPenalidad`: **paga el mismo cargo**. No hay ninguna
+      exención por mudanza en el dominio, se miró. Ofrecer el cambio como si fuera gratis habría
+      sido una política inventada —principio 3— **y el guardia de fidelidad no la habría
+      agarrado**, porque no es una cifra: es prosa. Por eso el molde lo dice con su motivo
+      —*"Cambiarlo de horario también, porque el turno se libera igual"*— y el monto sale **una
+      sola vez**, que es lo que de verdad pasa: es el mismo cargo y no dos. Sin cargo, las dos
+      salidas van juntas en una sola frase y no aparece ningún `$`.
+
+      **Los hechos: dos booleanos, y el que importa es el segundo.** `sePuedeMover` y
+      `moverCuestaLoMismo` entran a la lista blanca de `datos-de-la-salida.ts` y viajan **solo**
+      con `AVISO_DE_CANCELACION`. Que un turno se pueda mover lo adivina cualquiera; que mover
+      cueste lo mismo, no, y es justo lo que la redacción puede decir mal sin que nadie se
+      entere. Van **con los indicadores**, después de la pregunta por el objeto vacío, para que
+      dos banderas no vuelvan redactable a un mensaje sin un solo dato que decir (término 4 de la
+      línea de R13), y hay un test que lo fija. Los dos viajan **también sin cargo** —ahí *lo
+      mismo* es cero—, por el mismo motivo que los dos campos renderizados de `penalidad`: el que
+      decide no nombrarlo es el texto.
+
+      **Se mira el código y no los campos, que es la excepción del archivo.** `AVISO_DE_CANCELACION`
+      y `CANCELADO` traen exactamente los mismos dos campos —`turno` y `penalidad`— y lo único que
+      los separa es el momento, que es justo lo que decide si queda algo para mover. Es el mismo
+      criterio con el que `afirmaUnaEscritura` mira `CANCELADO`, y queda anotado: el día que RF-7
+      traiga al cliente con varios turnos, *cuál* se puede mover deja de ser obvio y el booleano
+      se lo va a tener que dar el ejecutor.
+
+      **El compilador pidió una tercera edición que yo no tenía en la lista, y estuvo bien.**
+      `LO_QUE_MUESTRA` en `fidelidad.ts` es un `Record<keyof DatosDeLaLlamada, QueMuestra>`: un
+      campo nuevo **no compila** hasta que alguien diga qué cifra muestra, aunque la respuesta sea
+      *"ninguna"*. Los dos devuelven `[]` y al lado quedó escrito qué es lo que el guardia por lo
+      tanto **no** cuida acá.
+
+      **La línea base de la 007 volvió a quedar vieja, y esta vez sin texto histórico al que
+      agarrarse.** Cambiar el molde dejó a `no-llega-molde` midiendo un texto que el código ya no
+      produce, igual que A8 con `hora-que-no-existe`. La diferencia: aquella tenía `textoQueLeyo`
+      —el texto que el cliente de verdad leyó— como ancla, y `no-llega` no lo tiene, porque el
+      tramo de las 22:03 ya había rotado de Redis cuando se miró; lo que la línea base guardó es
+      **el molde del día**. Para que ese registro no se pueda reescribir a mano quedando como si
+      alguien lo hubiera medido, `fidelidad.falsos-positivos.test.ts` pasó a exigir el texto viejo
+      **literal**, en una tabla de dos renglones. **Cada renglón se borra solo:** el día que se
+      pague `--linea-base`, el registro vuelve a ser el molde de hoy, esa rama no se toma y la
+      tabla deja de mirarse. No se reutilizó `moldeMudado` —el campo de A8— a propósito: dice
+      *"por qué el molde ya no reproduce `textoQueLeyo`"* y acá no hay `textoQueLeyo`; ponerlo
+      igual habría roto los tres tests que atan ese campo a la mudanza de A2.
+
+      **Lo que esta tarea no toca, y es a propósito.** El system prompt **no se tomó**: con los
+      hechos nombrando la segunda salida, la redacción ya la puede ofrecer, y una regla de más en
+      el prompt sería una segunda copia del contrato (T32, T33). Los **botones** son A10, y llegan
+      con el límite de que el aviso que abre la conversación sale sin ellos (RF-1.2.1, D8).
+      **Nada de esto gastó un token.**
+
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test`
+      → **3.106 pasados en 85 archivos** (eran 3.092; +14) · `typecheck`, `lint`, `build` y
+      `format:check` en verde. **Mutantes, los cuatro restituidos con python y sin `git checkout`:**
+      devolverle al molde el *"¿Te lo cancelo?"* pelado mata 4 tests —los 3 nuevos de la pregunta
+      más el de RNF-5 que ya estaba—; sacarle al cargo el *"Cambiarlo de horario también…"* mata
+      exactamente los 2 que lo fijan con su motivo; borrar los dos booleanos de la proyección mata
+      3 —los 2 de los hechos y el que cruza molde contra hechos—; y dejar `sePuedeMover` sacando
+      solo `moverCuestaLoMismo` mata **los mismos 3**, que es lo que confirma que el segundo
+      booleano no es decorativo.
 
 - [ ] **A10. Los botones del aviso.** Las dos salidas con botones nativos, con los dos límites de la
       001 intactos.

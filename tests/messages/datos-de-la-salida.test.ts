@@ -1105,6 +1105,102 @@ describe('datosDeLaSalida: lo que tiene que cumplir para viajar', () => {
 });
 
 /**
+ * **La segunda salida del aviso** (002, RF-1.2, A9).
+ *
+ * Son dos booleanos y el motivo de que vivan acá y no en el prompt es la regla
+ * invertida de R12: el modelo escribe **desde los hechos**, así que una salida
+ * que los hechos no nombran es una salida que la redacción no puede ofrecer.
+ * Con el aviso saliendo **sin botones** —y sigue así después de A9—, los
+ * hechos son lo único que tiene.
+ *
+ * **El segundo es el que importa.** Que se pueda mover lo adivina cualquiera;
+ * que mover **pague el mismo cargo** no, y ahí es donde un mensaje inventado
+ * pasa sin que nadie lo vea: el guardia de fidelidad compara cifras, y
+ * *"cambiarlo no te cuesta nada"* no tiene ninguna. Mover es cancelar y volver
+ * a reservar (001, RF-5.4), así que pasa por la misma `cancelarTurno` y por la
+ * misma `calcularPenalidad`.
+ */
+describe('datosDeLaSalida: cancelar o mover (002, RF-1.2, A9)', () => {
+  /** El aviso con cargo, que es el caso donde el segundo booleano decide algo. */
+  const CON_CARGO = {
+    resultado: 'AVISO_DE_CANCELACION',
+    turno: TURNO,
+    penalidad: PENALIDAD,
+  } as unknown as SalidaDeUnEjecutor;
+
+  const SIN_CARGO = {
+    resultado: 'AVISO_DE_CANCELACION',
+    turno: TURNO,
+    penalidad: { hayPenalidad: false, porcentaje: 0, monto: 0, horasDeAnticipacion: 30 },
+  } as unknown as SalidaDeUnEjecutor;
+
+  it('el aviso lleva las dos salidas y lo que cuesta cada una', () => {
+    const datos = datosDeLaSalida(CON_CARGO, EL_SABADO);
+
+    expect(datos?.sePuedeMover).toBe(true);
+    expect(datos?.moverCuestaLoMismo).toBe(true);
+  });
+
+  it('también sin cargo, donde *lo mismo* es cero', () => {
+    // Mismo criterio que los dos campos renderizados de la penalidad: viajan
+    // igual y el que decide no nombrarlos es el texto. Omitirlos acá obligaría
+    // a la redacción a distinguir "no hay dato" de "el dato es que no cuesta".
+    const datos = datosDeLaSalida(SIN_CARGO, EL_SABADO);
+
+    expect(datos?.sePuedeMover).toBe(true);
+    expect(datos?.moverCuestaLoMismo).toBe(true);
+  });
+
+  it('CANCELADO no las lleva: ya no hay turno que mover', () => {
+    const datos = datosDeLaSalida(
+      {
+        resultado: 'CANCELADO',
+        turno: TURNO,
+        penalidad: PENALIDAD,
+      } as unknown as SalidaDeUnEjecutor,
+      EL_SABADO,
+    );
+
+    expect(datos?.sePuedeMover).toBeUndefined();
+    expect(datos?.moverCuestaLoMismo).toBeUndefined();
+  });
+
+  it('TURNO_ACTIVO tampoco: preguntar qué turno tiene no abre ninguna salida', () => {
+    // El borde de A8 visto desde los hechos: avisar que no va a poder ir y
+    // preguntar qué turno tiene son dos mensajes distintos, y este es el otro.
+    const datos = datosDeLaSalida(
+      { resultado: 'TURNO_ACTIVO', turno: TURNO } as unknown as SalidaDeUnEjecutor,
+      EL_SABADO,
+    );
+
+    expect(datos?.sePuedeMover).toBeUndefined();
+  });
+
+  it('ni la propuesta, ni la oferta de horarios, ni el nombre registrado', () => {
+    for (const salida of [PROPUESTA, CON_HORARIOS, { resultado: 'ok', nombre: 'Mateo' }]) {
+      const datos = datosDeLaSalida(salida as SalidaDeUnEjecutor, EL_SABADO);
+
+      expect(JSON.stringify(datos)).not.toContain('sePuedeMover');
+      expect(JSON.stringify(datos)).not.toContain('moverCuestaLoMismo');
+    }
+  });
+
+  it('y no alcanzan para que una salida sin hechos pase a tenerlos', () => {
+    // El término 4 de la línea de R13 —*"sin hechos no hay nada que
+    // redactar"*— depende de que esta función devuelva `undefined` cuando no
+    // hay un solo campo que dar. Por eso los dos booleanos se agregan **con los
+    // otros indicadores**, después de esa pregunta: un código que llegara sin
+    // turno y sin penalidad no se vuelve redactable por traer dos banderas.
+    const datos = datosDeLaSalida(
+      { resultado: 'AVISO_DE_CANCELACION' } as unknown as SalidaDeUnEjecutor,
+      EL_SABADO,
+    );
+
+    expect(datos).toBeUndefined();
+  });
+});
+
+/**
  * **La lista blanca sigue cerrada** (RF-4.3), y este describe es el que lo
  * cuida después de que R12 invirtiera la regla del archivo.
  *

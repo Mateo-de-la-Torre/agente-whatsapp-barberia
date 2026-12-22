@@ -512,7 +512,11 @@ describe('la cancelación (RF-5.1, RF-5.2, RF-5.3)', () => {
     expect(t).toContain('$8.500');
     expect(t).toContain('50 %');
     // La pregunta va última: que no diga que sí sin haber leído cuánto sale.
-    expect(t.trimEnd().endsWith('¿Te lo cancelo?')).toBe(true);
+    // **Cuál** es esa pregunta ya no se fija acá: desde A9 ofrece las dos salidas
+    // de RF-1.2 y la fija su propio describe. Lo que este test cuida es el
+    // orden, que es lo que RF-5.2 pide.
+    expect(t.trimEnd().endsWith('?')).toBe(true);
+    expect(t.lastIndexOf('¿')).toBeGreaterThan(t.indexOf('$8.500'));
   });
 
   it('sin cargo lo dice en vez de callarse', () => {
@@ -531,6 +535,110 @@ describe('la cancelación (RF-5.1, RF-5.2, RF-5.3)', () => {
 
     expect(t).toMatch(/cancel/i);
     expect(t).toContain('$8.500');
+  });
+});
+
+/**
+ * **Las dos salidas en un solo mensaje** (002, RF-1.2, A9).
+ *
+ * A8 arregló el mapeo: *"no voy a poder ir"* ya llega a `cancelar_turno` y no
+ * a `consultar_turno`. Lo que quedaba es la respuesta. Hasta acá el aviso
+ * terminaba en *"¿Te lo cancelo?"*, que es **una** salida: el cliente que
+ * quería mover tenía que decirlo él, y eso le costaba el mensaje que la spec
+ * vino a ahorrarle —el recorrido medido del anexo, `22:04:23` *"mejor un
+ * cambio"*—.
+ *
+ * **Y el cargo alcanza a las dos, que es la parte que se puede mentir sin que
+ * nadie se entere.** Mover no tiene función propia: es cancelar y volver a
+ * reservar (001, RF-5.4), así que pasa por la misma `cancelarTurno` y paga la
+ * misma penalidad. Ofrecer el cambio como si fuera gratis sería una política
+ * inventada, y el guardia de fidelidad **no la agarraría**: no es una cifra,
+ * es prosa. Por eso el molde lo dice y los hechos lo respaldan.
+ */
+describe('el aviso ofrece cancelar o mover (002, RF-1.2, A9)', () => {
+  const CON = {
+    resultado: 'AVISO_DE_CANCELACION',
+    turno: TURNO_ACTIVO,
+    penalidad: CON_CARGO,
+  } as const;
+
+  const SIN = {
+    resultado: 'AVISO_DE_CANCELACION',
+    turno: TURNO_ACTIVO,
+    penalidad: SIN_CARGO,
+  } as const;
+
+  it('la pregunta del final ofrece las dos y no solo cancelar', () => {
+    const t = texto(CON);
+
+    expect(t.trimEnd().endsWith('¿Te lo cancelo o te busco otro horario?')).toBe(true);
+  });
+
+  it('se puede contestar escribiendo, que es el límite de la 001 (RNF-5)', () => {
+    // No hay botones todavía —son A10— y cuando lleguen el texto tiene que
+    // seguir ofreciendo lo mismo. Las dos salidas están nombradas en palabras
+    // y ninguna depende de tocar nada.
+    const mensaje = componer(CON, CONTEXTO);
+
+    expect(mensaje.botones).toBeUndefined();
+    expect(mensaje.texto).toMatch(/cancelo/i);
+    expect(mensaje.texto).toMatch(/otro horario/i);
+  });
+
+  it('con cargo dice que cambiar de horario también lo paga', () => {
+    const t = texto(CON);
+
+    // El monto y el porcentaje salen una sola vez: el cargo es el mismo, no son
+    // dos cargos.
+    expect(t).toContain('Cancelarlo ahora tiene un cargo de $8.500, el 50 % del servicio.');
+    expect(t).toMatch(/Cambiarlo de horario también/);
+    expect(t.match(/\$8\.500/g)).toHaveLength(1);
+  });
+
+  it('y el porqué, que es lo único que lo vuelve creíble', () => {
+    // Sin el motivo, *"cambiarlo también"* se lee como un recargo arbitrario.
+    // Mover cancela este turno primero: eso es lo que lo explica.
+    expect(texto(CON)).toMatch(/se libera igual/);
+  });
+
+  it('sin cargo las dos salidas siguen, y no aparece ningún monto', () => {
+    const t = texto(SIN);
+
+    expect(t).toMatch(/sin cargo/i);
+    expect(t).not.toContain('$');
+    expect(t.trimEnd().endsWith('¿Te lo cancelo o te busco otro horario?')).toBe(true);
+  });
+
+  it('el turno del que se habla sigue adelante del cargo', () => {
+    // El orden no cambió: de qué turno se habla, cuánto sale, y recién ahí la
+    // pregunta (001, RF-5.2).
+    const t = texto(CON);
+
+    expect(t.indexOf('Corte de pelo')).toBeLessThan(t.indexOf('$8.500'));
+    expect(t.indexOf('$8.500')).toBeLessThan(t.indexOf('¿Te lo cancelo'));
+  });
+
+  it('el molde dice lo mismo que el modelo puede decir: los hechos lo respaldan', () => {
+    // Es el *Hecho cuando* de A9. El molde es el respaldo y el modelo redacta
+    // desde los hechos: si el molde ofreciera una salida que los hechos no
+    // nombran, la redacción la perdería y el cliente leería una cosa u otra
+    // según quién escribió el mensaje.
+    for (const salida of [CON, SIN]) {
+      const mensaje = componer(salida, CONTEXTO);
+
+      expect(mensaje.datos?.sePuedeMover, salida.penalidad.hayPenalidad ? 'con' : 'sin').toBe(true);
+      expect(mensaje.datos?.moverCuestaLoMismo).toBe(true);
+    }
+  });
+
+  it('cancelado no ofrece mover: el turno ya no está', () => {
+    const mensaje = componer(
+      { resultado: 'CANCELADO', turno: TURNO_ACTIVO, penalidad: CON_CARGO },
+      CONTEXTO,
+    );
+
+    expect(mensaje.datos?.sePuedeMover).toBeUndefined();
+    expect(mensaje.texto).not.toMatch(/otro horario/i);
   });
 });
 
@@ -915,10 +1023,14 @@ describe('los botones que quedaron después de D18 (RF-3.1, RF-5.2)', () => {
     // tres días se sigue pudiendo tocar, y ese toque cancelaría el turno de
     // hoy —otro turno, con un cargo del que nunca se le avisó—. Con
     // `confirmar` el mismo toque viejo es inofensivo; cancelar no perdona
-    // igual. La cancelación se confirma por texto, y el aviso termina en
-    // "¿Te lo cancelo?", así que no falta nada (RF-5.2).
+    // igual. La cancelación se confirma por texto, y el aviso pregunta
+    // "¿Te lo cancelo…?", así que no falta nada (RF-5.2).
+    //
+    // **Sigue sin botones después de A9**, que le sumó la segunda salida: los
+    // botones de las dos son A10, y llegan con el límite de que el aviso que
+    // abre la conversación sale sin ellos (002, RF-1.2.1).
     expect(botones(EL_AVISO)).toBeUndefined();
-    expect(componer(EL_AVISO, CONTEXTO).texto).toContain('¿Te lo cancelo?');
+    expect(componer(EL_AVISO, CONTEXTO).texto).toContain('¿Te lo cancelo');
   });
 
   it('ningún mensaje pasa los límites de WhatsApp', () => {
@@ -938,7 +1050,10 @@ describe('los botones que quedaron después de D18 (RF-3.1, RF-5.2)', () => {
   it('el texto sigue pidiendo lo mismo, para el que escribe en vez de tocar', () => {
     // RNF-5: el botón es un atajo y nunca la única vía.
     expect(texto(LA_PROPUESTA)).toMatch(/confirmame/i);
-    expect(texto(EL_AVISO)).toContain('¿Te lo cancelo?');
+    // Desde A9 son **dos** las que pide por escrito, y las dos tienen que
+    // seguir ahí cuando A10 les ponga botones encima (002, RF-1.2.1).
+    expect(texto(EL_AVISO)).toContain('¿Te lo cancelo');
+    expect(texto(EL_AVISO)).toMatch(/otro horario/i);
   });
 
   it('los mensajes que no piden una decisión no llevan botones', () => {
