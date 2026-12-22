@@ -444,30 +444,37 @@ const EL_CORPUS: Mirado[] = SITUACIONES.map((situacion) => {
 });
 
 describe('la tasa sobre el corpus de R2: texto que un cliente leyó (RF-6.4)', () => {
-  it('las cinco, y las cuatro que el guardia mira', () => {
-    // Eran tres cuando se midió en R17 y son **cuatro** desde R23, que le puso
-    // al atajo del corpus los hechos que producción ya le manda (R11). El
-    // número cambió porque cambió la población, no el guardia: hay que volver
-    // a medir y anotar, que es lo que dice el encabezado de este archivo.
+  it('las cinco, y las tres que el guardia mira', () => {
+    // Eran tres cuando se midió en R17, cuatro desde R23 —que le puso al atajo
+    // del corpus los hechos que producción ya le manda, R11— y **tres otra vez
+    // desde A10 de la 002**: el aviso de `no-llega` sale con botones, porque ese
+    // recorrido es de media conversación, y el término 1 de la línea se lo
+    // lleva al lado del código. El número cambia porque cambia la **población**
+    // y nunca porque cambie el guardia: hay que volver a medir y anotar, que es
+    // lo que dice el encabezado de este archivo.
+    //
+    // **Y conviene no leerlo como una pérdida de cobertura.** Abriendo la
+    // conversación —el caso común del aviso— ese mismo mensaje sigue yendo al
+    // modelo y el guardia lo sigue mirando; lo que quedó afuera es el instante
+    // que el corpus congeló, no el mensaje.
     expect(EL_CORPUS).toHaveLength(5);
     expect(EL_CORPUS.filter((mirado) => mirado.alModelo).map((mirado) => mirado.nombre)).toEqual([
       'atajo',
       'precio',
       'hora-que-no-existe',
-      'no-llega',
     ]);
   });
 
-  it('cero rechazados, y tres de las cuatro que mira afirman cifras', () => {
+  it('cero rechazados, y dos de las tres que mira afirman cifras', () => {
     expect(rechazados(EL_CORPUS)).toHaveLength(0);
     expect(tasa(EL_CORPUS)).toBe(0);
 
     const conCifra = EL_CORPUS.filter((uno) => uno.alModelo && uno.afirma > 0);
     const sinCifra = EL_CORPUS.filter((uno) => uno.alModelo && uno.afirma === 0);
 
-    // La anti-vacuidad: tres de los cuatro textos **sí** afirman cifras, así
+    // La anti-vacuidad: dos de los tres textos **sí** afirman cifras, así
     // que el cero de rechazos no lo da un guardia que no mira nada.
-    expect(conCifra.map((uno) => uno.nombre)).toEqual(['precio', 'hora-que-no-existe', 'no-llega']);
+    expect(conCifra.map((uno) => uno.nombre)).toEqual(['precio', 'hora-que-no-existe']);
     // Y el cuarto es el atajo, cuyo **molde** no dice el precio aunque los
     // hechos lo lleven: es exactamente el agujero que el *Hecho cuando* de R23
     // mide del lado del modelo —*"sale con el precio"*—.

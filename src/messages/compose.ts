@@ -263,6 +263,30 @@ const BOTONES_PROPUESTA: BotonDeRespuesta[] = [
 ];
 
 /**
+ * Las dos salidas del aviso, como atajo (002, RF-1.2.1, D8).
+ *
+ * **Vuelven los botones de la cancelación, pero no vuelve el atajo**, y esa
+ * distinción es toda la tarea. Lo que la decisión del 2026-11-04 protege —ver
+ * `BOTONES_PROPUESTA`— no es que no haya un botón: es que **tocarlo no cancele
+ * solo**, porque en WhatsApp un botón no vence y uno de hace tres días se sigue
+ * pudiendo apretar. Estos dos ids no los resuelve `shortcuts.ts`: el toque cae
+ * al modelo, que lee el título en el historial (T24) y, si el aviso ya no está
+ * a la vista, vuelve a mostrar el cargo antes de cancelar nada (RF-5.2). El
+ * botón le escribe la respuesta al cliente; no se la ejecuta.
+ *
+ * **`mover` y no `cambiar`**: `cambiar` ya significa *"ver otros horarios de
+ * esta propuesta"* y pide una propuesta que acá no hay. Dos significados en un
+ * id es un bug esperando a que alguien tenga las dos cosas vivas a la vez.
+ *
+ * Los títulos son la respuesta a la pregunta del texto, palabra por palabra, y
+ * entran en los 20 caracteres de `restricciones-whatsapp.md`.
+ */
+const BOTONES_DEL_AVISO: BotonDeRespuesta[] = [
+  { id: 'cancelar', titulo: 'Sí, cancelalo' },
+  { id: 'mover', titulo: 'Cambiar el horario' },
+];
+
+/**
  * El cierre de todo mensaje que ofrece horarios (RF-2.3, RF-2.4).
  *
  * Sin esta línea el cliente queda atrapado en la tanda que se le ofreció: si
@@ -338,10 +362,17 @@ export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto)
   }
 
   // Los botones van solo donde hay una decisión que tomar, y el texto pide lo
-  // mismo por escrito, así que tocar es un atajo (RNF-5). El aviso de
-  // cancelación **no** lleva: ver `BOTONES_PROPUESTA`.
+  // mismo por escrito, así que tocar es un atajo (RNF-5).
   if (salida.resultado === 'ok' && 'propuesta' in salida) {
     mensaje.botones = BOTONES_PROPUESTA;
+  }
+
+  // Las dos salidas del aviso (002, RF-1.2.1, D8) —salvo cuando es lo primero
+  // que el cliente lee—. La excepción no es un detalle en este mensaje: el caso
+  // común del aviso es el que escribe *"no voy a poder ir"* después de dos días
+  // de silencio, y ahí abre la conversación.
+  if (salida.resultado === 'AVISO_DE_CANCELACION' && !abreLaConversacion(contexto)) {
+    mensaje.botones = BOTONES_DEL_AVISO;
   }
 
   // La derivación es el único caso con dos destinatarios: el cliente recibe la
@@ -353,6 +384,27 @@ export function componer(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto)
   }
 
   return mensaje;
+}
+
+/**
+ * ¿Este mensaje es lo primero que el cliente lee en la conversación?
+ *
+ * Es la condición del principio 1 de la constitución —*"los botones y listas
+ * valen como atajo, nunca como única vía ni como primer mensaje"*— y de
+ * RF-1.2.1 de la 002, que la escribe para el aviso.
+ *
+ * **Lo contesta `ultimoQueLeyoElCliente` y no hace falta una señal nueva.** Ese
+ * campo es lo último que dijimos nosotros en el historial, y el historial **es**
+ * la sesión: vence a las 48 h de inactividad y es lo mismo que decide
+ * `sesionNueva` (D5b). Así que `null` quiere decir *"en esta conversación
+ * todavía no leyó nada nuestro"*, que es exactamente la pregunta. Agregar un
+ * `sesionNueva` acá sería un segundo reloj para la misma cosa.
+ *
+ * El borde raro cae del lado seguro: si el historial se leyera vacío por
+ * entradas ilegibles, el mensaje sale **sin** botones.
+ */
+function abreLaConversacion(contexto: ContextoDelTexto): boolean {
+  return contexto.ultimoQueLeyoElCliente === null;
 }
 
 /**

@@ -298,15 +298,45 @@ describe('resolverAtajo', () => {
 
   describe('la cancelación no tiene atajo (decisión del builder, 2026-11-04)', () => {
     /**
-     * Los botones se fueron de `compose.ts` con la misma decisión: en WhatsApp
-     * un botón no vence, y un "Sí, cancelar" de hace tres días cancelaría el
-     * turno **de hoy**, con un cargo del que nunca se le avisó. Con `confirmar`
-     * el mismo toque viejo es inofensivo —no hay propuesta y se le dice que no
-     * tiene nada para confirmar—; cancelar no perdona igual.
+     * En WhatsApp un botón no vence, y un "Sí, cancelar" de hace tres días
+     * cancelaría el turno **de hoy**, con un cargo del que nunca se le avisó.
+     * Con `confirmar` el mismo toque viejo es inofensivo —no hay propuesta y se
+     * le dice que no tiene nada para confirmar—; cancelar no perdona igual.
+     *
+     * **Los botones volvieron en A10 de la 002 y esto no cambió**, que es la
+     * parte que conviene no perder: lo que la decisión del 2026-11-04 protege no
+     * es que no haya un botón, es que **tocarlo no cancele solo**. RF-1.2.1 pide
+     * los botones y los tiene; el toque va al modelo, que lee el título en el
+     * historial (T24) y vuelve a mostrar el cargo si el aviso ya no está a la
+     * vista (RF-5.2). Las dos cosas conviven, y por eso los ids nuevos también
+     * caen acá.
      */
     it('ni el sí ni el no se resuelven acá', () => {
       expect(resolverAtajo('cancelar:si', CON_PROPUESTA, SIN_HISTORIAL)).toBeNull();
       expect(resolverAtajo('cancelar:no', CON_PROPUESTA, SIN_HISTORIAL)).toBeNull();
+    });
+
+    it('ni los dos de A10, que son los que hoy salen de verdad', () => {
+      // Son los ids de `BOTONES_DEL_AVISO`. Que no se resuelvan acá **es** el
+      // diseño: el botón le escribe la respuesta al cliente, no se la ejecuta.
+      expect(resolverAtajo('cancelar', CON_PROPUESTA, SIN_HISTORIAL)).toBeNull();
+      expect(resolverAtajo('mover', CON_PROPUESTA, SIN_HISTORIAL)).toBeNull();
+    });
+
+    it('y `mover` no se cuela por la rama de "Ver otros horarios"', () => {
+      // El id es `mover` y no `cambiar` justamente por esto: `cambiar` pide una
+      // propuesta, y con una viva habría devuelto `buscar_disponibilidad` con el
+      // servicio de **esa** propuesta, que no es el del turno que se quiere
+      // mover.
+      expect(resolverAtajo('mover', CON_PROPUESTA, SIN_HISTORIAL)).toBeNull();
+      expect(resolverAtajo('cambiar', CON_PROPUESTA, SIN_HISTORIAL)?.tipo).toBe('funcion');
+    });
+
+    it('tocar "Sí, cancelalo" llega al modelo y no al ejecutor', async () => {
+      const real = vi.fn(claude);
+      await crearAgenteConAtajos(real)(contexto('cancelar', CON_PROPUESTA));
+
+      expect(real).toHaveBeenCalledTimes(1);
     });
 
     it('un botón de cancelación de antes del despliegue cae a Claude', async () => {

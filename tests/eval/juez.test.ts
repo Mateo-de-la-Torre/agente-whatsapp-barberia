@@ -944,7 +944,15 @@ describe('juzgarElCorpus con redacción (R23)', () => {
 
     const total = CANTIDAD_DE_SITUACIONES + REDACTABLES;
     expect(avisos).toHaveLength(total);
-    expect(avisos[avisos.length - 1]).toBe(`${total}/${total} no-llega-modelo`);
+
+    // El último caso de la última situación, **derivado** y no escrito: desde
+    // A10 `no-llega` sale con botones y ya no tiene lado del modelo, así que el
+    // último aviso es su molde. Lo que este test cuida es que el contador llegue
+    // justo al final, no cuál es el último caso.
+    const ultima = SITUACIONES.at(-1);
+    if (ultima === undefined) throw new Error('el corpus quedo vacio');
+    const lado = moldeDeHoy(ultima).redactable ? 'modelo' : 'molde';
+    expect(avisos[avisos.length - 1]).toBe(`${total}/${total} ${ultima.id}-${lado}`);
   });
 });
 
@@ -976,13 +984,18 @@ describe('lineaBaseComparable (R23)', () => {
     molde('no-llega-molde', 4, 4),
   ];
 
-  it('con redacción deja afuera el determinista, que es el que baja la vara', () => {
+  it('con redacción deja afuera los deterministas, que son los que bajan la vara', () => {
+    // **Eran cuatro y son tres desde A10 de la 002**: el aviso de `no-llega`
+    // sale con botones —ese recorrido es de media conversación— y el término 1
+    // de la línea lo manda al lado del código, igual que al `saludo`. El
+    // criterio no cambió en nada: se promedia **lo que el modelo puede
+    // redactar**, y eso lo contesta la línea y no una lista escrita acá.
     const comparable = lineaBaseComparable(LA_DE_R6, SITUACIONES, { conRedaccion: true });
 
-    expect(comparable.conPuntaje).toBe(4);
-    // (5 + 5 + 2 + 4) / 4 y no (2 + 5 + 5 + 2 + 4) / 5.
+    expect(comparable.conPuntaje).toBe(3);
+    // (5 + 5 + 2) / 3 y no (2 + 5 + 5 + 2 + 4) / 5.
     expect(comparable.naturalidad).toBe(4);
-    expect(comparable.concision).toBe(4.5);
+    expect(comparable.concision).toBe(4.7);
   });
 
   it('sin redacción es la de siempre: los cinco moldes', () => {

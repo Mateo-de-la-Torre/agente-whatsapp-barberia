@@ -112,13 +112,22 @@ export function resolverAtajo(
     return llamar('buscar_disponibilidad', { servicio_id: estado.propuesta.servicioId });
   }
 
-  // **No hay atajo de cancelación —decisión del builder, 2026-11-04.**
-  // `cancelar:si` y `cancelar:no` existían desde T43 y los botones se fueron
-  // con esta misma decisión (ver `BOTONES_PROPUESTA` en `compose.ts`): en
+  // **No hay atajo de cancelación —decisión del builder, 2026-11-04.** En
   // WhatsApp un botón no vence, y un "Sí, cancelar" viejo cancelaría el turno
-  // de hoy con un cargo del que nunca se le avisó. Si alguno llegara igual
-  // —un mensaje de antes del despliegue— cae acá y lo atiende Claude, que lee
-  // el título en el historial y vuelve a mostrar el cargo (RF-5.2).
+  // de hoy con un cargo del que nunca se le avisó. Cae acá y lo atiende Claude,
+  // que lee el título en el historial y vuelve a mostrar el cargo (RF-5.2).
+  //
+  // Son cuatro ids y ninguno se resuelve: `cancelar:si` y `cancelar:no`, que
+  // existieron desde T43 hasta esa decisión y todavía viven en los teléfonos,
+  // y `cancelar` y `mover`, que son los que **salen hoy** —A10 de la 002 le
+  // devolvió los botones al aviso (RF-1.2.1, D8)—.
+  //
+  // **Que los botones hayan vuelto y el atajo no es el diseño y no un olvido.**
+  // Lo que la decisión protege no es que no haya un botón: es que tocarlo no
+  // cancele solo. El botón le escribe la respuesta al cliente —eso es RF-1.2.1
+  // y el atajo de escritura que pide RNF-5—; quién decide qué hacer con ella
+  // sigue siendo el modelo, con la conversación a la vista. Ver
+  // `BOTONES_DEL_AVISO` en `compose.ts`.
   return null;
 }
 

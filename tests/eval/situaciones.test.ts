@@ -362,17 +362,36 @@ describe('qué se redacta del corpus (R23, RF-2.1)', () => {
     ['atajo', true],
     ['precio', true],
     ['hora-que-no-existe', true],
-    ['no-llega', true],
+    // **Era `true` hasta A10**, y lo que lo movió son los botones de RF-1.2.1.
+    // Este recorrido es de **media conversación** —el cliente ya había leído
+    // el detalle de su turno a las 22:03:11—, así que el aviso sale con
+    // botones y el término 1 de la línea se lo lleva al lado del código. No es
+    // que el aviso haya dejado de redactarse: **abriendo** la conversación
+    // sigue yendo al modelo, y ese es el caso común. Lo que esta fila dice es
+    // que el instante medido cayó del otro lado.
+    ['no-llega', false],
   ];
 
   it.each(LA_LINEA)('%s: redactable %s', (id, redactable) => {
     expect(moldeDeHoy(porId(id)).redactable).toBe(redactable);
   });
 
-  it('cuatro de las cinco van al modelo', () => {
+  it('tres de las cinco van al modelo', () => {
     const redactables = SITUACIONES.filter((s) => moldeDeHoy(s).redactable);
 
-    expect(redactables).toHaveLength(4);
+    expect(redactables).toHaveLength(3);
+  });
+
+  it('y la que se cayó fue por los botones, no por perder los hechos', () => {
+    // El motivo importa tanto como el número: si `no-llega` hubiera salido de
+    // la redacción por quedarse sin hechos (término 4) sería una pérdida; salió
+    // por el término 1, que es una garantía. Los hechos siguen enteros, con la
+    // penalidad adentro.
+    const molde = moldeDeHoy(porId('no-llega'));
+
+    expect(molde.interactivo).toBe(true);
+    expect(molde.hechos?.penalidad).toBeDefined();
+    expect(molde.hechos?.escrituraConfirmada).toBe(false);
   });
 
   it('el saludo no se redacta porque afirma una escritura, no por ser corto', () => {

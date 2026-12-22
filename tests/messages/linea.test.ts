@@ -831,6 +831,73 @@ describe('el techo de la redacción contra los moldes de hoy (R20)', () => {
   });
 });
 
+/**
+ * **El aviso de cancelación tiene dos formas, y la línea las separa** (002,
+ * RF-1.2.1, A10).
+ *
+ * Es la consecuencia más grande de A10 y conviene tenerla escrita en el archivo
+ * de la línea, que es donde se decide. Los botones son el término 1: lo que el
+ * cliente toca compromete algo, así que el texto tiene que decir exactamente lo
+ * que dicen los botones y eso no se delega. Entonces:
+ *
+ * - **Abriendo la conversación** —sin botones, por el principio 1 de la
+ *   constitución— lo **redacta el modelo**, y el monto de la penalidad lo cuida
+ *   el guardia de R16. Es el caso que D9 destapó y es el **común**: el cliente
+ *   que escribe *"no voy a poder ir"* después de dos días de silencio.
+ * - **En medio de la charla** —con botones— lo **escribe el código**.
+ *
+ * Las dos tienen que ofrecer las dos salidas, y de eso se encarga A9: el molde
+ * las dice y los hechos las respaldan. Sin A9, esta partición hubiera dejado la
+ * mitad de los avisos ofreciendo una sola.
+ */
+describe('las dos formas del aviso de cancelación (002, RF-1.2.1, A10)', () => {
+  const EL_AVISO = { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: PENALIDAD };
+
+  /** El mismo aviso, en medio de una conversación que ya venía. */
+  function enCurso(): MensajeClasificable {
+    return componer(EL_AVISO as SalidaDeUnEjecutor, {
+      ...CONTEXTO,
+      ultimoQueLeyoElCliente: 'Tenés Corte de pelo el sábado a las 09:20.',
+    });
+  }
+
+  it('abriendo la conversación no lleva botones y lo redacta el modelo', () => {
+    const abriendo = mensaje(EL_AVISO);
+
+    expect(abriendo.botones).toBeUndefined();
+    expect(esDeterminista(abriendo)).toBe(false);
+  });
+
+  it('en medio de la charla lleva botones, y por eso lo escribe el código', () => {
+    const conBotones = enCurso();
+
+    expect(conBotones.botones).toHaveLength(2);
+    expect(esDeterminista(conBotones)).toBe(true);
+  });
+
+  it('lo que lo mueve de lado son los botones y no el código de resultado', () => {
+    // La línea no tiene una tabla de códigos (DT-2): el mismo
+    // `AVISO_DE_CANCELACION` cae de los dos lados según qué trae el mensaje. Es
+    // el mismo caso que `ok` con uno o varios servicios.
+    expect(mensaje(EL_AVISO).resultado).toBe(enCurso().resultado);
+    expect(esDeterminista(mensaje(EL_AVISO))).not.toBe(esDeterminista(enCurso()));
+  });
+
+  it('y los hechos son los mismos de los dos lados: el monto viaja igual', () => {
+    // Que el código lo escriba no es motivo para dejar de respaldarlo: el día
+    // que el aviso con botones vuelva al modelo, los hechos ya están.
+    expect(enCurso().datos).toEqual(mensaje(EL_AVISO).datos);
+    expect(enCurso().datos?.penalidad?.montoEnPesos).toBe('$8.500');
+  });
+
+  it('las dos salidas están en el texto de las dos formas (RNF-5)', () => {
+    for (const compuesto of [mensaje(EL_AVISO), enCurso()]) {
+      expect(compuesto.datos?.sePuedeMover).toBe(true);
+      expect(compuesto.datos?.moverCuestaLoMismo).toBe(true);
+    }
+  });
+});
+
 describe('el prefijo de la repetición, detrás de la línea (RF-5.3)', () => {
   /** El mismo mensaje dos veces: la segunda con el primero ya leído. */
   function repetido(salida: SalidaDeUnEjecutor): MensajeAlCliente {
@@ -862,13 +929,20 @@ describe('el prefijo de la repetición, detrás de la línea (RF-5.3)', () => {
   /**
    * **La duda abierta, contestada: `sinRepetir` se queda.**
    *
-   * Del lado determinista el prefijo aparece en **trece** de los veintiocho, así
-   * que no es código muerto y no se borra. La spec lo dejaba atado a este dato:
-   * *"si del lado determinista tampoco aparecen nunca, el código se va"*.
+   * Del lado determinista el prefijo aparece en **quince** de los veintiocho,
+   * así que no es código muerto y no se borra. La spec lo dejaba atado a este
+   * dato: *"si del lado determinista tampoco aparecen nunca, el código se va"*.
+   *
+   * **Eran trece hasta A10**, y los dos que entraron son los dos avisos de
+   * cancelación. No es casualidad: un mensaje repetido es, por definición, un
+   * mensaje que no abre la conversación —el cliente ya leyó el primero—, así
+   * que el aviso repetido **siempre** lleva botones y siempre cae del lado del
+   * código. Es el mismo dato visto dos veces.
    */
-  it('y trece son del lado del molde, así que `sinRepetir` no es código muerto', () => {
-    expect(DEL_MOLDE_Y_CON_PREFIJO).toHaveLength(13);
+  it('y quince son del lado del molde, así que `sinRepetir` no es código muerto', () => {
+    expect(DEL_MOLDE_Y_CON_PREFIJO).toHaveLength(15);
     expect(DEL_MOLDE_Y_CON_PREFIJO).toContain('SIN_TURNO');
+    expect(DEL_MOLDE_Y_CON_PREFIJO).toContain('AVISO_DE_CANCELACION #1');
   });
 
   // El caso que creó el prefijo: `hola` y `tengo turno?` se juntaron, los dos
@@ -933,11 +1007,22 @@ describe('el prefijo de la repetición, detrás de la línea (RF-5.3)', () => {
   // de lado. Vale la pena fijarlo: si alguna vez se clasificara por lo que el
   // mensaje dice, un *"Te decía:"* adelante cambiaría la clasificación del mismo
   // mensaje según si se repitió o no.
+  //
+  // **El contra-ejemplo lleva algo leído y no `null`, y desde A10 eso importa.**
+  // `ultimoQueLeyoElCliente` decide dos cosas a la vez: si el texto se prefija y
+  // si el aviso abre la conversación (RF-1.2.1). Comparando contra `null`
+  // estaríamos midiendo los botones y no el prefijo, que es lo único que este
+  // test quiere aislar.
   it('y no mueve a nadie de lado, porque la línea no lee el texto', () => {
+    const OTRA_COSA = 'Dale, Corte + barba. ¿Qué día y a qué hora te viene bien?';
+
     for (const [nombre, salida] of CON_NOMBRE) {
-      expect(esDeterminista(repetido(salida)), nombre).toBe(
-        esDeterminista(componer(salida, CONTEXTO)),
+      const sinPrefijo = componer(salida, { ...CONTEXTO, ultimoQueLeyoElCliente: OTRA_COSA });
+
+      expect(sinPrefijo.texto, `${nombre} se prefijó de más`).not.toContain(
+        PREFIJO_DE_LA_REPETICION,
       );
+      expect(esDeterminista(repetido(salida)), nombre).toBe(esDeterminista(sinPrefijo));
     }
   });
 });

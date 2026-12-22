@@ -587,12 +587,86 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       solo `moverCuestaLoMismo` mata **los mismos 3**, que es lo que confirma que el segundo
       booleano no es decorativo.
 
-- [ ] **A10. Los botones del aviso.** Las dos salidas con botones nativos, con los dos límites de la
-      001 intactos.
+- [x] **A10. Los botones del aviso.** Hecha el **2026-12-22**.
       *Cubre:* **RF-1.2.1** y **D8**.
       *Hecho cuando:* el texto ofrece lo mismo que los botones —se puede completar escribiendo (001,
       RNF-5)— y si el aviso es el **primer** mensaje de la conversación sale **sin** botones, con
-      test. Los límites de cantidad y caracteres salen de `docs/restricciones-whatsapp.md`.
+      test. Los límites de cantidad y caracteres salen de `docs/restricciones-whatsapp.md`. ✔
+
+      **Vuelven los botones de la cancelación; no vuelve el atajo.** Es toda la tarea y es lo único
+      que de verdad había que decidir, porque el par sí/no de T43 lo sacó el builder el
+      **2026-11-04** con un motivo que sigue siendo cierto: en WhatsApp un botón **no vence**, y un
+      *"Sí, cancelar"* de hace tres días cancelaría el turno de hoy —otro turno, con un cargo del
+      que nunca se le avisó—. D8 es del **2026-11-21**, posterior, y pide los botones igual. Las
+      dos cosas conviven si se mira qué protege cada una: lo que la decisión del 2026-11-04 protege
+      **no es que no haya un botón, es que tocarlo no cancele solo**. Así que los botones salen y
+      `shortcuts.ts` **no los resuelve**: el toque cae al modelo, que lee el título en el historial
+      (T24) y, si el aviso ya no está a la vista, vuelve a mostrar el cargo antes de tocar nada
+      (RF-5.2). El botón le **escribe la respuesta** al cliente; no se la ejecuta. Esa caída al
+      modelo no es un parche: es el camino que T45 dejó diseñado —*"un id que no reconocemos no es
+      un error: no es un atajo"*— y es lo que cumple RNF-5. Hay un mutante que lo cuida.
+
+      **Los ids son `cancelar` y `mover`, y `mover` no es `cambiar` a propósito.** `cambiar` ya
+      significa *"ver otros horarios **de esta propuesta**"* y su rama pide una propuesta que en el
+      aviso no hay; con una viva, reusarlo habría devuelto `buscar_disponibilidad` con el servicio
+      de esa propuesta y no con el del turno que se quiere mover. Dos significados en un id es un
+      bug esperando a que alguien tenga las dos cosas a la vez. Los títulos —*"Sí, cancelalo"* (13)
+      y *"Cambiar el horario"* (18)— son la respuesta a la pregunta que escribió A9, palabra por
+      palabra, y entran en los 20 caracteres de `restricciones-whatsapp.md`; el cuerpo mide 203 de
+      los 1.024 de un mensaje interactivo.
+
+      **La condición del primer mensaje no necesitó una señal nueva, y en este mensaje no es un
+      detalle.** La contesta `ultimoQueLeyoElCliente === null`: ese campo es lo último que dijimos
+      nosotros **en el historial**, y el historial *es* la sesión —vence a las 48 h de inactividad y
+      es lo mismo que decide `sesionNueva`, D5b—, así que `null` quiere decir *"en esta
+      conversación todavía no leyó nada nuestro"*, que es exactamente la pregunta de RF-1.2.1.
+      Meter un `sesionNueva` en `ContextoDelTexto` habría sido un segundo reloj para la misma cosa.
+      Y la excepción pesa: **el caso común del aviso es justamente el que abre la conversación**
+      —el que escribe *"no voy a poder ir"* después de dos días de silencio—, así que los botones
+      aparecen **menos** de lo que uno diría. Es el principio 1 de la constitución funcionando, el
+      mismo límite que la bienvenida de T52l respeta mandando la lista en el **segundo** mensaje.
+
+      **La consecuencia grande, y no estaba escrita en ninguna parte: el aviso pasó a tener dos
+      formas y la línea de R13 las separa.** Los botones son el término 1, así que **abriendo la
+      conversación** —sin botones— el aviso lo **redacta el modelo** y el monto lo cuida el guardia
+      de fidelidad, que es el caso que D9 destapó; **en medio de la charla** —con botones— lo
+      **escribe el código**. Es coherente y estaba anticipado en tres archivos de la 007, pero
+      mueve números medidos y por eso se declara entero:
+
+      - **`no-llega` del corpus del juez salió del lado del modelo.** Ese recorrido es de media
+        conversación —el cliente había leído el detalle de su turno a las 22:03:11—, así que su
+        aviso sale con botones. Las redactables pasaron de **4 a 3** y el corpus del guardia, de
+        **4 a 3** también. **No es pérdida de cobertura**: el mismo mensaje abriendo la
+        conversación sigue yendo al modelo y el guardia lo sigue mirando; lo que quedó afuera es el
+        **instante** que el corpus congeló. Hay un test que fija que se cayó por el término 1 —los
+        botones, que es una garantía— y no por el término 4 —quedarse sin hechos, que sería una
+        pérdida—.
+      - **La vara con redacción se promedia sobre tres moldes y no cuatro** (`lineaBaseComparable`):
+        4,0 de naturalidad y 4,7 de concisión sobre los puntajes de R6. El criterio no se tocó
+        —se promedia lo que el modelo puede redactar, y eso lo contesta la línea y no una lista—.
+      - **El prefijo de la repetición pasó de 13 a 15 del lado del molde**, y es el mismo dato
+        visto dos veces: un mensaje repetido es, por definición, uno que no abre la conversación.
+
+      **Un test preexistente que había que afilar, no aflojar.** *"El prefijo no mueve a nadie de
+      lado, porque la línea no lee el texto"* compara el mensaje repetido contra el mismo mensaje
+      con `ultimoQueLeyoElCliente: null`. Desde A10 ese campo decide **dos** cosas —si el texto se
+      prefija y si el aviso abre la conversación—, así que esa comparación medía los botones y no
+      el prefijo. Ahora el contra-ejemplo lleva **algo** leído, así que lo único que varía es el
+      prefijo, que es lo que el test siempre quiso aislar. El invariante no cambió: la línea sigue
+      sin recibir `texto`.
+
+      **Lo que no toca.** Ningún otro mensaje ganó botones —hay test—, el texto es **el mismo** con
+      botones y sin ellos (RNF-5, y hay test de igualdad carácter por carácter), y el prompt no se
+      tocó. **Nada de esto gastó un token.**
+
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test`
+      → **3.124 pasados en 85 archivos** (eran 3.106; +18) · `typecheck`, `lint`, `build` y
+      `format:check` en verde. **Mutantes, los tres restituidos con python y sin `git checkout`:**
+      sacarle la condición del primer mensaje mata **13** tests en cuatro archivos —es el que más
+      muerde, porque esa condición es la que sostiene que el aviso se siga redactando—; ponerle a
+      los botones los ids de la propuesta mata 2; y darle al botón de cancelar un atajo a
+      `cancelar_turno(confirmado: true)` —lo que el 2026-11-04 prohibe— mata exactamente los 2 que
+      lo cuidan en `shortcuts.test.ts`.
 
 - [ ] **A11. Si no se puede distinguir, se pregunta cuál.** Entre cancelar y mover, cuando el mensaje
       no alcanza para saberlo, se pregunta las dos cosas — y **nunca** se contesta con el detalle del

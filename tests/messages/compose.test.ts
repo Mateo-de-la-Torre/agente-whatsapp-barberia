@@ -642,6 +642,122 @@ describe('el aviso ofrece cancelar o mover (002, RF-1.2, A9)', () => {
   });
 });
 
+/**
+ * **Los botones del aviso** (002, RF-1.2.1, D8, A10).
+ *
+ * A9 puso las dos salidas en el texto; acá se les pone encima el atajo nativo.
+ * Dos cosas gobiernan esta parte y las dos vienen de la 001, que no se tocan:
+ *
+ * 1. **El texto ofrece lo mismo que los botones** (RNF-5), así que el recorrido
+ *    se completa escribiendo y el botón es un atajo. Por eso el texto no cambia
+ *    cuando los botones salen: es el mismo que escribió A9.
+ * 2. **Los botones nunca son el primer mensaje de la conversación** —principio 1
+ *    de la constitución—, y acá eso **importa de verdad**: el caso común del
+ *    aviso es el cliente que escribe *"no voy a poder ir"* después de dos días
+ *    de silencio, y ahí es lo primero que lee. El mismo límite que la
+ *    bienvenida de T52l respeta mandando la lista en el **segundo** mensaje.
+ *
+ * **El toque no cancela solo, y es a propósito.** No hay atajo para estos dos
+ * ids: caen al modelo, que lee el título en el historial (T24). Es lo que deja
+ * en pie la decisión del 2026-11-04 —en WhatsApp un botón no vence— sin
+ * resignar RF-1.2.1. Lo fija `tests/conversation/shortcuts.test.ts`.
+ */
+describe('los botones del aviso (002, RF-1.2.1, D8, A10)', () => {
+  const EL_AVISO = {
+    resultado: 'AVISO_DE_CANCELACION',
+    turno: TURNO_ACTIVO,
+    penalidad: CON_CARGO,
+  } as const;
+
+  /**
+   * La conversación ya venía: el cliente leyó algo nuestro antes.
+   *
+   * El texto es otro a propósito —si fuera el del aviso, `sinRepetir` le
+   * pondría el prefijo adelante y estaríamos midiendo dos cosas a la vez—.
+   */
+  const EN_CURSO: ContextoDelTexto = {
+    ...CONTEXTO,
+    ultimoQueLeyoElCliente: 'Tenés Corte de pelo mañana a las 14:00.',
+  };
+
+  it('las dos salidas salen como botones cuando la conversación ya venía', () => {
+    expect(componer(EL_AVISO, EN_CURSO).botones).toEqual([
+      { id: 'cancelar', titulo: 'Sí, cancelalo' },
+      { id: 'mover', titulo: 'Cambiar el horario' },
+    ]);
+  });
+
+  it('pero no cuando el aviso es lo primero que el cliente lee', () => {
+    // `ultimoQueLeyoElCliente === null` es "todavía no leyó nada nuestro", y el
+    // historial que lo contesta es el de la sesión: es exactamente la condición
+    // de RF-1.2.1.
+    expect(componer(EL_AVISO, CONTEXTO).botones).toBeUndefined();
+  });
+
+  it('y el texto no cambia por eso: ofrece lo mismo con botones y sin ellos', () => {
+    // Es la mitad de RNF-5 que se puede medir de un lado solo: si el texto
+    // cambiara según si hay botones, el que escribe leería otra cosa que el que
+    // toca.
+    expect(componer(EL_AVISO, EN_CURSO).texto).toBe(componer(EL_AVISO, CONTEXTO).texto);
+  });
+
+  it('cada botón ofrece algo que el texto también ofrece (RNF-5)', () => {
+    const mensaje = componer(EL_AVISO, EN_CURSO);
+
+    expect(mensaje.texto).toMatch(/cancelo/i);
+    expect(mensaje.texto).toMatch(/otro horario/i);
+    expect(mensaje.botones).toHaveLength(2);
+  });
+
+  it('entran en los límites de WhatsApp: 3 botones y 20 caracteres de título', () => {
+    // restricciones-whatsapp.md: 3 botones, título de 20.
+    const botones = componer(EL_AVISO, EN_CURSO).botones ?? [];
+
+    expect(botones.length).toBeLessThanOrEqual(3);
+    for (const boton of botones) {
+      expect(boton.titulo.length, `"${boton.titulo}"`).toBeLessThanOrEqual(20);
+    }
+  });
+
+  it('y el cuerpo entra en los 1024 de un mensaje interactivo', () => {
+    // El mismo tope que T42 mide sobre el catálogo: si se pasara, WhatsApp
+    // rechaza el mensaje **entero** y no solo los botones.
+    expect(componer(EL_AVISO, EN_CURSO).texto.length).toBeLessThanOrEqual(1024);
+  });
+
+  it('sin cargo lleva los mismos dos, que no dependen de la penalidad', () => {
+    const sinCargo = componer(
+      { resultado: 'AVISO_DE_CANCELACION', turno: TURNO_ACTIVO, penalidad: SIN_CARGO },
+      EN_CURSO,
+    );
+
+    expect(sinCargo.botones).toEqual(componer(EL_AVISO, EN_CURSO).botones);
+  });
+
+  it('los ids no se pisan con los de la propuesta', () => {
+    // `cambiar` ya existe y significa "ver otros horarios **de esta
+    // propuesta**": reusarlo acá lo mandaría a una rama que pide una propuesta
+    // que en el aviso no hay.
+    const ids = (componer(EL_AVISO, EN_CURSO).botones ?? []).map((boton) => boton.id);
+
+    expect(ids).not.toContain('confirmar');
+    expect(ids).not.toContain('cambiar');
+  });
+
+  it('ningún otro mensaje ganó botones con esto', () => {
+    // El único par que había es el de la propuesta, y sigue siendo el mismo
+    // aunque la conversación venga de antes.
+    for (const salida of [
+      { resultado: 'CANCELADO', turno: TURNO_ACTIVO, penalidad: CON_CARGO },
+      { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO },
+      { resultado: 'SIN_TURNO' },
+      { resultado: 'TURNO_YA_PASO' },
+    ] satisfies SalidaDeUnEjecutor[]) {
+      expect(componer(salida, EN_CURSO).botones, salida.resultado).toBeUndefined();
+    }
+  });
+});
+
 describe('cuando no hay alternativas cerca (T46b)', () => {
   /**
    * El texto prometía *"te paso con el barbero"* y **nadie derivaba**: lo
