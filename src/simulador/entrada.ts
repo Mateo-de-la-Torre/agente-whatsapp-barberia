@@ -82,6 +82,27 @@ export interface OpcionesDelSimulador {
    * RF-6.7 de verdad es `--lote --claude`.
    */
   lote: boolean;
+  /**
+   * Cuál de los dos conjuntos corre `--lote` (A7 de la 002).
+   *
+   * `mapeo` es el de T50, con el que se mide RF-6.7 de la 001, y es el de
+   * siempre. `no-voy-a-poder` son las 30 redacciones de RF-1.1 (D10).
+   *
+   * **Van separados y no todos juntos**: el porcentaje de T50 está publicado
+   * —84,2 % sobre 38 casos— y sumarle 30 lo movería, con lo cual dejaría de
+   * poder compararse con lo que se midió el 2026-11-07. Son dos preguntas y se
+   * cuentan por separado.
+   */
+  corpus: NombreDeCorpus;
+}
+
+/** Los conjuntos que `--lote` sabe correr. */
+export const CORPUS_DISPONIBLES = ['mapeo', 'no-voy-a-poder'] as const;
+
+export type NombreDeCorpus = (typeof CORPUS_DISPONIBLES)[number];
+
+function esNombreDeCorpus(valor: string): valor is NombreDeCorpus {
+  return (CORPUS_DISPONIBLES as readonly string[]).includes(valor);
 }
 
 export type LecturaDeArgumentos =
@@ -106,6 +127,7 @@ export function interpretarArgumentos(argv: string[]): LecturaDeArgumentos {
   let telefono = TELEFONO_POR_DEFECTO;
   let claude = false;
   let lote = false;
+  let corpus: NombreDeCorpus = 'mapeo';
 
   for (let i = 0; i < argv.length; i += 1) {
     const opcion = argv[i];
@@ -117,6 +139,22 @@ export function interpretarArgumentos(argv: string[]): LecturaDeArgumentos {
 
     if (opcion === '--lote') {
       lote = true;
+      continue;
+    }
+
+    if (opcion === '--corpus') {
+      const valor = valorDe(argv, i);
+      if (valor === null) return { ok: false, error: faltaElValor(opcion) };
+      if (!esNombreDeCorpus(valor)) {
+        return {
+          ok: false,
+          error:
+            `No conozco el corpus \`${valor}\`. Los que hay son ` +
+            `${CORPUS_DISPONIBLES.map((nombre) => `\`${nombre}\``).join(' y ')}.`,
+        };
+      }
+      corpus = valor;
+      i += 1;
       continue;
     }
 
@@ -149,11 +187,12 @@ export function interpretarArgumentos(argv: string[]): LecturaDeArgumentos {
         `No entiendo el argumento \`${opcion}\`. Las opciones son ` +
         '`--telefono <número>` (con quién escribís), `--barberia <id>`, ' +
         '`--claude` (hablar con el modelo de verdad, que cuesta tokens) y ' +
-        '`--lote` (correr el conjunto de evaluación en vez de conversar).',
+        '`--lote` (correr el conjunto de evaluación en vez de conversar), que acepta ' +
+        '`--corpus <nombre>`.',
     };
   }
 
-  return { ok: true, opciones: { barberiaId, telefono, claude, lote } };
+  return { ok: true, opciones: { barberiaId, telefono, claude, lote, corpus } };
 }
 
 /**

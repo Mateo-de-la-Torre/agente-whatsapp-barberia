@@ -30,7 +30,13 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: null, telefono: TELEFONO_POR_DEFECTO, claude: false, lote: false },
+      opciones: {
+        barberiaId: null,
+        telefono: TELEFONO_POR_DEFECTO,
+        claude: false,
+        lote: false,
+        corpus: 'mapeo',
+      },
     });
   });
 
@@ -45,7 +51,13 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: null, telefono: '543415551234', claude: false, lote: false },
+      opciones: {
+        barberiaId: null,
+        telefono: '543415551234',
+        claude: false,
+        lote: false,
+        corpus: 'mapeo',
+      },
     });
   });
 
@@ -54,7 +66,13 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: 'brb-1', telefono: '543415551234', claude: false, lote: false },
+      opciones: {
+        barberiaId: 'brb-1',
+        telefono: '543415551234',
+        claude: false,
+        lote: false,
+        corpus: 'mapeo',
+      },
     });
   });
 
@@ -63,7 +81,13 @@ describe('interpretarArgumentos', () => {
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: 'brb-1', telefono: TELEFONO_POR_DEFECTO, claude: false, lote: false },
+      opciones: {
+        barberiaId: 'brb-1',
+        telefono: TELEFONO_POR_DEFECTO,
+        claude: false,
+        lote: false,
+        corpus: 'mapeo',
+      },
     });
   });
 
@@ -86,12 +110,42 @@ describe('interpretarArgumentos', () => {
     });
   });
 
+  it('el corpus por omisión es el de T50, que es el que ya se medía (A7)', () => {
+    expect(interpretarArgumentos(['--lote'])).toMatchObject({ opciones: { corpus: 'mapeo' } });
+  });
+
+  it('`--corpus no-voy-a-poder` elige el de RF-1.1', () => {
+    expect(interpretarArgumentos(['--lote', '--corpus', 'no-voy-a-poder'])).toMatchObject({
+      opciones: { lote: true, corpus: 'no-voy-a-poder' },
+    });
+  });
+
+  it('un corpus que no existe se rechaza y dice cuáles hay', () => {
+    // Un nombre mal escrito tiene que frenar antes de la primera llamada: si
+    // cayera al de siempre, la corrida gastaría tokens midiendo otra cosa.
+    const leido = interpretarArgumentos(['--lote', '--corpus', 'elquesea']);
+
+    expect(leido.ok).toBe(false);
+    expect(leido.ok === false ? leido.error : '').toMatch(/mapeo/);
+    expect(leido.ok === false ? leido.error : '').toMatch(/no-voy-a-poder/);
+  });
+
+  it('`--corpus` sin valor se rechaza', () => {
+    expect(interpretarArgumentos(['--lote', '--corpus']).ok).toBe(false);
+  });
+
   it('`--claude` no se come el argumento que viene después', () => {
     const leido = interpretarArgumentos(['--claude', '--telefono', '543415551234']);
 
     expect(leido).toEqual({
       ok: true,
-      opciones: { barberiaId: null, telefono: '543415551234', claude: true, lote: false },
+      opciones: {
+        barberiaId: null,
+        telefono: '543415551234',
+        claude: true,
+        lote: false,
+        corpus: 'mapeo',
+      },
     });
   });
 

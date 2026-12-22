@@ -86,7 +86,7 @@ async function conversar(): Promise<void> {
   const leido = interpretarArgumentos(process.argv.slice(2));
   if (!leido.ok) return fallar(leido.error);
 
-  const { barberiaId, telefono, claude, lote } = leido.opciones;
+  const { barberiaId, telefono, claude, lote, corpus } = leido.opciones;
 
   // Antes de tocar la base: si se pidió el modelo real y falta la clave, que
   // corte acá con el mensaje de qué falta y no después de haber escrito. Sale
@@ -121,7 +121,7 @@ async function conversar(): Promise<void> {
   if (!elegida.ok) return fallar(elegida.error);
   const barberia = elegida.barberia;
 
-  // El lote no es una conversación: son 38 mediciones que no se hablan entre sí
+  // El lote no es una conversación: son mediciones que no se hablan entre sí
   // (T51). No abre la consola porque no hay nadie tecleando, y no pasa por el
   // ciclo porque medir el mapeo no requiere ejecutar nada —el motivo entero
   // está en `src/eval/contexto.ts`—.
@@ -133,6 +133,7 @@ async function conversar(): Promise<void> {
       barberia,
       modelo,
       tokens,
+      corpus,
     });
   }
 

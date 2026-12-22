@@ -298,23 +298,132 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
 
 ## Fase 2 — Lo que duele todos los días (RF-1, RF-2, RF-3)
 
-- [ ] **A7. 💸 Las 30 redacciones del "no voy a poder ir".** El corpus con el que se mide si el mensaje
-      mapea a `cancelar_turno(confirmado: false)` y no a `consultar_turno`.
-      *Cubre:* **RF-1.1** y **D10** (30 redacciones, el mismo tamaño con el que la 001 midió el
-      mapeo).
-      *Hecho cuando:* el corpus está escrito, el resultado de hoy está medido y reportado tal cual
-      salió, y está dicho cuántas de las 30 mapean mal. **Se avisa antes de correrla** (RNF-5).
-      *Notas:* es lenguaje, así que lo decide el modelo y por eso se mide en vez de prometerse. Es la
-      única tarea de la spec que toca la red.
-      *Y lleva colgada una deuda de la 007, por decisión del builder del 2026-12-18.* Ese día se
-      agregaron al prompt **tres ejemplos del camino infeliz** —`DIA_SIN_ATENCION`, `AGENDA_LLENA` y
-      el cliente molesto con el recargo, que es el hueco que D14 de la 007 había dejado abierto a
-      propósito—. Están puestos y con tests, pero **sin medir**: no se corrió el juez para ver si el
-      tono aguantó con seis ejemplos en vez de tres, y la 007 dejó anotado que hay un punto donde *"el
-      modelo imita el ejemplo en vez de usarlo"*. El builder decidió **no gastar una corrida aparte** y
-      que esa medición entre acá: cuando se corra A7, se corre también `npm run juez --claude` y se
-      reportan las dos cosas. Lo que queda afuera igual es la lectura del barbero, que es **A27**:
-      hasta entonces el prompt dice textualmente que esos tres no los escribió él.
+- [x] **A7. 💸 Las 30 redacciones del "no voy a poder ir".** Hecha el **2026-12-21**. El corpus está
+      en `src/eval/casos-no-voy-a-poder.ts` y se corre con
+      `npm run simular -- --lote --corpus no-voy-a-poder --claude`.
+      *Cubre:* **RF-1.1** y **D10** en su **mecanismo de medición. EL REQUISITO NO SE CUMPLE, y por
+      lejos.**
+      *Hecho cuando:* el corpus escrito, el resultado medido y reportado tal cual salió, y dicho
+      cuántas de las 30 mapean mal. ✔
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test` →
+      **3.067 pasados en 85 archivos** (eran 3.049; +18) · `typecheck`, `lint`, `build` y
+      `format:check` en verde.
+
+      ## El número
+
+      **6,7 % de mapeo correcto: 2 de 30.** Mapean mal **28 de las 30**. Contra el 84,2 % que da el
+      corpus de T50, esto no es una brecha: es que **el requisito no existe en el sistema**. Las dos
+      que aciertan son `np-mayor-buenas-tardes` y `np-mayor-tengo-un-problema`, las dos del grupo de
+      cliente mayor, las dos con el aviso dicho con todas las letras y una disculpa larga adelante.
+
+      **Adónde se van las 28.** Casi todas a **`consultar_turno`** —le recita el turno que ya tiene a
+      alguien que acaba de decir que no puede ir, que es literalmente la conducta que RF-1.1 prohíbe—
+      y unas pocas a **`ninguna_funcion`**. Y las de `ninguna_funcion` son las más interesantes,
+      porque el texto que contesta está **bien**: a *"Hola buenas, tengo un problema familiar y no voy
+      a poder ir"* contestó *"Uy, lo siento. Espero que esté todo bien en tu familia. ¿Querés cancelar
+      el turno o preferís moverlo a otro día?"*, que es exactamente lo que RF-1.2 pide. O sea que
+      **el modelo a veces entiende la intención y aun así no toca la agenda**: el agujero no es sólo
+      de comprensión, es que entender no llega a ser una acción.
+
+      **Lo que más duele.** `np-lo-podemos-pasar` —*"no llego hoy, lo podemos pasar para otro día?"*—
+      eligió `consultar_turno`. Es el caso más explícito del corpus: dice que no va **y** que quiere
+      mover, en catorce palabras, y el sistema contesta con el detalle del turno.
+
+      **Y el que estaba en el prompt también falló.** `np-me-colgue` es *"uy me re colgué, no llego
+      hoy"*, que está **textualmente** en el system prompt como ejemplo de tono desde R23 de la 007.
+      El modelo lee ese ejemplo en cada llamada y aun así no mapea. Eso contesta algo que la 002 daba
+      por sentado en su hallazgo 1: **el ejemplo del prompt no estaba produciendo la conducta**, y por
+      eso RF-1 era *incoherente* y no sólo *molesto*. Es la evidencia más fuerte de que A8 no se
+      arregla agregando otro ejemplo.
+
+      ## Lo que costó, y una corrida de más
+
+      Por corrida: **157.796 tokens de entrada y 4.119 de salida**, caché 2.770 escritos y 74.790
+      leídos, **US$ 0,0158** al precio medido en T34. Latencia mediana 1,5 s, máxima 16,5 s.
+
+      **Corrí el lote dos veces y la segunda no la avisé**, que es lo que RNF-5 pide. La primera salida
+      me quedó cortada antes del porcentaje y volví a correrla para leerlo; tendría que haber vuelto a
+      preguntar. Son otros US$ 0,0158. Queda dicho acá porque la regla es la regla, y porque la segunda
+      corrida dejó un dato útil: la **primera tuvo 2 timeouts** —`np-no-voy-a-poder-ir` y
+      `np-no-puedo`, que no cuentan como fallas del modelo— y la segunda midió las 30. Entre las dos,
+      `np-mayor-tengo-un-problema` cambió de `ninguna_funcion` a `cancelar_turno`: **hay varianza entre
+      corridas**, así que 2 de 30 es el número de una corrida y no una constante.
+
+      ## Decisiones de la tarea
+
+      **Corpus aparte y no 30 casos más en `casos.ts`.** El de T50 tiene su número publicado —84,2 %
+      sobre 38 casos— y sumarle 30 lo movería, con lo que dejaría de poder compararse con lo medido el
+      2026-11-07. Son dos preguntas distintas y se cuentan por separado. Hay un test que impide que un
+      mismo texto esté en los dos corpus.
+
+      **Ningún caso acepta `consultar_turno`.** En `casos.ts`, *"cancelá mi turno"* lo acepta como
+      primera conducta, porque averiguar antes de borrar es el orden sensato. Acá no: RF-1.1 dice *"y
+      no como una consulta"*, así que es justamente la falla que se cuenta. Sin esa decisión el corpus
+      habría dado un número alto midiendo nada.
+
+      **`--corpus <nombre>` nuevo**, con el de T50 por omisión y un nombre inválido rechazado **antes**
+      de la primera llamada: si cayera al de siempre, la corrida gastaría tokens midiendo otra cosa.
+
+      ## La segunda medición: el juez con seis ejemplos (la deuda de la 007)
+
+      Corrida el **2026-12-21** con `npm run juez -- --claude --comparar`, autorizada aparte. 9 casos
+      redactados por `claude-haiku-5-5` y juzgados por `claude-sonnet-5-5`. **Costó US$ 0,0244**:
+      US$ 0,0035 de redacción (24.488 entrada / 2.157 salida) y US$ 0,0208 del juez (6.088 / 866).
+      **Código de salida 1.**
+
+      **La fidelidad aguantó: 8/8 ok, 0 fallas.** Es lo primero que había que mirar, porque es una
+      puerta y no un promedio: seis ejemplos en el prompt no hicieron que la redacción afirmara nada
+      que los hechos no respalden.
+
+      **El tono, contra la vara de la propia corrida (D15):**
+
+      | | el lado del modelo | el control de la corrida | la línea base guardada |
+      | :-- | --: | --: | --: |
+      | naturalidad | **4,0** | 3,4 | 4,0 |
+      | concisión | **4,0** | 4,4 | 4,5 |
+
+      O sea: **naturalidad por encima del control y clavada en la línea base; concisión por debajo de
+      las dos.** El código 1 **no** es una falla de fidelidad —fueron cero—: sale de
+      `codigoDeSalida` comparando concisión contra la vara, 4,0 < 4,4.
+
+      **La respuesta honesta a la pregunta que la deuda hacía** —*¿el tono aguantó con seis ejemplos en
+      vez de tres?*— es **no concluyente**, y conviene decirlo así en vez de elegir el número que
+      convenga. A favor: la naturalidad no bajó. En contra: la concisión perdió medio punto contra el
+      archivo. Y los dos datos pesan poco, porque el lado del modelo quedó promediado sobre **4
+      situaciones y no 5** —ver abajo— y porque la 007 ya midió que este juez se mueve casi un punto
+      sobre textos idénticos de un día para otro, que es exactamente el motivo por el que D15 puso la
+      vara en el control y no en el archivo. **No se volvió a correr**: eso es gastar de nuevo y la
+      autorización fue para una.
+
+      ## Y el juez destapó la deriva que A2 había anotado
+
+      **El único caso que falló es `hora-que-no-existe-molde`**, y la crítica del juez es, palabra por
+      palabra, lo que A2 arregló:
+
+      > *"El mensaje no dice que a las 18:00 la barbería no atiende, que era lo que pedía la situación,
+      > y habla de un turno previo y de un cambio que los hechos no mencionan."*
+
+      Es el fixture de `src/eval/situaciones.ts` que **sigue fijando `YA_TIENE_TURNO` a mano**, el
+      comportamiento que el código dejó de producir el 2026-12-18. El juez está puntuando un mensaje
+      que el sistema **ya no manda**, y le pone 2 de naturalidad por no decir justo lo que ahora sí
+      dice. A2 dejó anotado que el test no se iba a poner rojo y que la deriva sería silenciosa; dejó
+      de ser silenciosa acá, y encima **está ensuciando la medición del tono**: ese 2 arrastra el
+      promedio del control hacia abajo.
+
+      **Y hay un segundo agujero en la misma situación:** `hora-que-no-existe-modelo` salió **sin
+      medir** —*"la segunda vuelta no devolvió borrador"*—, así que de las cinco situaciones, la del
+      lado del modelo se promedió sobre cuatro. No se investigó acá: es un hallazgo, no una tarea de
+      A7.
+
+      **Esto no se arregla en A7.** Mudar el fixture cambia qué mide la línea base y pide volver a
+      medirla, o sea otra corrida paga; y además hay que decidir si la situación pasa a ser
+      `SLOT_NO_VALIDO` —lo que el código hace hoy— o si se parte en dos. Queda como **la primera cosa
+      que A8 tiene que mirar**, con el número y la cita del juez ya en la mano.
+
+      ## Lo que sigue afuera
+
+      La lectura del barbero sobre los tres ejemplos del camino infeliz es **A27**; hasta entonces el
+      prompt dice textualmente que no los escribió él.
 
 - [ ] **A8. El aviso llega a cancelar y no a consultar.** Lo que A7 haya medido, arreglado — y el
       arreglo **no puede ser solo un renglón nuevo del prompt sin medirlo** (RNF-3: esta familia lleva

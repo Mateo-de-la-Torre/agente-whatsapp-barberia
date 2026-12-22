@@ -4,7 +4,9 @@ import type { LeerDatosDeLaBarberia } from '../agent/claude.client';
 import type { Agente } from '../conversation/orchestrator';
 import type { PropuestaPendiente } from '../conversation/state';
 import { aUtc, fechasEntre } from '../domain/time';
-import { CASOS } from './casos';
+import { CASOS, type CasoDeEvaluacion } from './casos';
+import { CASOS_NO_VOY_A_PODER } from './casos-no-voy-a-poder';
+import type { NombreDeCorpus } from '../simulador/entrada';
 import { servicioDeLaPropuesta } from './contexto';
 import { contar, correrLote, type UsoDeTokens } from './correr';
 import { formatearReporte } from './reporte';
@@ -43,21 +45,38 @@ export interface PuertosDelCableado {
   modelo: string | null;
   tokens?: () => UsoDeTokens;
   escribir?: (linea: string) => void;
+  /** Cuál conjunto correr. Por omisión el de T50, que es el de siempre (A7). */
+  corpus?: NombreDeCorpus;
 }
+
+/**
+ * Los dos conjuntos, por nombre.
+ *
+ * `armarLaPropuesta` sigue mirando el de T50 aunque se corra el otro: es quien
+ * resuelve el `servicioId` contra el seed, y el de RF-1.1 no declara ninguna
+ * propuesta. Pedirle una propuesta al corpus que no la usa no cuesta nada y
+ * mantiene un solo camino de armado.
+ */
+const CORPUS: Record<NombreDeCorpus, CasoDeEvaluacion[]> = {
+  mapeo: CASOS,
+  'no-voy-a-poder': CASOS_NO_VOY_A_PODER,
+};
 
 export async function correrElLote(puertos: PuertosDelCableado): Promise<void> {
   const escribir = puertos.escribir ?? ((linea: string) => console.log(linea));
   const ahora = new Date();
 
   const { propuesta, motivo } = await armarLaPropuesta(puertos, ahora);
+  const nombre = puertos.corpus ?? 'mapeo';
+  const casos = CORPUS[nombre];
 
   escribir(
-    `Corriendo ${CASOS.length} casos de a uno contra ` +
+    `Corriendo ${casos.length} casos del corpus \`${nombre}\` de a uno contra ` +
       `${puertos.modelo ?? 'el maniquí'}. Esto tarda.`,
   );
   if (motivo !== null) escribir(`· sin propuesta pendiente: ${motivo}`);
 
-  const resultado = await correrLote(CASOS, {
+  const resultado = await correrLote(casos, {
     agente: puertos.agente,
     barberia: puertos.barberia,
     ahora,
