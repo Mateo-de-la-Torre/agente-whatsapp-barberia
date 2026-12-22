@@ -229,7 +229,7 @@ async function cancelar(
 ) {
   return cancelarTurnoDelCliente(
     prisma,
-    { barberiaId: ids.barberia, clienteId: ids.cliente, ahora: AHORA, ...sobre },
+    { barberiaId: ids.barberia, clienteId: ids.cliente, ahora: AHORA, mudanza: null, ...sobre },
     { confirmado },
     puertos,
   );
@@ -485,6 +485,151 @@ describe('la cancelación: con `confirmado: true` (RF-5.1, RF-5.3)', () => {
   });
 });
 
+/**
+ * **La confirmación que se saca, y la que no se saca nunca** (RF-2.1, RF-2.2,
+ * D2, RNF-2, A12).
+ *
+ * **Lo medido el 2026-11-21, en el anexo de la spec.** De *"a las 4"* al turno
+ * confirmado el cliente contestó cuatro veces, y el segundo *"si"* fue a esta
+ * pregunta: *"Corte de pelo, el sábado a las 09:20. Estás a tiempo de
+ * cancelarlo sin cargo. ¿Te lo cancelo?"* —veinte segundos después de haberle
+ * dicho que sí a *"¿Lo querés cambiar por este?"*—. Es la misma decisión
+ * partida en dos.
+ *
+ * **Por qué la regla es estrecha, y por qué eso no es timidez** (D2, RNF-2):
+ * las confirmaciones de la 001 existen por **dos** motivos distintos —no perder
+ * un turno por error, y no cobrarle sin avisar— y solo el primero sobra cuando
+ * el cliente ya autorizó el cambio. Con cargo, lo que confirma no es una
+ * cancelación: es **plata**. Por eso ahí la confirmación se queda, y está
+ * escrito en la spec como *"no es negociable"*.
+ *
+ * **"Ya aceptó el cambio" es un dato, no una lectura del modelo** (DT7): es
+ * `Conversacion.mudanza`, que escribe `preparar_turno` en el instante exacto en
+ * que el cliente pide otro horario teniendo uno. Sin mudanza viva **y de este
+ * turno**, la confirmación se queda.
+ */
+describe('la confirmación que se saca, y la que no se saca nunca (RF-2.1, RF-2.2, A12)', () => {
+  /** Un cambio ya aceptado sobre ese turno: lo que `preparar_turno` deja escrito. */
+  function cambioAceptado(turnoId: string, sobre: { expiraEn?: Date } = {}) {
+    return {
+      mudanza: {
+        servicioId: ids.corte,
+        inicio: enFunes(MARTES, '16:00'),
+        nombreTercero: null,
+        turnoId,
+        expiraEn: sobre.expiraEn ?? new Date(AHORA.getTime() + 60 * MINUTO_MS),
+      },
+    };
+  }
+
+  prueba('sin cargo y con el cambio aceptado, el primer paso ya cancela (RF-2.1)', async () => {
+    const turno = await agendar({ inicio: enFunes(MARTES, '14:00') }); // a 6 horas
+    expect(await bloquesEnPie()).toBe(1);
+
+    const salida = await cancelar(false, cambioAceptado(turno.id));
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await estadoDe(turno.id)).estado).toBe('cancelado');
+    expect(await bloquesEnPie()).toBe(0);
+  });
+
+  prueba('**con cargo se queda, y con el monto**: RF-2.2, que no es negociable', async () => {
+    // La mitad que no se toca. Acá el cliente no estaría confirmando una
+    // cancelación sino un cargo, y eso no se le saca aunque haya aceptado el
+    // cambio: es lo único que separa avisarle de cobrarle sin avisar (RNF-2).
+    const turno = await agendar({ inicio: enFunes(MARTES, '11:00') }); // a 3 horas
+
+    const salida = await cancelar(false, cambioAceptado(turno.id));
+
+    if (salida.resultado !== 'AVISO_DE_CANCELACION') throw new Error('se esperaba el aviso');
+    expect(salida.penalidad.hayPenalidad).toBe(true);
+    expect(salida.penalidad.monto).toBe(PRECIO_CORTE * 0.5);
+    // Y el turno sigue en pie: con cargo, el primer paso no escribe nunca.
+    expect((await estadoDe(turno.id)).estado).toBe('confirmado');
+    expect(await bloquesEnPie()).toBe(1);
+  });
+
+  prueba('sin cambio aceptado la confirmación se queda, aunque no haya cargo (D2)', async () => {
+    // **D2 dice "no se saca en general"**, y este es el test que lo fija. El
+    // cliente que escribe *"cancelame el turno"* sin haber pedido mover nada
+    // sigue teniendo su pregunta: ahí la confirmación sí protege algo.
+    const turno = await agendar({ inicio: enFunes(MARTES, '14:00') });
+
+    const salida = await cancelar(false);
+
+    expect(salida.resultado).toBe('AVISO_DE_CANCELACION');
+    expect((await estadoDe(turno.id)).estado).toBe('confirmado');
+  });
+
+  prueba('una mudanza vencida no es un cambio aceptado', async () => {
+    // El mismo límite que la propuesta y que el texto que cierra el círculo:
+    // lo de anoche no autoriza lo de esta mañana.
+    const turno = await agendar({ inicio: enFunes(MARTES, '14:00') });
+
+    const salida = await cancelar(
+      false,
+      cambioAceptado(turno.id, { expiraEn: new Date(AHORA.getTime() - MINUTO_MS) }),
+    );
+
+    expect(salida.resultado).toBe('AVISO_DE_CANCELACION');
+    expect((await estadoDe(turno.id)).estado).toBe('confirmado');
+  });
+
+  prueba('y una mudanza de otro turno tampoco: no se suelta lo que no aceptó', async () => {
+    // **El candado que más importa de los tres.** Lo que el cliente autorizó
+    // fue cambiar **ese** turno; si la mudanza apunta a otro, cancelar sin
+    // preguntar le saca uno que nunca puso sobre la mesa. Es la misma atadura
+    // por `turnoId` con la que el mensaje decide si ofrece el nuevo, y la que
+    // RF-7 va a tener que mirar cuando haya más de un turno vivo.
+    const turno = await agendar({ inicio: enFunes(MARTES, '14:00') });
+
+    const salida = await cancelar(false, cambioAceptado(`${turno.id}-otro`));
+
+    expect(salida.resultado).toBe('AVISO_DE_CANCELACION');
+    expect((await estadoDe(turno.id)).estado).toBe('confirmado');
+  });
+
+  prueba('el atajo encola el borrado del evento, como la cancelación larga (RF-2.4)', async () => {
+    // Sacar un paso no puede dejar el evento en pie en el calendario del
+    // barbero: sería un horario que volvió a estar en venta y sigue ocupado.
+    const turno = await agendar({ inicio: enFunes(MARTES, '14:00') });
+    const espejo = espejoQueAnota();
+
+    await cancelar(false, cambioAceptado(turno.id), espejo.puertos);
+
+    expect(espejo.encolados).toEqual([turno.id]);
+  });
+
+  prueba('el atajo no deja deuda: lo que no tiene cargo no la inventa', async () => {
+    const turno = await agendar({ inicio: enFunes(MARTES, '14:00') });
+
+    const salida = await cancelar(false, cambioAceptado(turno.id));
+
+    if (salida.resultado !== 'CANCELADO') throw new Error('se esperaba la cancelación');
+    expect(salida.penalidad.hayPenalidad).toBe(false);
+    const fila = await estadoDe(turno.id);
+    expect(fila.penalidadAplicada).toBe(false);
+    expect(fila.montoPenalidad).toBeNull();
+  });
+
+  prueba('sin ningún turno, el cambio aceptado no cambia nada', async () => {
+    // Una mudanza viva apuntando a un turno que ya no está no puede volverse
+    // una cancelación de otra cosa: antes de mirar nada se lee el turno.
+    const salida = await cancelar(false, cambioAceptado('cualquiera'));
+
+    expect(salida.resultado).toBe('SIN_TURNO');
+  });
+
+  prueba('y con `confirmado: true` el camino es el de siempre', async () => {
+    const turno = await agendar({ inicio: enFunes(MARTES, '14:00') });
+
+    const salida = await cancelar(true, cambioAceptado(turno.id));
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await estadoDe(turno.id)).estado).toBe('cancelado');
+  });
+});
+
 describe('la carrera contra el reloj', () => {
   /**
    * La misma base, pero con un turno futuro que ya no es futuro.
@@ -534,7 +679,7 @@ describe('la carrera contra el reloj', () => {
 
     const salida = await cancelarTurnoDelCliente(
       conUnTurnoQueYaEmpezo(inicio, turno.id),
-      { barberiaId: ids.barberia, clienteId: ids.cliente, ahora: AHORA },
+      { barberiaId: ids.barberia, clienteId: ids.cliente, ahora: AHORA, mudanza: null },
       { confirmado: true },
       espejo.puertos,
     );
@@ -542,6 +687,44 @@ describe('la carrera contra el reloj', () => {
     expect(salida.resultado).toBe('TURNO_YA_PASO');
     expect((await estadoDe(turno.id)).estado).toBe('confirmado');
     // Nada se canceló, así que no hay ningún evento que sacar del calendario.
+    expect(espejo.encolados).toEqual([]);
+  });
+
+  prueba('y el atajo de A12 tampoco lo cancela: pasa por la misma guarda', async () => {
+    // **El único lugar donde A12 podía colarse.** El camino corto se saltea la
+    // pregunta, no la transacción.
+    //
+    // **El doble miente con la hora a propósito, y eso es lo que prueba la
+    // guarda.** Con el turno empezado la penalidad lo taparía todo —hay cargo,
+    // así que RF-2.2 cierra la puerta antes— y el test pasaría por el motivo
+    // equivocado. Acá el doble le informa al ejecutor un horario a seis horas
+    // —sin cargo, atajo habilitado— mientras la fila de verdad arrancó a las
+    // 07:00, que es lo que lee la transacción. Así el atajo llega hasta el
+    // fondo y lo frena el dominio, que es quien tiene que frenarlo.
+    const yaEmpezo = enFunes(MARTES, '07:00');
+    const turno = await agendar({ inicio: yaEmpezo });
+    const espejo = espejoQueAnota();
+
+    const salida = await cancelarTurnoDelCliente(
+      conUnTurnoQueYaEmpezo(enFunes(MARTES, '14:00'), turno.id),
+      {
+        barberiaId: ids.barberia,
+        clienteId: ids.cliente,
+        ahora: AHORA,
+        mudanza: {
+          servicioId: ids.corte,
+          inicio: enFunes(MARTES, '16:00'),
+          nombreTercero: null,
+          turnoId: turno.id,
+          expiraEn: new Date(AHORA.getTime() + 60 * MINUTO_MS),
+        },
+      },
+      { confirmado: false },
+      espejo.puertos,
+    );
+
+    expect(salida.resultado).toBe('TURNO_YA_PASO');
+    expect((await estadoDe(turno.id)).estado).toBe('confirmado');
     expect(espejo.encolados).toEqual([]);
   });
 });

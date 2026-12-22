@@ -160,7 +160,22 @@ const contexto = () => ({
   clienteId: ids.cliente,
   conversacionId: ids.conversacion,
   ahora: AHORA,
+  // Sin cambio a medio hacer. El paso que lo necesita usa el helper de abajo,
+  // que lo lee de la base (A12).
+  mudanza: null,
 });
+
+/**
+ * El contexto de cancelar, con el cambio aceptado leído del estado (A12).
+ *
+ * **Se lee de la base y no se arma a mano**, que es lo que hace de esto una
+ * prueba de la cadena: la mudanza que mira el ejecutor es la que
+ * `preparar_turno` escribió unos pasos antes, igual que la que le llega al
+ * compositor. El despachador hace exactamente esto con `contexto.estado`.
+ */
+async function contextoDeCancelar() {
+  return { ...contexto(), mudanza: (await elEstado()).mudanza };
+}
 
 /** Cuántos turnos por delante tiene el cliente. Es el número que importa. */
 async function turnosActivos(): Promise<number> {
@@ -191,12 +206,12 @@ async function textoDe(salida: Parameters<typeof componer>[0]): Promise<string> 
   }).texto;
 }
 
-async function darleElDelMartes() {
+async function darleElDelMartes(hora = '16:00') {
   const creado = await crearTurno(prisma, {
     barberiaId: ids.barberia,
     clienteId: ids.cliente,
     servicioId: ids.corte,
-    inicio: enFunes(MARTES, '16:00'),
+    inicio: enFunes(MARTES, hora),
     duracionMin: 40,
     bloques: 1,
     bloqueMinutos: 40,
@@ -222,21 +237,15 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     expect(await turnosActivos()).toBe(1);
     expect((await elEstado()).mudanza?.turnoId).toBe(viejo.id);
 
-    // (2) El aviso del cargo no escribe nada: el turno sigue en pie.
-    const aviso = await cancelarTurnoDelCliente(
-      prisma,
-      contexto(),
-      { confirmado: false },
-      ESPEJO_FALSO,
-    );
-    expect(aviso.resultado).toBe('AVISO_DE_CANCELACION');
-    expect(await turnosActivos()).toBe(1);
-
-    // (3) La cancelación. **Acá es donde el 2026-11-14 se terminó todo.**
+    // (2) **Y acá A12 sacó un paso.** Hasta el 2026-12-22 esta misma llamada
+    //     devolvía `AVISO_DE_CANCELACION` —*"¿Te lo cancelo?"*— y hacía falta
+    //     una tercera con `confirmado: true`. Con el cambio ya aceptado y sin
+    //     cargo, cancela de una (RF-2.1). **Acá es donde el 2026-11-14 se
+    //     terminó todo**, y sigue siendo el paso que hay que mirar.
     const cancelado = await cancelarTurnoDelCliente(
       prisma,
-      contexto(),
-      { confirmado: true },
+      await contextoDeCancelar(),
+      { confirmado: false },
       ESPEJO_FALSO,
     );
     expect(cancelado.resultado).toBe('CANCELADO');
@@ -314,22 +323,14 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     expect(buena.resultado).toBe('YA_TIENE_TURNO');
     expect((await elEstado()).mudanza?.turnoId).toBe(viejo.id);
 
-    // (3) El cargo primero, que no escribe nada.
-    const aviso = await cancelarTurnoDelCliente(
-      prisma,
-      contexto(),
-      { confirmado: false },
-      ESPEJO_FALSO,
-    );
-    expect(aviso.resultado).toBe('AVISO_DE_CANCELACION');
-
-    // (4) Y la cancelacion **con algo que ofrecer**, que es RF-2.5 entero: el
-    //     circulo lo cierra la hora que el cliente si eligio, no la que pidio
-    //     primero.
+    // (3) La cancelacion, **con algo que ofrecer**: es RF-2.5 entero, el
+    //     circulo lo cierra la hora que el cliente si eligio y no la que pidio
+    //     primero. Un solo llamado desde A12: el aviso que iba en el medio se
+    //     fue con RF-2.1, porque el cambio ya estaba aceptado y no hay cargo.
     const cancelado = await cancelarTurnoDelCliente(
       prisma,
-      contexto(),
-      { confirmado: true },
+      await contextoDeCancelar(),
+      { confirmado: false },
       ESPEJO_FALSO,
     );
     expect(cancelado.resultado).toBe('CANCELADO');
@@ -340,12 +341,113 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     // Y no nombra la hora que no existia: eso seria prometer las 20:00.
     expect(mensaje).not.toContain('20:00');
 
-    // (5) El si cierra el recorrido.
+    // (4) El si cierra el recorrido.
     const nuevo = await prepararTurno(prisma, contexto(), {
       servicio_id: ids.corte,
       inicio: enFunes(VIERNES, '12:00').toISOString(),
     });
     expect(nuevo.resultado).toBe('ok');
+  });
+
+  prueba('el recorrido del anexo: tres respuestas del cliente y no cuatro (A12)', async () => {
+    // **El Hecho cuando de A12, contado como lo contó el builder.** El anexo de
+    // la 002 mide el recorrido del 2026-11-21 de *"a las 4"* al turno
+    // confirmado: **cuatro** preguntas y cuatro respuestas. El segundo *"si"*
+    // iba a *"¿Te lo cancelo?"*, veinte segundos después del *"si"* a
+    // *"¿Lo querés cambiar por este?"*. Ese es el que se va.
+    //
+    // **Son tres y no dos, y el que queda lo bendice la spec.** El
+    // `CANCELADO` que ofrece el turno nuevo *"el builder lo da por bueno si se
+    // saca el segundo"*: es la mudanza cerrando el círculo y cumple RF-2.4. Y
+    // el resumen antes de tomarlo lo mantiene RF-2.3 con todas las letras.
+    // Juntar esos dos sería otra tarea y otro requisito.
+    const viejo = await darleElDelMartes();
+    const contestaciones: string[] = [];
+
+    // Pregunta 1: "¿Lo querés cambiar por este?"
+    const pedido = await prepararTurno(prisma, contexto(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(VIERNES, '12:00').toISOString(),
+    });
+    expect(pedido.resultado).toBe('YA_TIENE_TURNO');
+    contestaciones.push('si');
+
+    // Lo que antes era la pregunta 2 ya no pregunta: cancela.
+    const cancelado = await cancelarTurnoDelCliente(
+      prisma,
+      await contextoDeCancelar(),
+      { confirmado: false },
+      ESPEJO_FALSO,
+    );
+    expect(cancelado.resultado).toBe('CANCELADO');
+    expect(await turnosActivos()).toBe(0);
+
+    // Pregunta 2 (era la 3): "¿Te preparo el del viernes a las 12:00?"
+    expect(await textoDe(cancelado)).toMatch(/¿Te preparo el .*12:00\?/);
+    contestaciones.push('si');
+
+    const nuevo = await prepararTurno(prisma, contexto(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(VIERNES, '12:00').toISOString(),
+    });
+    expect(nuevo.resultado).toBe('ok');
+
+    // Pregunta 3 (era la 4): el resumen, que RF-2.3 mantiene.
+    contestaciones.push('Confirmar');
+
+    const confirmado = await confirmarTurno(
+      prisma,
+      { ...contexto(), clienteNombre: 'Mateo', propuesta: (await elEstado()).propuesta },
+      ESPEJO_FALSO,
+      CALENDARIO_LIBRE,
+    );
+    expect(confirmado.resultado).toBe('ok');
+
+    expect(contestaciones).toEqual(['si', 'si', 'Confirmar']);
+    expect(await turnosActivos()).toBe(1);
+    const final = await prisma.turno.findFirstOrThrow({
+      where: { clienteId: ids.cliente, estado: 'confirmado' },
+    });
+    expect(final.id).not.toBe(viejo.id);
+  });
+
+  prueba('el mismo recorrido con penalidad conserva su confirmacion y su monto', async () => {
+    // **La otra mitad del Hecho cuando, y la que no se negocia** (RF-2.2). Con
+    // cargo el cliente no confirma una cancelacion: confirma **plata**. Mismo
+    // recorrido, mismo cambio aceptado, y la pregunta sigue ahi con el monto
+    // adelante. Si esto cae, A12 se convirtio en cobrarle sin avisar (RNF-2).
+    const viejo = await darleElDelMartes('10:00'); // a 2 horas: 50 %
+
+    const pedido = await prepararTurno(prisma, contexto(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(VIERNES, '12:00').toISOString(),
+    });
+    expect(pedido.resultado).toBe('YA_TIENE_TURNO');
+    expect((await elEstado()).mudanza?.turnoId).toBe(viejo.id);
+
+    const aviso = await cancelarTurnoDelCliente(
+      prisma,
+      await contextoDeCancelar(),
+      { confirmado: false },
+      ESPEJO_FALSO,
+    );
+    if (aviso.resultado !== 'AVISO_DE_CANCELACION') throw new Error('se esperaba el aviso');
+    expect(aviso.penalidad.monto).toBe(PRECIO * 0.5);
+    expect(await turnosActivos()).toBe(1);
+
+    // Y el monto va **en el texto**, antes de que conteste nada.
+    const texto = await textoDe(aviso);
+    expect(texto).toContain('8.500');
+
+    // Recien con el si se cancela, igual que antes de A12.
+    const cancelado = await cancelarTurnoDelCliente(
+      prisma,
+      await contextoDeCancelar(),
+      { confirmado: true },
+      ESPEJO_FALSO,
+    );
+    expect(cancelado.resultado).toBe('CANCELADO');
+    expect(await turnosActivos()).toBe(0);
   });
 
   prueba('sin pasar por preparar, la cancelacion sigue saliendo pelada (DT3)', async () => {
@@ -364,7 +466,7 @@ describe('la mudanza, de punta a punta (T52f)', () => {
 
     const cancelado = await cancelarTurnoDelCliente(
       prisma,
-      contexto(),
+      await contextoDeCancelar(),
       { confirmado: true },
       ESPEJO_FALSO,
     );
@@ -380,7 +482,7 @@ describe('la mudanza, de punta a punta (T52f)', () => {
 
     const cancelado = await cancelarTurnoDelCliente(
       prisma,
-      contexto(),
+      await contextoDeCancelar(),
       { confirmado: true },
       ESPEJO_FALSO,
     );

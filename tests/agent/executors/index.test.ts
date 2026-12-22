@@ -700,6 +700,44 @@ describe('el turno que ya existe (T38)', () => {
     expect(await prisma.bloqueOcupado.count({ where: { barberiaId: ids.barberia } })).toBe(0);
   });
 
+  prueba('con el cambio ya aceptado, ese mismo false cancela (RF-2.1, A12)', async () => {
+    // **El cableado, que es lo único que este archivo puede probar de A12.**
+    // La regla y sus tres condiciones las prueba `cancelar-turno.test.ts`; lo
+    // que se mira acá es que el despachador le pase la mudanza **del estado**
+    // y no un `null`.
+    //
+    // **Hacía falta un test acá y no era obvio.** El campo es obligatorio, así
+    // que el compilador obliga a poner algo —y `null` compila: con
+    // `mudanza: null` cableado, los 3.151 tests seguían pasando y la
+    // funcionalidad entera desaparecía en producción. El candado del tipo
+    // cuida que nadie se **olvide** del campo, no que nadie lo **anule**.
+    const turno = await agendar();
+
+    const salida = await despachar(
+      'cancelar_turno',
+      { confirmado: false },
+      {
+        estado: {
+          ...contexto().estado,
+          mudanza: {
+            servicioId: ids.corte,
+            inicio: new Date(INICIO_T38.getTime() + 24 * 60 * 60 * 1000),
+            nombreTercero: null,
+            turnoId: turno.id,
+            expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
+          },
+        },
+      },
+    );
+
+    expect(salida.resultado).toBe('CANCELADO');
+    const guardado = await prisma.turno.findUniqueOrThrow({ where: { id: turno.id } });
+    expect(guardado.estado).toBe('cancelado');
+    // Y el mensaje cierra el círculo: cancelar sin preguntar **y** sin ofrecer
+    // nada sería el peor de los dos mundos (el agujero del 2026-11-14).
+    expect(salida.texto).toMatch(/¿Te preparo el /);
+  });
+
   prueba('cancelar_turno sin el confirmado no valida y no toca nada', async () => {
     const turno = await agendar();
 

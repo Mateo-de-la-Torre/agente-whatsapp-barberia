@@ -199,9 +199,14 @@ export const HERRAMIENTAS_POR_NOMBRE = {
     descripcion:
       'El turno que el cliente **ya tiene**, cuando avisa que no va a poder ir, que se ' +
       'le complicó o que se le pasó, y también cuando pide cancelarlo o moverlo. Va en ' +
-      'dos pasos y el primero **no cancela nada**: `confirmado: false` no toca la agenda ' +
-      '—es de solo lectura, igual que `consultar_turno`—, te dice si hay cargo por ' +
-      'cancelar tarde y cuánto es, y **es lo que arma el aviso que el cliente lee**. Ese ' +
+      'dos pasos y el primero **no cancela nada por tu cuenta**: `confirmado: false` no ' +
+      'toca la agenda, te dice si hay cargo por cancelar tarde y cuánto es, y **es lo que ' +
+      'arma el aviso que el cliente lee**. Hay **una** excepción y **la decide el sistema, ' +
+      'no vos**: si el cliente ya aceptó cambiar este turno por otro y cancelarlo no tiene ' +
+      'cargo, ese mismo paso lo cancela y te contesta que ya está, porque pedirle que ' +
+      'confirme de nuevo lo que recién aceptó es la misma decisión partida en dos. **Mandás ' +
+      'lo mismo igual**: lo único que cambia es lo que te contestan, así que leelo antes de ' +
+      'escribirle. Ese ' +
       'aviso se lo decís y esperás el sí antes de cancelar, pero **lo arma ella y no vos**: ' +
       'contestarle a mano *"ahí me fijo"* deja el turno en pie y el cargo sin calcular. ' +
       'El segundo es `confirmado: true`, que es el único que ' +

@@ -724,9 +724,9 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       horario recién ofrecido mata 1 —el único que lo cuida, y es el falso positivo que la regla
       podría crear—.
 
-- [ ] **A12. La confirmación que se saca, y la que no se saca nunca.** Sin penalidad y con el cambio
-      ya aceptado, la confirmación de la cancelación desaparece. Con penalidad **se queda**, con el
-      monto informado antes.
+- [x] **A12. La confirmación que se saca, y la que no se saca nunca.** *(2026-12-22)* Sin penalidad
+      y con el cambio ya aceptado, la confirmación de la cancelación desaparece. Con penalidad **se
+      queda**, con el monto informado antes.
       *Cubre:* **RF-2.1**, **RF-2.2**, **D2** y **RNF-2**. **DT7**: *"ya aceptó el cambio"* no es una
       lectura del modelo, es `Conversacion.mudanza`, que ya existe y ya lo escribe `preparar_turno`.
       Sin `mudanza` viva, la confirmación se queda.
@@ -736,6 +736,63 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
 
 - [ ] **A13. El que se arrepiente después de que se le canceló el viejo.** Se le vuelve a ofrecer ese
       horario **si sigue libre**, y se le dice que se fue si ya no está.
+      **El *Hecho cuando* decía dos y son tres, y es este renglón el que estaba mal.** La tabla del
+      anexo mide cuatro respuestas del cliente; A12 saca la segunda —*"¿Te lo cancelo?"*— y quedan
+      **tres**. Las otras dos las sostiene la spec a propósito: del `CANCELADO` que ofrece el turno
+      nuevo dice *"el builder lo da por bueno **si se saca el segundo**"*, y el resumen antes de
+      tomarlo lo mantiene RF-2.3 con todas las letras. Juntar esas dos no es A12: sería otra tarea
+      y otro requisito. El test de aceptación cuenta las tres y dice de dónde sale cada una.
+
+      **Un `if` en el ejecutor, y lo demás es que los dos lectores miren el mismo dato.** Con
+      `confirmado: false` se calcula la penalidad igual que siempre y **después** se pregunta si el
+      cambio ya estaba aceptado; si lo estaba y no hay cargo, sigue de largo y cancela. Con cargo no
+      sigue nunca: ahí el cliente no confirma una cancelación, confirma **plata**, y esa es la mitad
+      de RNF-2 que el cambio aceptado no vuelve redundante.
+
+      **Las tres condiciones se mudaron a `mudanzaDelTurno` (`state.ts`), y el mutante probó que
+      hacía falta.** Que haya mudanza, que no esté vencida y que apunte a **ese** turno ya vivían en
+      `laMudanzaQueCierra` de `compose.ts`, que decide si el mensaje ofrece el turno nuevo. Dejar una
+      segunda copia en el ejecutor habilitaba el peor de los dos mundos —cancelar sin preguntar **y**
+      no ofrecer nada, que es el agujero del 2026-11-14—. Con una sola función, sacarle la atadura al
+      `turnoId` rompe **un test de cada lado**, y lo mismo el vencimiento.
+
+      **El cuarto mutante sobrevivió, y ese fue el hallazgo.** `ContextoDeCancelacion` exige la
+      `mudanza` —obligatoria y no opcional, para que el compilador no deje que un llamador nuevo se
+      la olvide—, pero `null` compila: con `mudanza: null` cableado a mano en el despachador, los
+      **3.151** tests seguían en verde y la funcionalidad entera desaparecía en producción. El
+      candado del tipo cuida que nadie se *olvide* del campo, no que nadie lo *anule*. De ahí salió
+      el test que faltaba, en `index.test.ts`: el despachador cancela de una con la mudanza puesta
+      en el estado, y el texto sigue ofreciendo el turno nuevo.
+
+      **La descripción de la herramienta se tocó porque A12 la volvió mentira.** Decía que el primer
+      paso *"no toca la agenda —es de solo lectura—"*. Se reescribió cuidando lo que A8 compró con
+      el 96,7 %: la excepción se cuenta como **una decisión del sistema y no suya** —*"mandás lo
+      mismo igual; lo único que cambia es lo que te contestan"*—, porque una excepción que el modelo
+      tuviera que **elegir** le devolvería el miedo a la herramienta que A8 le sacó. Cuatro tests la
+      fijan, uno de ellos prohibiendo que el *"es de solo lectura"* viejo quede al lado del nuevo.
+      **Medido con la descripción nueva, el mismo día (US$ 0,0189, autorizado antes):** el corpus del
+      *"no voy a poder"* dio **100 %, 30 de 30**, contra el **96,7 %** de A11, y los argumentos
+      también **30 de 30**. Cayó incluso `np-otro-dia-mejor`, que era el único que A11 dejó abierto.
+      **No se le atribuye la mejora a este cambio**: es una corrida sola sobre el caso que ya estaba
+      al borde, y la conclusión que sostiene es la que importaba —la descripción nueva **no bajó**
+      lo que A8 compró—. Un dato aparte que la corrida dejó: la latencia **máxima fue 13,2 s** con
+      mediana de 1,4 s, y RNF-1 da 10 s para el ciclo entero; el lote no dice de qué caso es, así
+      que queda anotado y sin diagnosticar.
+
+      **22 tests nuevos** —`cancelar-turno.test.ts` 9, `mudanza.test.ts` 2 y el recorrido completo,
+      `index.test.ts` 1, `tools.test.ts` 4— y **cuatro expectativas viejas que cambiaron a
+      propósito**, todas en `mudanza.test.ts`: los dos recorridos de punta a punta pierden su paso
+      del aviso, y los seis llamados al ejecutor pasan por un contexto que lee la mudanza **de la
+      base** y no de la mano, que es lo que los vuelve prueba de la cadena. **Mutantes:** sacar la
+      excepción de RF-2.2 mata 2 —y son justo los del cargo—; desatar la mudanza del `turnoId` mata
+      2, uno por lector; sacarle el vencimiento, 2 iguales; y el cableado del despachador, 1 —el que
+      no existía—.
+
+      **Lo que sigue en pie sin tocarse:** el turno que arrancó mientras el cliente decía que sí no
+      se cancela ni por el camino corto —la guarda es del dominio y el atajo le pasa por adentro—,
+      el borrado del evento del calendario se encola igual, y una cancelación que no es mudanza
+      sigue pidiendo su confirmación (D2: *"no se saca en general"*).
+
       *Cubre:* **RF-2.6** y **D9**.
       *Hecho cuando:* nunca se da por recuperado sin mirar la agenda, con un test donde el horario lo
       tomó otro en el medio. Vale recordar que lo puede haber tomado **Fresha**, que escribe en el

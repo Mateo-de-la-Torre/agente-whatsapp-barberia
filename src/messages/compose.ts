@@ -16,7 +16,7 @@ import type {
 } from '../agent/executors/buscar-disponibilidad';
 import type { TramoVigente } from '../domain/availability';
 import type { Franja } from '../domain/franja';
-import type { MudanzaPendiente } from '../conversation/state';
+import { mudanzaDelTurno, type MudanzaPendiente } from '../conversation/state';
 import type { SalidaCancelarTurno } from '../agent/executors/cancelar-turno';
 import type { SalidaConfirmarTurno } from '../agent/executors/confirmar-turno';
 import type { SalidaConsultarTurno } from '../agent/executors/consultar-turno';
@@ -61,7 +61,10 @@ export interface ContextoDelTexto {
    * Viene del estado leído **antes** de este ciclo, por el mismo camino y el
    * mismo motivo que `yaHuboOferta`: el despachador la tiene en la mano y el
    * ejecutor de cancelar no conoce la conversación —su contexto es el de
-   * `consultar_turno`, que no lleva `conversacionId`—.
+   * `consultar_turno`, que no lleva `conversacionId`—. Desde A12 el ejecutor
+   * la recibe también a él, por el mismo camino y para la otra mitad de la
+   * misma decisión: acá define si el mensaje **ofrece** el turno nuevo y allá
+   * si la confirmación se saca (RF-2.1).
    */
   mudanza?: MudanzaPendiente | null;
   /** `Barberia.zonaHoraria`: el día se cuenta en la zona del barbero, no en UTC. */
@@ -862,10 +865,11 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
  * cuál es pedirle al cliente que se acuerde de lo que el sistema sí sabe.
  */
 function laMudanzaQueCierra(contexto: ContextoDelTexto, turnoCancelado: string): string | null {
-  const mudanza = contexto.mudanza ?? null;
+  // Las tres condiciones viven en `mudanzaDelTurno` y no acá desde A12: el
+  // ejecutor de cancelar las lee para la misma decisión y dos copias se
+  // desincronizan solas.
+  const mudanza = mudanzaDelTurno(contexto.mudanza, turnoCancelado, contexto.ahora);
   if (mudanza === null) return null;
-  if (mudanza.turnoId !== turnoCancelado) return null;
-  if (mudanza.expiraEn.getTime() <= contexto.ahora.getTime()) return null;
 
   const local = aLocal(mudanza.inicio, contexto.zonaHoraria);
 

@@ -219,7 +219,17 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         if (!leido.success) return invalidos();
 
         return componer(
-          await cancelarTurnoDelCliente(db, sobreSuTurno, leido.data, puertos.espejo),
+          // La mudanza además del turno: desde A12 este ejecutor decide con
+          // ella si la confirmación se saca (RF-2.1), por el mismo camino y
+          // desde el mismo estado leído con el que el compositor decide si el
+          // mensaje ofrece el turno nuevo. Las dos mitades de un cambio miran
+          // el mismo dato o se contradicen.
+          await cancelarTurnoDelCliente(
+            db,
+            { ...sobreSuTurno, mudanza: contexto.estado.mudanza },
+            leido.data,
+            puertos.espejo,
+          ),
           paraElTexto,
         );
       }

@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { cancelarTurno } from '../../domain/booking';
 import { calcularPenalidad, type Penalidad } from '../../domain/policy';
+import { mudanzaDelTurno, type MudanzaPendiente } from '../../conversation/state';
 import type { PuertosDelEspejo } from './espejo';
 import {
   turnoQueViene,
@@ -51,6 +52,20 @@ export type SalidaCancelarTurno =
   /** Arrancó entre que se leyó y se iba a cancelar. No se cancela lo que ya pasó. */
   | { resultado: 'TURNO_YA_PASO' };
 
+/**
+ * Lo mismo que `consultar_turno` más el cambio ya aceptado (A12).
+ *
+ * **La mudanza es obligatoria y no opcional a propósito.** Es el único dato
+ * que decide si la confirmación se saca, así que un `?` dejaría que un llamador
+ * nuevo se la olvide y se quede en silencio con la conducta vieja. Con el campo
+ * exigido, el compilador obliga a contestar la pregunta —aunque la respuesta
+ * sea `null`—, que es el mismo candado de `LO_QUE_MUESTRA` en `fidelidad.ts`.
+ */
+export interface ContextoDeCancelacion extends ContextoConsultarTurno {
+  /** El cambio que el cliente ya aceptó, leído del estado por el despachador. */
+  mudanza: MudanzaPendiente | null;
+}
+
 export interface ArgumentosCancelarTurno {
   /** `false` para avisar el cargo, `true` para cancelar de verdad. */
   confirmado: boolean;
@@ -63,7 +78,7 @@ export interface ArgumentosCancelarTurno {
  */
 export async function cancelarTurnoDelCliente(
   db: BaseDeCancelacion,
-  contexto: ContextoConsultarTurno,
+  contexto: ContextoDeCancelacion,
   argumentos: ArgumentosCancelarTurno,
   puertos: PuertosDelEspejo,
 ): Promise<SalidaCancelarTurno> {
@@ -75,18 +90,38 @@ export async function cancelarTurnoDelCliente(
   const { negocio, turno } = leido;
 
   if (!argumentos.confirmado) {
-    return {
-      resultado: 'AVISO_DE_CANCELACION',
-      turno,
-      penalidad: calcularPenalidad({
-        inicio: turno.inicio,
-        ahora: contexto.ahora,
-        // `Turno.precio`: lo que el cliente aceptó, no lo que el servicio vale
-        // hoy. Lo pone así `turnoQueViene` (ver `TurnoActivo.servicio`).
-        precio: turno.servicio.precio,
-        politica: negocio.politica,
-      }),
-    };
+    const penalidad = calcularPenalidad({
+      inicio: turno.inicio,
+      ahora: contexto.ahora,
+      // `Turno.precio`: lo que el cliente aceptó, no lo que el servicio vale
+      // hoy. Lo pone así `turnoQueViene` (ver `TurnoActivo.servicio`).
+      precio: turno.servicio.precio,
+      politica: negocio.politica,
+    });
+
+    // **RF-2.1: la confirmación que se saca** (A12, D2, DT7). Con el cambio ya
+    // aceptado y sin cargo, este paso sigue de largo y cancela: volver a
+    // preguntarle si cancela el viejo es la misma decisión partida en dos, y el
+    // 2026-11-21 fue el segundo de los cuatro *"si"* que el cliente tuvo que
+    // escribir.
+    //
+    // **Y RF-2.2 es la mitad que no se negocia:** con cargo la confirmación se
+    // queda, porque ahí el cliente no confirma una cancelación sino **plata**.
+    // Las confirmaciones de la 001 existen por dos motivos —no perder un turno
+    // por error y no cobrarle sin avisar— y el cambio aceptado solo vuelve
+    // redundante el primero (RNF-2).
+    //
+    // *"Ya lo aceptó"* no se infiere del texto: es `mudanza`, que escribe
+    // `preparar_turno` cuando el cliente pide otro horario teniendo uno (DT7).
+    // Y tiene que apuntar a **este** turno: lo que autorizó fue soltar ese, no
+    // cualquiera que tenga por delante.
+    const yaLoAcepto =
+      !penalidad.hayPenalidad &&
+      mudanzaDelTurno(contexto.mudanza, turno.id, contexto.ahora) !== null;
+
+    if (!yaLoAcepto) {
+      return { resultado: 'AVISO_DE_CANCELACION', turno, penalidad };
+    }
   }
 
   // Acá se escribe. Va el `id` del turno que se le mostró y no "el más

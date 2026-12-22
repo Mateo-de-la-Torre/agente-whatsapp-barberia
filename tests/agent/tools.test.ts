@@ -611,6 +611,48 @@ describe('cancelar_turno: el segundo paso, cuando el cargo ya se avisó (T51e)',
   });
 });
 
+/**
+ * **La excepción de A12, que la descripción tenía que contar o quedaba mintiendo.**
+ *
+ * Hasta el 2026-12-22 decía que el primer paso *"no toca la agenda —es de solo
+ * lectura—"*, y con RF-2.1 eso dejó de ser cierto en un caso: con el cambio ya
+ * aceptado y sin cargo, `confirmado: false` cancela. La descripción es **el**
+ * contrato de la herramienta (T32), así que una afirmación falsa ahí es peor
+ * que en cualquier otro lado.
+ *
+ * **Y había que contarlo sin romper lo que A8 arregló.** El 96,7 % de A7 salió
+ * de sacarle al modelo el miedo a una herramienta que suena a borrar, y el
+ * renglon que se lo saca es justo ese. Por eso la excepción se escribe como lo
+ * que es —**una decisión del sistema y no suya**—: el modelo manda lo mismo
+ * igual, lo único que cambia es qué le contestan. Si tuviera que elegir,
+ * volvería a tener miedo.
+ */
+describe('cancelar_turno: el primer paso que a veces sí cancela (RF-2.1, A12)', () => {
+  const cancelar = HERRAMIENTAS_POR_NOMBRE.cancelar_turno.descripcion;
+
+  it('cuenta la excepción, con sus dos condiciones', () => {
+    expect(cancelar).toMatch(/ya aceptó|ya te dijo que sí|cambio.*aceptad/i);
+    expect(cancelar).toMatch(/sin cargo|no tiene cargo/i);
+  });
+
+  it('y dice que la decide el sistema, no el modelo', () => {
+    // Lo que protege el 96,7 %: una excepción que el modelo tuviera que
+    // **elegir** le devolvería la decisión riesgosa que A8 le sacó.
+    expect(cancelar).toMatch(/lo decide el sistema|decide el sistema|no vos/i);
+  });
+
+  it('deja claro que no cambia lo que manda, sino lo que le contestan', () => {
+    expect(cancelar).toMatch(/mandás lo mismo|lo mismo igual|cambia .*respuesta/i);
+  });
+
+  it('y sigue sin prometer que el primer paso nunca escribe', () => {
+    // El mutante obvio de esta tarea: dejar el *"es de solo lectura"* de antes
+    // al lado de la excepción. Las dos frases juntas se contradicen, y el
+    // modelo se queda con la que lee primero.
+    expect(cancelar).not.toMatch(/es de solo lectura/i);
+  });
+});
+
 describe('derivar_a_humano: lo que se acepta antes de ejecutar', () => {
   const { argumentos, descripcion } = HERRAMIENTAS_POR_NOMBRE.derivar_a_humano;
 

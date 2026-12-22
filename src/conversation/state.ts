@@ -115,6 +115,33 @@ export interface EstadoConversacion {
 }
 
 /**
+ * La mudanza viva que toca **ese** turno, o `null` (T52f, A12).
+ *
+ * Son tres condiciones y las tres importan: que haya una, que no esté vencida
+ * —lo de anoche no autoriza lo de esta mañana, igual que la propuesta— y que
+ * apunte al turno que se está mirando, que es lo que ata las dos mitades del
+ * cambio.
+ *
+ * **Vive acá porque la leen dos lugares y una copia se desincroniza sola.** El
+ * texto de `CANCELADO` la usa para decidir si ofrece el turno nuevo, y desde
+ * A12 el ejecutor la usa para decidir si saca la confirmación (RF-2.1). Si una
+ * de las dos se quedara atrás, el resultado sería el peor de los dos mundos:
+ * cancelar sin preguntar **y** no ofrecer nada, que es exactamente el agujero
+ * del 2026-11-14.
+ */
+export function mudanzaDelTurno(
+  mudanza: MudanzaPendiente | null | undefined,
+  turnoId: string,
+  ahora: Date,
+): MudanzaPendiente | null {
+  if (mudanza === null || mudanza === undefined) return null;
+  if (mudanza.turnoId !== turnoId) return null;
+  if (mudanza.expiraEn.getTime() <= ahora.getTime()) return null;
+
+  return mudanza;
+}
+
+/**
  * Lo que se borra cuando arranca una sesión nueva. Un contador que llegó a su
  * tope y no se limpia nunca deja al cliente sin poder recuperarse, una
  * propuesta de hace dos días no se puede confirmar, y una mudanza de anoche
