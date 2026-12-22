@@ -461,12 +461,57 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       La lectura del barbero sobre los tres ejemplos del camino infeliz es **A27**; hasta entonces el
       prompt dice textualmente que no los escribió él.
 
-- [ ] **A8. El aviso llega a cancelar y no a consultar.** Lo que A7 haya medido, arreglado — y el
-      arreglo **no puede ser solo un renglón nuevo del prompt sin medirlo** (RNF-3: esta familia lleva
-      cuatro redacciones que no prendieron).
+- [x] **A8. El aviso llega a cancelar y no a consultar.** Hecha el **2026-12-21**.
       *Cubre:* **RF-1.1**.
       *Hecho cuando:* el corpus de A7 vuelve a correr y el mapeo mejora, con el número antes y
-      después.
+      después. ✔
+
+      **El número: 6,7 % → 80 %.** De **2 de 30** a **24 de 30**, mismo corpus
+      (`npm run simular -- --lote --corpus no-voy-a-poder --claude`) y mismo modelo. Y **sin
+      regresión**: el corpus de mapeo dio **100 %, 34 de 34 medidos**, con los tres casos que
+      esperan `consultar_turno` en verde —era el riesgo real de la tarea, porque el arreglo le
+      pone un límite a esa herramienta—. Cuatro casos no se midieron por timeout y no cuentan
+      como fallas; ninguno es de los que esta tarea toca.
+
+      **Las dos causas, y ninguna era falta de ejemplos.** A7 dejó el diagnóstico y acá se
+      confirma: **(1)** `cancelar_turno` se anunciaba con *"Cancela"* de primer verbo, y el que
+      escribe *"no voy a poder ir"* **no pidió que le cancelen nada** —nadie elige una
+      herramienta que dice borrar algo que no le pidieron—; encima era **falsa** sobre su propio
+      primer paso, porque `confirmado: false` no escribe una sola fila. **(2)** *"eso se lo decís
+      y esperás el sí"* se leía como *preguntá primero, llamá después*, y por eso las que no
+      llamaban nada escribían el aviso **a mano**. Tres ediciones: el disparador y el *"no cancela
+      nada"* en `cancelar_turno`, el límite *"avisar no es preguntar"* en `consultar_turno`, y un
+      bullet en `COMO_TRABAJAS`. **No se agregó un séptimo ejemplo**, y hay un test que lo fija:
+      `np-me-colgue` **es** el ejemplo que el prompt lleva desde R23 y falló con él a la vista.
+
+      **Una regla del archivo que me comí, y la dejo anotada porque cuesta cuatro tests
+      descubrirla.** El prompt **no nombra ninguna de las ocho herramientas ni sus argumentos**
+      (T32, T33): el contrato vive en la descripción y una segunda copia se desactualiza sola. La
+      primera versión del bullet decía `cancelar_turno` y `confirmado: false`; ahora describe la
+      conducta —*"arranca el camino de cancelar, cuyo primer paso no cancela nada"*—. También se
+      comía, sin querer, el *"se me complicó"* que es el texto del error de `orchestrator.ts` y
+      tiene su propio test. **Y RF-5.2 quedó intacta**: el cargo se sigue avisando y el sí se
+      sigue esperando; lo único que se movió es **quién redacta ese aviso**.
+
+      **Los 6 que siguen fallando, y al menos tres no son de A8.** Cinco eligieron
+      `ninguna_funcion` y uno `consultar_turno`. Pero `np-estoy-en-el-trabajo` contestó
+      *"¿Querés que te busque turno para más tarde o para otro día?"*, `np-otro-dia-mejor`
+      *"¿Qué día te queda mejor?"* y `np-mas-tarde-se-puede` pidió un horario nuevo: los tres
+      están yendo a **mover**, que es la salida que **todavía no existe** —es A9—. No son errores
+      de mapeo: son el techo de lo que A8 podía mover sola. Los otros tres —*"no puedo"*,
+      *"se me complico"*, *"mil disculpas…"*— son mensajes cortos donde el modelo repreguntó, que
+      es lo que **A11** trata.
+
+      **Gasto:** US$ 0,0177 (30 casos, 176.904 de entrada / 4.750 de salida, mediana 1,2 s) +
+      US$ 0,0202 (38 casos, 201.738 / 7.943, mediana 1,9 s) = **US$ 0,0379**, autorizado antes de
+      correr (RNF-5).
+
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test`
+      → **3.092 pasados en 85 archivos** (eran 3.077; +15) · `typecheck`, `lint`, `build` y
+      `format:check` en verde. **Mutantes:** borrar el bullet del prompt mata los 7 tests nuevos de
+      `systemPrompt.test.ts`; devolverle a `cancelar_turno` el *"Cancela"* de primer verbo mata
+      exactamente los 2 que fijan el disparador y el verbo. Los dos restituidos con python, sin
+      `git checkout`.
 
 - [ ] **A9. La segunda puerta: cancelar o mover, en un solo mensaje.**
       `cancelar_turno(confirmado: false)` ya devuelve `AVISO_DE_CANCELACION` con la penalidad

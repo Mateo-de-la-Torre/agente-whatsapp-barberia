@@ -1624,6 +1624,95 @@ describe('el prompt partido: estático y dinámico (R22)', () => {
  * trámite (RF-1.3), los emojis (RF-1.4, D11) y las preguntas sin fórmula
  * (RF-1.5).
  */
+/**
+ * El aviso de que no va a poder ir no es una consulta (RF-1.1, A8).
+ *
+ * **La regla va en el prompt y no solo en la descripción de la herramienta**, y
+ * eso está medido en este repo: el prompt pesa más. Igual entran las dos, que
+ * es lo que `tools.test.ts` prueba del otro lado, porque las dos causas de A7
+ * viven en lugares distintos —una en cómo se anuncia `cancelar_turno`, otra en
+ * quién escribe el aviso—.
+ *
+ * **Lo que esta regla NO hace es agregar otro ejemplo.** El ejemplo de
+ * *"uy me re colgué, no llego hoy"* ya está en `COMO_SUENA` desde R23 y el caso
+ * idéntico del corpus de A7 **falló con ese ejemplo a la vista**. Lo que
+ * faltaba no era un ejemplo más de cómo suena: era decir **a qué herramienta
+ * va**, que es otra cosa y va en otro bloque.
+ */
+describe('avisar que no llega no es preguntar qué turno tiene (RF-1.1, A8)', () => {
+  function reglaDelAviso(): string {
+    const bullets = promptDeFunes().split('\n- ');
+    const encontrado = bullets.filter((bullet) => /no va a poder ir/i.test(bullet));
+
+    expect(encontrado, 'el bullet del aviso').toHaveLength(1);
+
+    return encontrado[0] ?? '';
+  }
+
+  it('la regla está, y es un solo bullet', () => {
+    expect(reglaDelAviso()).not.toBe('');
+  });
+
+  it('nombra las formas con las que el cliente lo dice', () => {
+    // Salen del corpus de A7, que las sacó de RF-1.1 y del recorrido medido.
+    const regla = reglaDelAviso();
+
+    expect(regla).toMatch(/no llego/i);
+    expect(regla).toMatch(/me surgi|enfermo|imposible/i);
+  });
+
+  it('dice que no es una pregunta sobre el turno, y por qué', () => {
+    // El *por qué* es lo que hace que la regla gane contra la costumbre: el
+    // cliente **ya sabe** qué turno tiene, así que recitárselo no le mueve nada.
+    const regla = reglaDelAviso();
+
+    expect(regla).toMatch(/ya sabe/i);
+    expect(regla).toMatch(/recit|repetirle|leérselo|no le sirve/i);
+  });
+
+  it('manda al camino de cancelar, y a su primer paso', () => {
+    const regla = reglaDelAviso();
+
+    expect(regla).toMatch(/camino de cancelar/i);
+    expect(regla).toMatch(/primer paso/i);
+  });
+
+  it('pero sin nombrar la herramienta ni su argumento, que es la regla del archivo', () => {
+    // Me lo comí al escribir esta regla y cuatro tests me lo cobraron: el
+    // contrato de cada herramienta vive en **su descripción** (T32, T33), y una
+    // segunda copia acá se desactualiza sola el día que la firma cambie —RF-7
+    // va a tocar justo esta—. La conducta se describe; el contrato no se pega.
+    const regla = reglaDelAviso();
+
+    for (const nombre of NOMBRES_DE_HERRAMIENTAS) {
+      expect(regla, nombre).not.toContain(nombre);
+    }
+    expect(regla).not.toMatch(/confirmado/i);
+  });
+
+  it('y aclara que ese paso no cancela nada: es lo que saca el miedo', () => {
+    // La causa medida: el cliente no pidió que le cancelen, así que el modelo
+    // esquiva una herramienta que suena a borrar. Si el prompt dice que el
+    // primer paso no borra, deja de ser una decisión arriesgada.
+    expect(reglaDelAviso()).toMatch(/no cancela nada|no borra nada|no toca la agenda/i);
+  });
+
+  it('y que el aviso lo arma la herramienta y no él', () => {
+    // Lo que produce los `ninguna_funcion` con el texto correcto: el modelo
+    // hace el primer paso a mano y el turno queda en pie.
+    expect(reglaDelAviso()).toMatch(/no se lo contestes a mano|no lo escribas vos|lo arma/i);
+  });
+
+  it('no se agregó un ejemplo más: el que ya estaba sigue siendo uno solo', () => {
+    // `np-me-colgue` del corpus de A7 **es** este ejemplo, y falló igual. Si
+    // alguien más adelante quiere arreglar esto con otro ejemplo, que primero
+    // explique por qué el séptimo va a prender donde el sexto no prendió.
+    const prompt = promptDeFunes();
+
+    expect(prompt.match(/me re colgué/g) ?? []).toHaveLength(1);
+  });
+});
+
 describe('la persona del mostrador (R23, RF-1.1)', () => {
   const prompt = promptDeFunes();
 

@@ -188,15 +188,23 @@ export const HERRAMIENTAS_POR_NOMBRE = {
   consultar_turno: {
     descripcion:
       'El turno que el cliente tiene reservado, si tiene alguno. No lleva argumentos: ' +
-      'devuelve el turno activo de quien está escribiendo.',
+      'devuelve el turno activo de quien está escribiendo. Es para cuando pregunta ' +
+      '**qué turno tiene** —cuándo era, a qué hora, de qué servicio—. **Avisar que no va ' +
+      'a poder ir no es preguntar**: ahí ya sabe cuál tiene, y recitárselo no le resuelve ' +
+      'nada. Eso es `cancelar_turno`.',
     argumentos: z.object({}),
   },
 
   cancelar_turno: {
     descripcion:
-      'Cancela el turno del cliente, en dos pasos. El primero es `confirmado: false`: no ' +
-      'cancela nada, te dice si hay cargo por cancelar tarde y cuánto es, y eso se lo ' +
-      'decís y esperás el sí. El segundo es `confirmado: true`, que es el único que ' +
+      'El turno que el cliente **ya tiene**, cuando avisa que no va a poder ir, que se ' +
+      'le complicó o que se le pasó, y también cuando pide cancelarlo o moverlo. Va en ' +
+      'dos pasos y el primero **no cancela nada**: `confirmado: false` no toca la agenda ' +
+      '—es de solo lectura, igual que `consultar_turno`—, te dice si hay cargo por ' +
+      'cancelar tarde y cuánto es, y **es lo que arma el aviso que el cliente lee**. Ese ' +
+      'aviso se lo decís y esperás el sí antes de cancelar, pero **lo arma ella y no vos**: ' +
+      'contestarle a mano *"ahí me fijo"* deja el turno en pie y el cargo sin calcular. ' +
+      'El segundo es `confirmado: true`, que es el único que ' +
       'cancela de verdad. **Fijate en qué paso estás antes de llamarla:** si el cargo ya ' +
       'se lo avisaste —está dicho en la conversación— y él te contestó que sí, el primer ' +
       'paso ya pasó y va `true` derecho. Mandar `false` de nuevo ahí no cancela nada y le ' +

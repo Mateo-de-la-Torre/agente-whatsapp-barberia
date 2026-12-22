@@ -236,6 +236,80 @@ describe('registrar_nombre: cuando no hay que llamarla (A6)', () => {
   });
 });
 
+/**
+ * Por qué el aviso de que no va a poder ir se iba a `consultar_turno` (RF-1.1, A8).
+ *
+ * **Está medido, y el número es feo:** de las 30 redacciones de A7, **2**
+ * llegaron a `cancelar_turno`. Las otras 28 se fueron casi todas a
+ * `consultar_turno`, y unas pocas a ninguna función.
+ *
+ * El motivo no es que el modelo no entienda: las que no llamaron nada
+ * contestaron *"Uy, lo siento. ¿Querés cancelar el turno o preferís moverlo a
+ * otro día?"*, que es RF-1.2 escrito a mano. Entiende perfecto. Lo que falla es
+ * **a qué herramienta lo manda eso**, y acá hay dos causas que se suman:
+ *
+ * 1. **`cancelar_turno` se anunciaba como destructiva.** Su primer verbo era
+ *    *"Cancela"*, y el cliente que escribe *"no voy a poder ir"* **no pidió que
+ *    le cancelen nada**: avisó. Nadie agarra una herramienta que dice borrar
+ *    algo que no le pidieron. Y era **falso** sobre su propio primer paso:
+ *    `confirmado: false` no escribe una sola fila (`cancelar-turno.ts:79`), es
+ *    tan de solo lectura como `consultar_turno`. La descripción le vendía al
+ *    modelo un riesgo que no existía.
+ * 2. **Decía que el aviso lo da el modelo.** *"eso se lo decís y esperás el
+ *    sí"* se lee como *preguntá primero, llamá después*, y por eso las de
+ *    `ninguna_funcion` escriben la pregunta a mano. El aviso **lo arma la
+ *    herramienta** con `false`, y eso no estaba dicho en ningún lado.
+ *
+ * Lo que queda descartado por medición: **otro ejemplo en el prompt**. El caso
+ * `np-me-colgue` del corpus es, palabra por palabra, el ejemplo que el propio
+ * system prompt lleva desde R23 —`systemPrompt.ts:293`— y **falló igual**. El
+ * modelo lo lee en cada llamada; un séptimo ejemplo no mueve esto.
+ */
+describe('el aviso de que no va a poder ir llega a cancelar (RF-1.1, A8)', () => {
+  const cancelar = HERRAMIENTAS_POR_NOMBRE.cancelar_turno.descripcion;
+  const consultar = HERRAMIENTAS_POR_NOMBRE.consultar_turno.descripcion;
+
+  it('cancelar_turno nombra el disparador: que avise que no va a poder ir', () => {
+    // Lo que no estaba. La descripción describía el **efecto** y nunca el
+    // mensaje que la tiene que llamar.
+    expect(cancelar).toMatch(/no va a poder|se le complic|no llega/i);
+  });
+
+  it('y ya no se anuncia como destructiva en el primer verbo', () => {
+    // La causa número uno. No es cosmética: es lo primero que el modelo lee de
+    // esta herramienta cuando compara contra `consultar_turno`, que se anuncia
+    // barata y de solo lectura.
+    expect(cancelar).not.toMatch(/^Cancela\b/);
+  });
+
+  it('dice que el primer paso no escribe nada, que es lo que la vuelve segura', () => {
+    expect(cancelar).toMatch(/no cancela nada|no toca la agenda|solo lectura/i);
+  });
+
+  it('y que el aviso lo arma ella, no el modelo a mano', () => {
+    // La causa número dos, que es la que produce los `ninguna_funcion` con el
+    // texto correcto.
+    expect(cancelar).toMatch(/no (lo )?escribís vos|lo arma|no se lo contest/i);
+  });
+
+  it('consultar_turno marca el límite: avisar no es preguntar', () => {
+    expect(consultar).toMatch(/no es (una )?(pregunta|consulta)|avisar.*no es/i);
+  });
+
+  it('y manda a la otra, para que el modelo tenga a dónde ir', () => {
+    // Un límite sin destino deja al modelo sin función, que es el otro modo de
+    // falla medido en A7.
+    expect(consultar).toMatch(/cancelar_turno/);
+  });
+
+  it('las dos siguen diciendo que no llevan argumentos', () => {
+    // RF-7 va a tocar esto y conviene que se note: hoy el turno sale de la
+    // conversación y no de un id que el modelo elija.
+    expect(consultar).toMatch(/no lleva argumentos/i);
+    expect(HERRAMIENTAS_POR_NOMBRE.consultar_turno.argumentos.parse({})).toEqual({});
+  });
+});
+
 describe('registrar_nombre: lo que se acepta antes de ejecutar', () => {
   const { argumentos } = HERRAMIENTAS_POR_NOMBRE.registrar_nombre;
 
