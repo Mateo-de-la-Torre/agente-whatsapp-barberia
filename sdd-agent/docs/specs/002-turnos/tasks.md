@@ -420,6 +420,42 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       `SLOT_NO_VALIDO` —lo que el código hace hoy— o si se parte en dos. Queda como **la primera cosa
       que A8 tiene que mirar**, con el número y la cita del juez ya en la mano.
 
+      **Resuelto el 2026-12-21, antes de A8 y sin gastar un token.** El fixture se **mudó** a
+      `SLOT_NO_VALIDO` y no se partió en dos: partirlo significaba dejar viva una sexta situación
+      que mide un mensaje que el sistema ya no puede mandar, y además inventarle un recorrido —la
+      sexta saldría del mismo instante que la quinta—, que es justo lo que RF-6.4 prohibe al pedir
+      *lo medido*. Los tres horarios que el molde nuevo ofrece tampoco se eligieron: son los que el
+      propio Anexo 2 midió a las `19:32:06` con `hora_preferida: "20:00"`, que es la misma
+      preferencia con la que `elHorarioQueNoExiste` los pide. El molde pasó a decir *"Ese horario no
+      lo tengo. Lo que tengo: el viernes 17:20, 18:00 y 18:40"*, o sea exactamente lo que el juez
+      reclamó cuatro veces.
+
+      **La línea base no se volvió a medir, y eso es a propósito.** Rehacerla es una corrida paga
+      (RNF-5) y nadie la pidió. Lo que se hizo en su lugar es declarar la divergencia: el registro
+      `hora-que-no-existe-molde` queda con el texto viejo y con los puntajes que un juez le dio **a
+      ese texto**, y el test que lo ata ahora exige lo contrario —que el registro **no** sea el molde
+      de hoy y que sea, palabra por palabra, el `textoQueLeyo` del recorrido—. Así no se le puede
+      reescribir el `texto` a mano dejándole puntajes que nadie midió sobre él. **Consecuencia para
+      A8:** del lado del molde, la vara de esa situación está vacía hasta que alguien pague una
+      corrida con `--linea-base`; la vara del lado del modelo no se toca, porque D15 la saca del
+      control de la propia corrida.
+
+      **Y el agujero de fondo, que era el más caro, quedó tapado.** La deriva fue silenciosa porque
+      nada ataba la `salida` que el fixture fija **a mano** con la que el ejecutor devuelve de
+      verdad; R2 había anotado que el test de reproducción iba a avisar y no avisó. Ahora hay dos
+      guardias: `tests/agent/executors/preparar-turno.test.ts` compara el `resultado` del corpus
+      contra el del ejecutor corriendo contra Postgres —mutante: desactivar la rama de A2 en
+      `preparar-turno.ts:522` lo pone rojo con *"expected YA_TIENE_TURNO to be SLOT_NO_VALIDO"*—, y
+      el campo nuevo `moldeMudado` **invierte** la reproducción en vez de aflojarla, así que un
+      revert del orden de A2 vuelve a poner el corpus en rojo. Sin eso, la próxima mudanza —la de
+      RF-7— se habría despegado igual.
+
+      *Verificación:* `npx vitest run tests/prisma/schema.test.ts` → **78, sin tocar** · `npm test` →
+      **3.077 pasados en 85 archivos** (+10: nueve del corpus y uno del ejecutor) · typecheck, lint,
+      build y format:check, los cuatro en verde. El único rojo de la corrida intermedia fue
+      `fidelidad.falsos-positivos.test.ts`, que es **el aviso de la línea base andando** y no un
+      daño: ese test existe exactamente para decir que un molde cambió de texto.
+
       ## Lo que sigue afuera
 
       La lectura del barbero sobre los tres ejemplos del camino infeliz es **A27**; hasta entonces el

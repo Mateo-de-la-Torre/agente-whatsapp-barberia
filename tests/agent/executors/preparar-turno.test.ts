@@ -9,6 +9,7 @@ import {
   type ArgumentosPrepararTurno,
 } from '../../../src/agent/executors/preparar-turno';
 import { aUtc } from '../../../src/domain/time';
+import { moldeDeHoy, SITUACIONES } from '../../../src/eval/situaciones';
 
 /**
  * `preparar_turno` (T37): deja el turno listo para confirmar y **no agenda
@@ -931,6 +932,27 @@ describe('la hora que no existe le gana al turno vigente (RF-5.1, A2)', () => {
     expect(salida.resultado).toBe('SLOT_NO_VALIDO');
     if (salida.resultado !== 'SLOT_NO_VALIDO') return;
     expect(salida.porque).toBe('fuera_de_la_grilla');
+  });
+
+  prueba('y el corpus del juez fija lo mismo, que es por donde se despegó', async () => {
+    // El agujero que obligó a la mudanza del 2026-12-21: `situaciones.ts` fija
+    // la salida **a mano** y `moldeDeHoy` compone sobre ella, así que cuando A2
+    // cambió el orden el corpus siguió midiendo el mensaje viejo durante tres
+    // días sin que un solo test se pusiera rojo —R2 había anotado que se iba a
+    // poner—. Acá es donde se entera, porque acá corre el ejecutor de verdad.
+    //
+    // Se comparan los **resultados** y no los textos: la agenda de este fixture
+    // no es la del piloto —acá el último del martes es 19:20—, así que los
+    // horarios que se ofrecen son otros. Lo que tiene que coincidir es por qué
+    // rama sale, que es justamente lo que se desincronizó.
+    const delCorpus = SITUACIONES.find((s) => s.id === 'hora-que-no-existe');
+    if (delCorpus === undefined) throw new Error('el corpus perdió `hora-que-no-existe`');
+
+    await darleUnTurno();
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '20:00') });
+
+    expect(moldeDeHoy(delCorpus).resultado).toBe(salida.resultado);
   });
 
   prueba('la pausa del mediodía también, teniendo turno', async () => {

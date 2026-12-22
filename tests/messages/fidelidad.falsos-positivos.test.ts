@@ -510,9 +510,23 @@ describe('la tasa sobre el corpus de R2: texto que un cliente leyó (RF-6.4)', (
  * CLI aprobaba todo, así que era tautológico. Esto es lo que lo vuelve un dato,
  * y de paso ata el archivo a los moldes de hoy: si un texto del molde cambiara,
  * la línea base dejaría de ser comparable y este test lo dice.
+ *
+ * **Y lo dijo.** El 2026-12-21, al mudar `hora-que-no-existe` al SLOT_NO_VALIDO
+ * que A2 produce desde el 2026-12-18, este test se puso rojo —fue el único de
+ * los 3.077—. Es el aviso andando y no un daño: ese registro guarda el texto
+ * viejo y los puntajes que un juez le dio **a ese texto**, así que para el caso
+ * mudado la línea base **ya no es comparable**, y decirlo es más honesto que
+ * reescribirle el `texto` dejándole los puntajes de otro mensaje. Volver a
+ * medirla cuesta una corrida con `--claude` y no se paga sin que el builder la
+ * pida (RNF-5), así que lo que se exige acá cambia de signo: que el registro
+ * siga siendo **exactamente** el texto histórico, para que no se pueda tocar a
+ * mano y quede pareciendo medido.
+ *
+ * El guardia de fidelidad, en cambio, se les sigue pidiendo a los cinco: eso no
+ * depende de ninguna medición pagada.
  */
 describe('la línea base de R6, con el guardia de verdad', () => {
-  it('los cinco registros guardados son el molde de hoy, y el guardia los aprueba', async () => {
+  it('los registros guardados son el molde de hoy, salvo el que se mudó', async () => {
     const crudo = await readFile(resolve(RUTA_DE_LA_LINEA_BASE), 'utf8');
     const registros = z.array(esquemaDelRegistro).parse(JSON.parse(crudo));
 
@@ -522,13 +536,34 @@ describe('la línea base de R6, con el guardia de verdad', () => {
       const suya = SITUACIONES.filter((situacion) => `${situacion.id}-molde` === registro.caso);
       expect(suya).toHaveLength(1);
 
-      const molde = moldeDeHoy(suya[0]);
+      const situacion = suya[0];
+      if (situacion === undefined) continue;
+      const molde = moldeDeHoy(situacion);
 
-      expect(registro.texto).toBe(molde.texto);
-      expect(fidelidad(molde.texto, molde.hechos)).toEqual({ veredicto: 'ok', sinRespaldo: [] });
+      // Los dos que no dependen de una corrida pagada, y van para los cinco.
+      expect(fidelidad(molde.texto, molde.hechos), registro.caso).toEqual({
+        veredicto: 'ok',
+        sinRespaldo: [],
+      });
       // Lo que el archivo guardó, que ahora coincide por medición y no por
       // construcción.
-      expect(registro.fidelidad).toEqual({ veredicto: 'ok', sinRespaldo: [] });
+      expect(registro.fidelidad, registro.caso).toEqual({ veredicto: 'ok', sinRespaldo: [] });
+
+      // La rama se decide por lo que el archivo **tiene**, no por lo que la
+      // situación declara. Es la diferencia entre un guardia y un candado: el
+      // día que alguien pague la corrida de `--linea-base`, el registro vuelve a
+      // ser el molde de hoy y este test tiene que ponerse verde solo, sin que
+      // haya que ir a tocarle nada al fixture.
+      if (registro.texto !== molde.texto) {
+        // No es el molde de hoy. Entonces tiene que ser **el histórico**, y la
+        // situación lo tiene que declarar: cualquier otro texto acá es uno
+        // escrito a mano, con puntajes que nadie midió sobre él.
+        expect(registro.texto, registro.caso).toBe(situacion.textoQueLeyo);
+        expect(situacion.moldeMudado, registro.caso).toBeDefined();
+        continue;
+      }
+
+      expect(registro.texto, registro.caso).toBe(molde.texto);
     }
   });
 });

@@ -97,6 +97,21 @@ export interface SituacionMedida {
    */
   textoQueLeyo?: string;
   molde: OrigenDelMolde;
+  /**
+   * Por qué el molde de hoy **ya no reproduce** `textoQueLeyo`, cuando el
+   * código cambió debajo y la situación se mudó.
+   *
+   * `undefined` es lo normal y quiere decir lo de siempre: el molde derivado
+   * tiene que dar, palabra por palabra, el texto que el cliente leyó. Puesto,
+   * la exigencia se **invierte** —el molde no lo tiene que producir— y el texto
+   * histórico se queda arriba como evidencia de lo que se arregló.
+   *
+   * No es un permiso para que el fixture se despegue: es lo contrario. Sin este
+   * campo la única forma de mudar una situación era aflojar la reproducción, y
+   * ahí un revert del código volvería a pasar en verde. Lo tiene que decir todo:
+   * de qué resultado salió, a cuál entró y qué tarea lo movió.
+   */
+  moldeMudado?: string;
   contexto: ContextoDelTexto;
   /** Qué prueba esta situación del tono, y qué hay que saber para leerla. */
   porQueEstaMedida: string;
@@ -344,28 +359,46 @@ export const SITUACIONES: SituacionMedida[] = [
       'Pidió un turno a las 8 para el viernes 27, y ninguna de las dos lecturas ' +
       'existe: la mañana cierra 12:00 y lo último del viernes es 18:40. El agente ya ' +
       'tenía los horarios del día y aun así preguntó cuál de las dos, y después le ' +
-      'ofreció cambiar su turno por un horario que no existe. El fixture fija el ' +
-      'YA_TIENE_TURNO de hoy y no el SLOT_NO_VALIDO que viene: R6 mide la línea base ' +
-      'sobre el comportamiento que existe. Cuando entre RF-5 de la 002 este fixture ' +
-      'se muda, y el test de reproducción se pone rojo y avisa. **RF-5.1 entró el ' +
-      '2026-12-18 (A2 de la 002) y el test NO se puso rojo**: este fixture fija la ' +
-      'salida a mano y `moldeDeHoy` compone sobre ella, así que nunca llama al ' +
-      'ejecutor y no se entera de que el orden cambió. O sea que desde esa fecha la ' +
-      'situación describe un comportamiento que el código ya no produce: hoy ese ' +
-      'mismo pedido devuelve SLOT_NO_VALIDO. Se muda junto con la medición, que por ' +
-      'decisión del builder va en A7 para no pagar una corrida aparte.',
+      'ofreció cambiar su turno por un horario que no existe. Los tres horarios que ' +
+      'el molde ofrece no se eligieron acá: son los que el propio recorrido midió a ' +
+      'las 19:32:06, cuando el modelo buscó con `hora_preferida: "20:00"`, que es ' +
+      'la misma preferencia con la que `elHorarioQueNoExiste` las pide. El servicio ' +
+      'es Corte + barba y no Corte de pelo: es el que el modelo venía usando desde ' +
+      'las 19:30:42, y el turno del martes que tenía era de otro servicio.',
+    moldeMudado:
+      'Salió de YA_TIENE_TURNO y entró a SLOT_NO_VALIDO. El 2026-12-18, A2 de la 002 ' +
+      'subió la validación de la grilla por encima del chequeo del turno vigente ' +
+      '(RF-5.1), así que este mismo pedido dejó de contestar sobre el turno que ya ' +
+      'tenía y pasa a contestar que esa hora no existe. R2 había dejado anotado que ' +
+      'al entrar RF-5 el test de reproducción se iba a poner rojo y avisar, y **no ' +
+      'se puso**: el fixture fija la salida a mano y `moldeDeHoy` compone sobre ' +
+      'ella, así que nunca llama al ejecutor y no se enteró del reorden. El corpus ' +
+      'midió tres días el tono de un mensaje que el código ya no producía, y el aviso ' +
+      'llegó por afuera: el juez de A7 reprobó el caso con el mismo motivo de ' +
+      'siempre, que el mensaje no dice que a esa hora la barbería no atiende. La ' +
+      'salida se mudó el 2026-12-21, y la reproducción se exige al revés para que un ' +
+      'revert del orden de A2 sí se ponga rojo. **La línea base guardada de la 007 ' +
+      'queda con el texto viejo y sus puntajes** (naturalidad 2, concisión 4): eso ' +
+      'es lo que D15 espera —la vara es el control de la propia corrida— y es lo ' +
+      'que delata la mudanza al imprimirse al lado. Rehacerla cuesta una corrida, y ' +
+      'no se rehace sin que el builder la pida (RNF-5).',
     molde: {
       via: 'componer',
       salida: {
-        resultado: 'YA_TIENE_TURNO',
-        turno: {
-          id: 'turno-del-martes',
-          inicio: instante('2026-11-24', '18:00:00'),
-          fecha: '2026-11-24',
-          hora: '18:00',
-          servicio: CORTE,
-          nombreTercero: null,
-        },
+        resultado: 'SLOT_NO_VALIDO',
+        // Dentro de la ventana de catorce días y con más de una hora de
+        // anticipación: lo único que falla es que la grilla del viernes no tiene
+        // las 20:00.
+        porque: 'fuera_de_la_grilla',
+        servicio: { id: 'servicio-corte-y-barba', ...CORTE_Y_BARBA },
+        horarios: [
+          { inicio: instante('2026-11-27', '17:20:00'), fecha: '2026-11-27', hora: '17:20' },
+          { inicio: instante('2026-11-27', '18:00:00'), fecha: '2026-11-27', hora: '18:00' },
+          { inicio: instante('2026-11-27', '18:40:00'), fecha: '2026-11-27', hora: '18:40' },
+        ],
+        // A 80 minutos de lo último del día, y el límite de T52d es un bloque de
+        // 40: las 20:00 no le apuntaban a nada de la grilla.
+        alQueApuntaba: null,
       },
     },
     contexto: {

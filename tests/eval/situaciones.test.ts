@@ -133,12 +133,16 @@ describe('las tres del recorrido del 2026-11-24 (Anexo 3)', () => {
 });
 
 describe('el molde de hoy sale del código', () => {
-  it('reproduce el texto que el cliente leyó, donde quedó guardado', () => {
-    const conTexto = SITUACIONES.filter((s) => s.textoQueLeyo !== undefined);
+  it('reproduce el texto que el cliente leyó, donde quedó guardado y el código no cambió', () => {
+    const conTexto = SITUACIONES.filter(
+      (s) => s.textoQueLeyo !== undefined && s.moldeMudado === undefined,
+    );
 
-    // Tres de las cinco. Las otras dos no tienen el texto guardado y eso se
-    // declara abajo: exigir las cinco obligaría a inventar dos.
-    expect(conTexto).toHaveLength(3);
+    // Dos de las cinco. De las tres que quedan afuera, dos no tienen el texto
+    // guardado y una se mudó: las tres cosas se declaran, cada una en su test.
+    // Exigir las cinco obligaría a inventar dos, y exigir la mudada sería
+    // exigir que el código siga produciendo lo que A2 vino a sacar.
+    expect(conTexto).toHaveLength(2);
 
     for (const s of conTexto) {
       expect(enUnaLinea(moldeDeHoy(s).texto), s.id).toBe(s.textoQueLeyo);
@@ -164,6 +168,79 @@ describe('el molde de hoy sale del código', () => {
     for (const s of SITUACIONES) {
       expect(moldeDeHoy(s).texto.trim(), s.id).not.toBe('');
     }
+  });
+});
+
+/**
+ * La situación que se mudó porque el código cambió debajo (RF-5.1, A2 de la 002).
+ *
+ * **Por qué hace falta un test con el signo al revés.** La deuda quedó anotada en
+ * R2 y en el `tasks.md` de la 007 así: *"se muda cuando entre RF-5 de la 002, y
+ * el test de reproducción se pone rojo y avisa"*. **No se puso rojo.** El
+ * fixture fija la `salida` a mano y `moldeDeHoy` compone sobre ella, así que
+ * nunca llama al ejecutor: el 2026-12-18 A2 subió la validación de la grilla,
+ * el mismo pedido pasó a devolver `SLOT_NO_VALIDO`, y acá no se enteró nadie.
+ * El aviso llegó por afuera, del juez de A7, que puntuó este caso con un
+ * *"el mensaje no dice que a esa hora la barbería no atiende"* por cuarta vez.
+ *
+ * Por eso la mudanza no borra el texto histórico ni afloja la reproducción: la
+ * **invierte**. `textoQueLeyo` se queda como evidencia de lo que se arregló, y
+ * lo que se exige es que el molde de hoy **ya no lo produzca**. Así el día que
+ * alguien revierta el orden de A2 este test se pone rojo, que es lo que la
+ * primera vez no pasó.
+ */
+describe('el molde que se mudó porque el código cambió (RF-5.1, A2)', () => {
+  const mudadas = () => SITUACIONES.filter((s) => s.moldeMudado !== undefined);
+
+  it('es una sola, y es la hora que no existe', () => {
+    expect(mudadas().map((s) => s.id)).toEqual(['hora-que-no-existe']);
+  });
+
+  it('el texto histórico no se borró: es la evidencia de lo que se arregló', () => {
+    expect(porId('hora-que-no-existe').textoQueLeyo).toBe(
+      'Ya tenés turno para Corte de pelo el martes a las 18:00. ¿Lo querés cambiar por este?',
+    );
+  });
+
+  it('y el molde de hoy ya no lo produce: si lo produjera, A2 se perdió', () => {
+    for (const s of mudadas()) {
+      expect(enUnaLinea(moldeDeHoy(s).texto), s.id).not.toBe(s.textoQueLeyo);
+    }
+  });
+
+  it('cada mudanza declara de qué resultado salió y a cuál entró', () => {
+    for (const s of mudadas()) {
+      expect(s.moldeMudado, s.id).toMatch(/YA_TIENE_TURNO/);
+      expect(s.moldeMudado, s.id).toMatch(/SLOT_NO_VALIDO/);
+    }
+  });
+
+  it('contesta lo que el cliente preguntó: que esa hora no la tiene', () => {
+    expect(moldeDeHoy(porId('hora-que-no-existe')).texto).toContain('Ese horario no lo tengo.');
+  });
+
+  it('y le ofrece los tres horarios que el recorrido midió a las 19:32:06', () => {
+    // Los del `buscar_disponibilidad` con `hora_preferida: "20:00"` del Anexo 2,
+    // que es la misma preferencia con que `elHorarioQueNoExiste` las pide.
+    expect(moldeDeHoy(porId('hora-que-no-existe')).texto).toContain(
+      'el viernes 17:20, 18:00 y 18:40',
+    );
+  });
+
+  it('ya no habla del turno del martes, que es lo que el juez marcó cuatro veces', () => {
+    expect(moldeDeHoy(porId('hora-que-no-existe')).texto).not.toMatch(/Ya tenés turno|cambiar/);
+  });
+
+  it('los hechos respaldan los horarios que el texto nombra (RF-4.2)', () => {
+    const { hechos } = moldeDeHoy(porId('hora-que-no-existe'));
+
+    expect(hechos?.horarios?.map((h) => h.hora)).toEqual(['17:20', '18:00', '18:40']);
+  });
+
+  it('sigue yendo al modelo: la mudanza no la sacó de la redacción', () => {
+    // Si hubiera salido, R23 perdería una de las cuatro que mide y la vara del
+    // lado del modelo se armaría sobre tres.
+    expect(moldeDeHoy(porId('hora-que-no-existe')).redactable).toBe(true);
   });
 });
 
@@ -313,7 +390,7 @@ describe('qué se redacta del corpus (R23, RF-2.1)', () => {
   });
 
   it('el resultado sale del código y no de una copia', () => {
-    expect(moldeDeHoy(porId('hora-que-no-existe')).resultado).toBe('YA_TIENE_TURNO');
+    expect(moldeDeHoy(porId('hora-que-no-existe')).resultado).toBe('SLOT_NO_VALIDO');
     expect(moldeDeHoy(porId('no-llega')).resultado).toBe('AVISO_DE_CANCELACION');
   });
 });
