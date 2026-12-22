@@ -7,8 +7,10 @@ import {
   preferenciaDeAlternativas,
   HORAS_PARA_CONFIRMAR,
   type ArgumentosPrepararTurno,
+  type ContextoPrepararTurno,
 } from '../../../src/agent/executors/preparar-turno';
 import { aUtc } from '../../../src/domain/time';
+import type { MudanzaPendiente } from '../../../src/conversation/state';
 import { moldeDeHoy, SITUACIONES } from '../../../src/eval/situaciones';
 
 /**
@@ -265,17 +267,29 @@ function prueba(nombre: string, fn: () => Promise<void>) {
   });
 }
 
-function contexto(sobre: Record<string, unknown> = {}) {
+/**
+ * `sobre` va tipado como el contexto y no como `Record<string, unknown>` desde
+ * A13: lo que se pisa en los tests son campos de verdad —otro cliente, otra
+ * barbería, el cambio a medio hacer—, y con el tipo puesto un campo mal escrito
+ * no compila en vez de quedar ignorado en silencio.
+ */
+function contexto(sobre: Partial<ContextoPrepararTurno> = {}): ContextoPrepararTurno {
   return {
     barberiaId: ids.barberia,
     clienteId: ids.cliente,
     conversacionId: ids.conversacion,
     ahora: AHORA,
+    // Sin cambio a medio hacer, que es el caso de casi todos los tests de acá.
+    // El que lo necesita lo pone (RF-2.6, A13).
+    mudanza: null,
     ...sobre,
   };
 }
 
-async function preparar(argumentos: ArgumentosPrepararTurno, sobre: Record<string, unknown> = {}) {
+async function preparar(
+  argumentos: ArgumentosPrepararTurno,
+  sobre: Partial<ContextoPrepararTurno> = {},
+) {
   return prepararTurno(prisma, contexto(sobre), argumentos);
 }
 
@@ -295,6 +309,7 @@ async function mudanzaGuardada(conversacionId = ids.conversacion) {
     inicio: string;
     nombreTercero: string | null;
     turnoId: string;
+    inicioViejo: string | null;
     expiraEn: string;
   } | null;
 }
@@ -769,6 +784,18 @@ describe('el cliente ya tiene un turno (RF-3.5)', () => {
     expect(mudanza?.turnoId).toBe(turno.id);
   });
 
+  prueba('y también qué horario está soltando (RF-2.6, A13)', async () => {
+    // Las dos puntas del cambio: `inicio` es a dónde va y `inicioViejo` de
+    // dónde viene. El id del turno no alcanza para lo segundo, porque cuando
+    // el cliente se arrepiente ese turno **ya está cancelado**: lo que hay que
+    // poder volver a mirar es el horario, no la fila.
+    await darleUnTurno();
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect((await mudanzaGuardada())?.inicioViejo).toBe(enFunes(SABADO, '10:00'));
+  });
+
   prueba('la mudanza lleva el nombre del tercero (RF-3.7)', async () => {
     await darleUnTurno();
 
@@ -882,6 +909,116 @@ describe('el cliente ya tiene un turno (RF-3.5)', () => {
     const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
 
     expect(salida.resultado).toBe('YA_TIENE_TURNO');
+  });
+});
+
+/**
+ * RF-2.6: el que se arrepiente después de que se le canceló el viejo (A13, D9).
+ *
+ * El borde que abrió A12. Ahora la cancelación del viejo sale de una, así que
+ * entre *"dale, movelo"* y *"uy, no, mejor dejame el de antes"* el turno viejo
+ * **ya no existe** y su horario volvió al mundo. Lo que este bloque fija es que
+ * el sistema no diga ninguna de las dos mentiras posibles: ni darlo por
+ * recuperado sin mirar, ni darlo por perdido sin mirar. Lo que hay es un
+ * horario como cualquier otro, con la única diferencia de que el mensaje sabe
+ * que es **el suyo** y lo nombra así.
+ *
+ * El dato que lo hace posible es `mudanza.inicioViejo`, y es del sistema y no
+ * una lectura del modelo, igual que todo lo demás de T52f.
+ */
+describe('el que se arrepiente del cambio (RF-2.6, A13)', () => {
+  /** El cambio que el cliente ya aceptó: soltó el martes a las 14:00. */
+  function elCambioAceptado(sobre: Partial<MudanzaPendiente> = {}): MudanzaPendiente {
+    return {
+      servicioId: ids.corte,
+      inicio: new Date(enFunes(SABADO, '10:00')),
+      nombreTercero: null,
+      turnoId: 'trn-el-que-ya-se-cancelo',
+      inicioViejo: new Date(enFunes(MARTES, '14:00')),
+      expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
+      ...sobre,
+    };
+  }
+
+  prueba('si el horario que soltó sigue libre, vuelve marcado como suyo', async () => {
+    const salida = await preparar(
+      { servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') },
+      { mudanza: elCambioAceptado() },
+    );
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.vuelveAlViejo).toBe(true);
+    // Y sigue siendo una propuesta: recuperarlo no lo reserva. Que el horario
+    // estuviera libre hace un segundo no es un turno (RF-3.6).
+    expect(salida.propuesta.hora).toBe('14:00');
+    expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(0);
+  });
+
+  prueba('si lo tomó otro en el medio, no se da por recuperado', async () => {
+    // **El caso que la tarea pide textual.** Entre la cancelación y el
+    // arrepentimiento ese horario volvió al mundo, y lo pudo agarrar
+    // cualquiera —incluso Fresha, que escribe en el mismo calendario y entra
+    // por `BloqueOcupado` cuando la relectura lo trae—. La respuesta no es la
+    // de siempre: lo que mira es la agenda, no la memoria.
+    await ocupar([enFunes(MARTES, '14:00')]);
+
+    const salida = await preparar(
+      { servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') },
+      { mudanza: elCambioAceptado() },
+    );
+
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+    if (salida.resultado !== 'SLOT_OCUPADO') return;
+    expect(salida.vuelveAlViejo).toBe(true);
+    // Y no lo deja sin salida: las alternativas son las de siempre.
+    expect(salida.horarios.length).toBeGreaterThan(0);
+  });
+
+  prueba('otro horario cualquiera no es una vuelta atrás', async () => {
+    // El que después de cancelar elige un tercer horario está eligiendo, no
+    // arrepintiéndose. Decirle *"ese sigue libre"* sobre un horario que nunca
+    // tuvo es contarle una historia que no pasó.
+    const salida = await preparar(
+      { servicio_id: ids.corte, inicio: enFunes(MARTES, '15:20') },
+      { mudanza: elCambioAceptado() },
+    );
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.vuelveAlViejo).toBe(false);
+  });
+
+  prueba('sin cambio a medio hacer, el mismo horario no se marca', async () => {
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.vuelveAlViejo).toBe(false);
+  });
+
+  prueba('un cambio vencido no vuelve nada atrás', async () => {
+    // Mismo criterio que la propuesta y que `mudanzaDelTurno`: el que escribe
+    // al otro día pidiendo ese horario está sacando un turno nuevo.
+    const salida = await preparar(
+      { servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') },
+      { mudanza: elCambioAceptado({ expiraEn: new Date(AHORA.getTime() - 1) }) },
+    );
+
+    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') return;
+    expect(salida.vuelveAlViejo).toBe(false);
+  });
+
+  prueba('al volver atrás, el cambio se cierra: no queda mudanza viva', async () => {
+    // Si quedara, la próxima cancelación le ofrecería preparar el horario al
+    // que ya decidió no mudarse.
+    await preparar(
+      { servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') },
+      { mudanza: elCambioAceptado() },
+    );
+
+    expect(await mudanzaGuardada()).toBeNull();
   });
 });
 

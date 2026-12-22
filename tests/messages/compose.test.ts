@@ -444,6 +444,8 @@ describe('la cancelación que es media mudanza (T52f)', () => {
     inicio: QUERIA,
     nombreTercero: null,
     turnoId: TURNO_ACTIVO.id,
+    /** El que suelta: el turno que se está cancelando en este mismo mensaje. */
+    inicioViejo: TURNO_ACTIVO.inicio,
     expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
   };
 
@@ -810,6 +812,67 @@ describe('los códigos que ofrecen alternativas', () => {
 
     expect(t).toMatch(/nada cerca/i);
     expect(t).not.toMatch(/14:00|14:40/);
+  });
+});
+
+/**
+ * RF-2.6: el horario que el cliente soltó, cuando vuelve a pedirlo (A13, D9).
+ *
+ * Los dos mensajes son el mismo par de siempre —la propuesta y el ocupado— y
+ * lo único que cambia es la primera línea. Esa línea existe porque para el
+ * cliente no es un horario cualquiera: es **el suyo**, el que acaba de soltar
+ * creyendo que se mudaba. Sin ella lee el resumen de un turno nuevo y no sabe
+ * si recuperó el que tenía.
+ *
+ * La marca la pone el ejecutor y no se infiere acá: el compositor no consulta
+ * la base ni adivina nada (principio 3).
+ */
+describe('el horario que soltó, cuando lo pide de vuelta (RF-2.6, A13)', () => {
+  it('si sigue libre lo dice, y sigue sin reservarlo', () => {
+    // Las dos mitades del mensaje tienen que convivir: *"sigue libre"* no es
+    // *"es tuyo"*. El aviso de RF-3.6 queda igual que siempre, porque esto es
+    // una propuesta como cualquier otra.
+    const t = texto({ resultado: 'ok', propuesta: PROPUESTA, vuelveAlViejo: true });
+
+    expect(t).toMatch(/sigue libre/i);
+    expect(t).toContain('14:00');
+    expect(t).toContain('Todavía NO te lo reservé');
+  });
+
+  it('sin la marca, el resumen es el de siempre', () => {
+    const t = texto({ resultado: 'ok', propuesta: PROPUESTA, vuelveAlViejo: false });
+
+    expect(t).not.toMatch(/sigue libre/i);
+  });
+
+  it('si se lo llevaron, se lo dice con todas las letras', () => {
+    // Lo contrario de darlo por recuperado: entre la cancelación y el
+    // arrepentimiento ese horario volvió al mundo, y acá se cuenta qué pasó.
+    const t = texto({
+      resultado: 'SLOT_OCUPADO',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      vuelveAlViejo: true,
+    });
+
+    expect(t).toMatch(/lo soltamos/i);
+    // Y no se queda en el "no": las alternativas salen igual.
+    expect(t).toContain('14:40');
+  });
+
+  it('y el ocupado de siempre no cambió', () => {
+    // El que pidió un horario cualquiera y se lo ganaron lee lo de siempre:
+    // *"justo me lo ganaron"*. Contarle que *"lo soltamos"* sería contarle
+    // una cancelación que no hubo.
+    const t = texto({
+      resultado: 'SLOT_OCUPADO',
+      servicio: CORTE,
+      horarios: HORARIOS,
+      vuelveAlViejo: false,
+    });
+
+    expect(t).toMatch(/me lo ganaron/i);
+    expect(t).not.toMatch(/lo soltamos/i);
   });
 });
 

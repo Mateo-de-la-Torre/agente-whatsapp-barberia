@@ -8,6 +8,7 @@ import {
   elPromptEstatico,
   type ServicioDelPrompt,
 } from '../../src/agent/systemPrompt';
+import type { MudanzaPendiente } from '../../src/conversation/state';
 
 /**
  * El system prompt: lo único que le dice al modelo con qué barbería trabaja.
@@ -83,10 +84,12 @@ describe('la mudanza a medio hacer (T52f)', () => {
     inicio: new Date('2026-10-23T15:00:00.000Z'),
     nombreTercero: null,
     turnoId: 'trn-el-que-bloquea',
+    /** El martes a las 10:00 de Funes: el horario que el cliente soltó. */
+    inicioViejo: new Date('2026-10-20T13:00:00.000Z'),
     expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
   };
 
-  function conMudanza(mudanza: typeof MUDANZA | null): string {
+  function conMudanza(mudanza: MudanzaPendiente | null): string {
     return armarSystemPrompt({
       barberia: FUNES,
       servicios: SERVICIOS,
@@ -124,6 +127,42 @@ describe('la mudanza a medio hacer (T52f)', () => {
     const deOtro = { ...MUDANZA, servicioId: 'srv-que-no-existe' };
 
     expect(conMudanza(deOtro)).not.toMatch(/preparar_turno/);
+  });
+
+  describe('y el que se arrepiente (RF-2.6, A13)', () => {
+    it('nombra el horario que soltó, con día y hora', () => {
+      // El que dice *"uy no, mejor dejame el de antes"* no repite la hora: la
+      // dijimos nosotros. Si el bloque no la nombra, el modelo tiene que
+      // acordarse de un dato que el sistema sí tiene escrito, que es
+      // exactamente lo que T52f dejó de hacer.
+      const prompt = conMudanza(MUDANZA);
+
+      expect(prompt).toMatch(/10:00/);
+      expect(prompt).toMatch(/arrepiente|se arrepient/i);
+    });
+
+    it('le dice que ese horario no quedó guardado', () => {
+      // **La mitad de RF-2.6 que es del prompt.** El turno viejo ya está
+      // cancelado y su horario volvió al mundo: contestarle *"listo, te lo
+      // dejé como estaba"* sin preparar nada lo manda a la barbería sin
+      // turno, que es el agujero del 2026-11-14 por el otro lado.
+      const prompt = conMudanza(MUDANZA);
+
+      expect(prompt).toMatch(/no (está|quedó) guardado/i);
+      expect(prompt).toMatch(/preparar_turno/);
+    });
+
+    it('una mudanza de antes de A13 no inventa qué horario era', () => {
+      // Las que ya están en la columna `Json` no traen el dato. Sin él no se
+      // nombra ninguna hora vieja: el bloque sigue sirviendo para la otra
+      // mitad —qué preparar si dice que sí— y nada más.
+      const vieja = { ...MUDANZA, inicioViejo: null };
+      const prompt = conMudanza(vieja);
+
+      expect(prompt).toMatch(/preparar_turno/);
+      expect(prompt).not.toMatch(/10:00/);
+      expect(prompt).not.toMatch(/arrepiente/i);
+    });
   });
 });
 
@@ -1474,7 +1513,11 @@ describe('el prompt partido: estático y dinámico (R22)', () => {
     nombreTercero: null,
     expiraEn: new Date(AHORA.getTime() + 10 * 60 * 1000),
   };
-  const MUDANZA = { ...PROPUESTA, turnoId: 'trn-el-que-bloquea' };
+  const MUDANZA = {
+    ...PROPUESTA,
+    turnoId: 'trn-el-que-bloquea',
+    inicioViejo: new Date('2026-10-20T13:00:00.000Z'),
+  };
 
   /** Todas las piezas a la vez, que es el único caso donde se ven las nueve. */
   const TODO = {

@@ -641,7 +641,20 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
   }
 
   if (salida.resultado === 'SLOT_OCUPADO') {
-    return `Justo me lo ganaron. ${conLoQueHay(salida.horarios, contexto)}`;
+    // **El horario que el cliente había soltado, cuando ya no está** (RF-2.6,
+    // A13). Para él no es un horario cualquiera que se le escapó: es el suyo,
+    // el que dejó creyendo que se mudaba. Decirle *"justo me lo ganaron"* sin
+    // nombrar eso lo deja sin entender qué pasó con su turno.
+    //
+    // La marca la pone el ejecutor, que es el que sabe —acá no se consulta
+    // nada—. Y lo que sigue es lo de siempre: las alternativas, para que el
+    // mensaje no sea un "no" a secas.
+    const aviso =
+      'vuelveAlViejo' in salida && salida.vuelveAlViejo === true
+        ? 'Ese ya lo agarró otro cuando lo soltamos.'
+        : 'Justo me lo ganaron.';
+
+    return `${aviso} ${conLoQueHay(salida.horarios, contexto)}`;
   }
 
   if (salida.resultado === 'YA_TIENE_TURNO') {
@@ -769,6 +782,14 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     // encima se lee como si faltara el nombre del tercero cuando el turno es
     // para otro.
     return juntar([
+      // **El que vuelve al horario que había soltado** (RF-2.6, A13). Va
+      // primero porque es lo que el cliente fue a preguntar, y dice *"sigue
+      // libre"* y no *"es tuyo"*: la línea de abajo sigue avisando que
+      // **todavía no está reservado**, y las dos tienen que poder convivir.
+      // Que el horario estuviera libre hace un segundo no es un turno.
+      'vuelveAlViejo' in salida && salida.vuelveAlViejo === true
+        ? 'Ese horario sigue libre.'
+        : null,
       `${propuesta.servicio.nombre}, ${diaEnPalabras(propuesta.fecha, contexto)} ` +
         `a las ${propuesta.hora}.`,
       `${duracionTexto(propuesta.servicio.duracionMin)}, ${enPesos(propuesta.servicio.precio)}. ` +

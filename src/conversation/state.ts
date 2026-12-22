@@ -90,6 +90,21 @@ export interface MudanzaPendiente {
    * ofrecería al cliente preparar algo que no pidió mover.
    */
   turnoId: string;
+  /**
+   * El horario que el cliente está soltando: el inicio del turno de arriba, en
+   * UTC (RF-2.6, A13).
+   *
+   * **El id no alcanza para esto.** Cuando el cliente se arrepiente —*"uy no,
+   * mejor dejame el de antes"*— ese turno ya está cancelado: lo que hay que
+   * poder volver a mirar es el horario, para preguntarle a la agenda si sigue
+   * libre. Guardarlo acá es lo mismo que hace el resto de la mudanza: lo que
+   * el sistema sabe no se le confía a la memoria del modelo, se escribe.
+   *
+   * Es `null` en las mudanzas escritas antes de A13, que siguen en la columna
+   * `Json`. Sin el dato no hay arrepentimiento que reconocer y el cliente lee
+   * el resumen de siempre: una función de menos, no una afirmación falsa.
+   */
+  inicioViejo: Date | null;
   /** Hasta cuándo vale, por lo mismo que la propuesta. */
   expiraEn: Date;
 }
@@ -142,6 +157,35 @@ export function mudanzaDelTurno(
 }
 
 /**
+ * Si ese horario es el que el cliente acaba de soltar (RF-2.6, A13).
+ *
+ * Es la pregunta del arrepentido, y la contesta el sistema y no el modelo: lo
+ * que la decide es `inicioViejo`, que `preparar_turno` anotó cuando el cambio
+ * empezó. Con `true`, el mensaje puede nombrarlo como **el suyo**; sin eso,
+ * quien pide ese horario es alguien sacando un turno cualquiera.
+ *
+ * **No mira el turno, que a esta altura ya no está.** Lo que mira es el
+ * horario, porque es lo único que sobrevive a la cancelación. Quien la llama
+ * ya sabe que el cliente no tiene turno por delante —si lo tuviera, ni
+ * siquiera llegaría a esta pregunta—, y el horario que ya pasó lo frena antes
+ * la ventana de reserva.
+ *
+ * El vencimiento se mira por lo mismo que en `mudanzaDelTurno`: lo de anoche
+ * no explica lo de esta mañana.
+ */
+export function esElHorarioQueSolto(
+  mudanza: MudanzaPendiente | null | undefined,
+  inicio: Date,
+  ahora: Date,
+): boolean {
+  if (mudanza === null || mudanza === undefined) return false;
+  if (mudanza.expiraEn.getTime() <= ahora.getTime()) return false;
+  if (mudanza.inicioViejo === null) return false;
+
+  return mudanza.inicioViejo.getTime() === inicio.getTime();
+}
+
+/**
  * Lo que se borra cuando arranca una sesión nueva. Un contador que llegó a su
  * tope y no se limpia nunca deja al cliente sin poder recuperarse, una
  * propuesta de hace dos días no se puede confirmar, y una mudanza de anoche
@@ -169,6 +213,11 @@ const esquemaMudanza = z.object({
   inicio: z.iso.datetime(),
   nombreTercero: z.string().nullish(),
   turnoId: z.string().min(1),
+  // Opcional y nullable por lo mismo que `nombreTercero` en la propuesta: las
+  // mudanzas guardadas antes de A13 no lo traen, y exigirlo volvería ilegible
+  // un cambio a medio hacer que por lo demás está entero —que es el peor
+  // resultado posible, porque ahí el cliente se queda sin ningún turno—.
+  inicioViejo: z.iso.datetime().nullish(),
   expiraEn: z.iso.datetime(),
 });
 
@@ -351,6 +400,7 @@ export async function guardarMudanza(
               inicio: mudanza.inicio.toISOString(),
               nombreTercero: mudanza.nombreTercero,
               turnoId: mudanza.turnoId,
+              inicioViejo: mudanza.inicioViejo === null ? null : mudanza.inicioViejo.toISOString(),
               expiraEn: mudanza.expiraEn.toISOString(),
             },
     },
@@ -405,11 +455,14 @@ function interpretarMudanza(valor: Prisma.JsonValue): MudanzaPendiente | null {
     return null;
   }
 
+  const inicioViejo = leida.data.inicioViejo;
+
   return {
     servicioId: leida.data.servicioId,
     inicio: new Date(leida.data.inicio),
     nombreTercero: leida.data.nombreTercero ?? null,
     turnoId: leida.data.turnoId,
+    inicioViejo: inicioViejo === null || inicioViejo === undefined ? null : new Date(inicioViejo),
     expiraEn: new Date(leida.data.expiraEn),
   };
 }

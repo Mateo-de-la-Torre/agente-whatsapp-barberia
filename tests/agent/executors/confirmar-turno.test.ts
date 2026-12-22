@@ -344,6 +344,7 @@ async function prepararYConfirmar(inicio = enFunes(MARTES, '14:00'), servicioId 
       clienteId: ids.cliente,
       conversacionId: ids.conversacion,
       ahora: AHORA,
+      mudanza: null,
     },
     { servicio_id: servicioId, inicio: inicio.toISOString() },
   );
@@ -527,6 +528,7 @@ describe('el recorrido completo crea el turno y sus bloques (RF-3.2)', () => {
         clienteId: ids.conocido,
         conversacionId: ids.conversacionConocido,
         ahora: AHORA,
+        mudanza: null,
       },
       { servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00').toISOString() },
     );
@@ -544,6 +546,7 @@ describe('el turno para otra persona (RF-3.7)', () => {
         clienteId: ids.cliente,
         conversacionId: ids.conversacion,
         ahora: AHORA,
+        mudanza: null,
       },
       {
         servicio_id: ids.corte,

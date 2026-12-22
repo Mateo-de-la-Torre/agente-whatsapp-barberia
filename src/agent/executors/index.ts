@@ -178,7 +178,15 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         );
         if (!leido.success) return invalidos();
 
-        return componer(await prepararTurno(db, delTurno, leido.data), paraElTexto);
+        // La mudanza además de lo del turno: desde A13 este ejecutor la lee
+        // para reconocer al que se arrepiente del cambio (RF-2.6), que es el
+        // mismo dato con el que cancelar decide si saca la confirmación y el
+        // compositor si ofrece el turno nuevo. Las tres mitades del mismo
+        // cambio miran el mismo estado o se contradicen.
+        return componer(
+          await prepararTurno(db, { ...delTurno, mudanza: contexto.estado.mudanza }, leido.data),
+          paraElTexto,
+        );
       }
 
       case 'confirmar_turno': {

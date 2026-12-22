@@ -160,8 +160,8 @@ const contexto = () => ({
   clienteId: ids.cliente,
   conversacionId: ids.conversacion,
   ahora: AHORA,
-  // Sin cambio a medio hacer. El paso que lo necesita usa el helper de abajo,
-  // que lo lee de la base (A12).
+  // Sin cambio a medio hacer. El paso que lo necesita usa los dos helpers de
+  // abajo, que lo leen de la base (A12, A13).
   mudanza: null,
 });
 
@@ -174,6 +174,17 @@ const contexto = () => ({
  * compositor. El despachador hace exactamente esto con `contexto.estado`.
  */
 async function contextoDeCancelar() {
+  return { ...contexto(), mudanza: (await elEstado()).mudanza };
+}
+
+/**
+ * El de preparar, con la mudanza leída de la base (A13).
+ *
+ * Lo mismo y por lo mismo: el que se arrepiente se reconoce por el horario que
+ * la mudanza anotó cuando el cambio empezó, dos pasos antes. Armarla a mano
+ * acá probaría el doble y no la cadena.
+ */
+async function contextoDePreparar() {
   return { ...contexto(), mudanza: (await elEstado()).mudanza };
 }
 
@@ -489,5 +500,126 @@ describe('la mudanza, de punta a punta (T52f)', () => {
 
     expect(cancelado.resultado).toBe('CANCELADO');
     expect(await textoDe(cancelado)).not.toMatch(/¿Te preparo/);
+  });
+});
+
+/**
+ * El arrepentimiento, de punta a punta (RF-2.6, A13, D9).
+ *
+ * **Es el borde que abrió A12.** Ahora el viejo se cancela en el mismo paso en
+ * que el cliente acepta el cambio, así que entre *"dale, movelo"* y *"uy no,
+ * mejor dejame el de antes"* el turno ya no existe y su horario volvió al
+ * mundo. Las dos salidas que la spec pide son las dos de acá: si sigue libre se
+ * le vuelve a ofrecer, y si se lo llevaron se le dice.
+ *
+ * Igual que el recorrido de T52f, esto no lo habría mostrado ninguna unidad
+ * suelta: lo que se prueba es que el horario que la mudanza anotó tres pasos
+ * antes sea el que el ejecutor reconoce y el que el mensaje nombra.
+ */
+describe('el que se arrepiente del cambio (RF-2.6, A13)', () => {
+  /** Los tres pasos previos: tenía el martes, pidió el viernes, se canceló. */
+  async function hastaElArrepentimiento() {
+    const viejo = await darleElDelMartes();
+
+    const pedido = await prepararTurno(prisma, contexto(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(VIERNES, '12:00').toISOString(),
+    });
+    expect(pedido.resultado).toBe('YA_TIENE_TURNO');
+
+    const cancelado = await cancelarTurnoDelCliente(
+      prisma,
+      await contextoDeCancelar(),
+      { confirmado: false },
+      ESPEJO_FALSO,
+    );
+    expect(cancelado.resultado).toBe('CANCELADO');
+    expect(await turnosActivos()).toBe(0);
+
+    return viejo;
+  }
+
+  prueba('si su horario sigue libre, vuelve a tenerlo a mano', async () => {
+    const viejo = await hastaElArrepentimiento();
+
+    // *"Uy no, mejor dejame el de antes."* El modelo vuelve a preparar **ese**
+    // horario, que es lo que el bloque del prompt le dice que haga.
+    const vuelta = await prepararTurno(prisma, await contextoDePreparar(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(MARTES, '16:00').toISOString(),
+    });
+
+    expect(vuelta.resultado).toBe('ok');
+    if (vuelta.resultado !== 'ok') return;
+    expect(vuelta.vuelveAlViejo).toBe(true);
+
+    // El mensaje lo nombra como lo que es: el suyo, todavía libre. Y **sin
+    // darlo por reservado**, que es la mitad que no se negocia.
+    const texto = await textoDe(vuelta);
+    expect(texto).toMatch(/sigue libre/i);
+    expect(texto).toContain('16:00');
+    expect(texto).toContain('Todavía NO te lo reservé');
+    expect(await turnosActivos()).toBe(0);
+
+    // Y recién el sí lo agenda, por el camino de siempre. Es otra fila: el
+    // turno viejo quedó cancelado y no se resucita.
+    const confirmado = await confirmarTurno(
+      prisma,
+      { ...contexto(), clienteNombre: 'Mateo', propuesta: (await elEstado()).propuesta },
+      ESPEJO_FALSO,
+      CALENDARIO_LIBRE,
+    );
+    expect(confirmado.resultado).toBe('ok');
+    expect(await turnosActivos()).toBe(1);
+
+    const final = await prisma.turno.findFirstOrThrow({
+      where: { clienteId: ids.cliente, estado: 'confirmado' },
+    });
+    expect(final.inicio).toEqual(enFunes(MARTES, '16:00'));
+    expect(final.id).not.toBe(viejo.id);
+  });
+
+  prueba('si se lo llevaron en el medio, no se da por recuperado', async () => {
+    // **El Hecho cuando de A13, textual.** Entre la cancelación y el
+    // arrepentimiento el horario estuvo en venta, y acá lo agarró otro. El
+    // bloque ocupado es la forma en que llega cualquiera de los dos casos
+    // reales: otro cliente que lo tomó, o Fresha escribiendo en el mismo
+    // calendario y la relectura trayéndolo (C13).
+    await hastaElArrepentimiento();
+    await prisma.bloqueOcupado.create({
+      data: { barberiaId: ids.barberia, inicio: enFunes(MARTES, '16:00') },
+    });
+
+    const vuelta = await prepararTurno(prisma, await contextoDePreparar(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(MARTES, '16:00').toISOString(),
+    });
+
+    expect(vuelta.resultado).toBe('SLOT_OCUPADO');
+    if (vuelta.resultado !== 'SLOT_OCUPADO') return;
+    expect(vuelta.vuelveAlViejo).toBe(true);
+
+    // Se lo dice, y no lo deja sin salida: las alternativas son las de siempre.
+    const texto = await textoDe(vuelta);
+    expect(texto).toMatch(/lo soltamos/i);
+    expect(vuelta.horarios.length).toBeGreaterThan(0);
+    expect(await turnosActivos()).toBe(0);
+  });
+
+  prueba('y si elige un tercer horario, es un turno como cualquier otro', async () => {
+    // No todo lo que viene después de la cancelación es un arrepentimiento: el
+    // que elige otra hora está eligiendo. Decirle *"ese sigue libre"* sobre un
+    // horario que nunca tuvo es contarle una historia que no pasó.
+    await hastaElArrepentimiento();
+
+    const otro = await prepararTurno(prisma, await contextoDePreparar(), {
+      servicio_id: ids.corte,
+      inicio: enFunes(MARTES, '14:00').toISOString(),
+    });
+
+    expect(otro.resultado).toBe('ok');
+    if (otro.resultado !== 'ok') return;
+    expect(otro.vuelveAlViejo).toBe(false);
+    expect(await textoDe(otro)).not.toMatch(/sigue libre/i);
   });
 });

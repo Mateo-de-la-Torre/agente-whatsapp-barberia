@@ -734,8 +734,6 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       cuatro —el segundo paso, `AVISO_DE_CANCELACION`, es el que desaparece—, y el mismo recorrido
       **con** penalidad sigue teniendo su confirmación y su monto. Los dos con test.
 
-- [ ] **A13. El que se arrepiente después de que se le canceló el viejo.** Se le vuelve a ofrecer ese
-      horario **si sigue libre**, y se le dice que se fue si ya no está.
       **El *Hecho cuando* decía dos y son tres, y es este renglón el que estaba mal.** La tabla del
       anexo mide cuatro respuestas del cliente; A12 saca la segunda —*"¿Te lo cancelo?"*— y quedan
       **tres**. Las otras dos las sostiene la spec a propósito: del `CANCELADO` que ofrece el turno
@@ -793,10 +791,78 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       el borrado del evento del calendario se encola igual, y una cancelación que no es mudanza
       sigue pidiendo su confirmación (D2: *"no se saca en general"*).
 
+- [x] **A13. El que se arrepiente después de que se le canceló el viejo.** *(2026-12-22)* Se le
+      vuelve a ofrecer ese horario **si sigue libre**, y se le dice que se fue si ya no está.
       *Cubre:* **RF-2.6** y **D9**.
       *Hecho cuando:* nunca se da por recuperado sin mirar la agenda, con un test donde el horario lo
       tomó otro en el medio. Vale recordar que lo puede haber tomado **Fresha**, que escribe en el
       mismo calendario.
+
+      **Es el borde que abrió A12.** Hasta ayer, entre que el cliente aceptaba el cambio y que el
+      turno viejo se cancelaba había un *"¿te lo cancelo?"* de por medio; A12 lo sacó, así que ahora
+      el arrepentimiento llega **con el turno ya cancelado y su horario de vuelta en el mundo**.
+      Cuánto tiempo estuvo en venta no lo sabe nadie: lo pudo agarrar otro cliente, o Fresha
+      escribiendo en el mismo calendario y la relectura trayéndolo como bloque ocupado (C13).
+
+      **La pieza nueva es un dato, no una rama: `mudanza.inicioViejo`.** La mudanza ya guardaba el
+      `turnoId` del que bloqueaba, y ese id **deja de servir justo cuando hace falta**, porque para
+      cuando el cliente se arrepiente ese turno está cancelado. Lo que hay que poder volver a mirar
+      es el **horario**. Se escribe en el mismo lugar y en el mismo instante que el resto de la
+      mudanza —la rama `YA_TIENE_TURNO` de `preparar_turno`, donde `vigente.inicio` ya está en la
+      mano—, así que no cuesta una consulta más. Es `Date | null` y no opcional: las mudanzas que ya
+      están en la columna `Json` no lo traen, y el esquema de zod las sigue leyendo enteras a
+      propósito —exigirlo volvería ilegible un cambio a medio hacer que por lo demás está completo,
+      y ahí el cliente se queda sin ningún turno, que es el agujero del 2026-11-14—.
+
+      **La regla vive en `esElHorarioQueSolto`, al lado de `mudanzaDelTurno`** (`state.ts`), por el
+      mismo motivo que la de A12: la mudanza es un dato del estado y quien decide qué significa es
+      quien la define. Son tres condiciones —que haya una, que no esté vencida y que el horario
+      pedido sea exactamente el que soltó—. **No mira el turno**, que a esa altura ya no está, y no
+      le hace falta: quien la llama ya pasó la rama del turno vigente, y un horario que ya pasó lo
+      frena antes la ventana de reserva.
+
+      **Las dos salidas son las dos de siempre, y esa es la decisión.** No hay un `resultado` nuevo:
+      el que vuelve y encuentra libre su horario recibe el mismo `ok` con su resumen, y el que
+      llega tarde el mismo `SLOT_OCUPADO` con alternativas. Lo único que viaja es la marca
+      `vuelveAlViejo`, que el compositor usa para la primera línea: *"Ese horario sigue libre."* o
+      *"Ese ya lo agarró otro cuando lo soltamos."*. Que siga libre **lo contesta la agenda**, no la
+      marca —ese es el *Hecho cuando* entero—, y el aviso de que *"todavía NO te lo reservé"* queda
+      igual que siempre: recuperarlo no lo reserva, por RF-3.6.
+
+      **Y la mitad que es del prompt, que sin ella el resto no se usa nunca.** El bloque `UN CAMBIO
+      A MEDIO HACER` ahora nombra el horario viejo con día y hora y dice que **no quedó guardado**:
+      que lo prepare igual que cualquier otro y que nunca le diga que lo tiene de vuelta sin
+      haberlo preparado. Sin eso el modelo tenía dos maneras de equivocarse y las dos terminan
+      igual de mal: darlo por recuperado —el cliente se presenta y no tiene turno— o darlo por
+      perdido, porque el mismo bloque dice que *"lo viejo ya no está"*, que es cierto del turno y no
+      del horario. Es la lección de A11 aplicada sin volver a pagarla: **la regla va donde está la
+      regla que compite**, que acá es ese bloque y no la descripción de la herramienta. La
+      descripción de `preparar_turno` **no se tocó**, y por eso esta tarea no arriesga lo medido en
+      A8/A11.
+
+      **25 tests nuevos** —`state.test.ts` 7 (2 del dato y 5 del predicado, que es puro),
+      `preparar-turno.test.ts` 7, `mudanza.test.ts` 3 de punta a punta, `compose.test.ts` 4,
+      `systemPrompt.test.ts` 3 y `index.test.ts` 1 de cableado—. **Ninguna expectativa vieja cambió
+      de resultado**: lo que se tocó de los tests existentes son fixtures y contextos que ahora
+      llevan el campo nuevo, y el tipado de `contexto()` en `preparar-turno.test.ts`, que pasó de
+      `Record<string, unknown>` a `Partial<ContextoPrepararTurno>`.
+
+      **Mutantes:** escribir `inicioViejo: null` en vez del horario mata **3** —el del dato y los
+      dos recorridos—; sacarle el vencimiento al predicado, **2**, uno por lado; hacer que la
+      comparación de horarios dé siempre `true`, **3**, incluido el del tercer horario; sacarle la
+      marca al `SLOT_OCUPADO`, **2**, que son los dos del *Hecho cuando*. Todos restituidos con
+      python.
+
+      **Y el quinto, que es el mismo de A12 y hay que volver a decirlo.** Cablear
+      `mudanza: null` en la rama de `preparar_turno` del despachador deja **3.177 de 3.178 en
+      verde** y borra la función entera en producción: el único que lo agarra es el test nuevo de
+      `index.test.ts`, escrito justo para eso. El campo obligatorio obliga a contestar la pregunta,
+      **no** a contestarla bien.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **78 pasados** y `npm test` **3.178 pasados en 85
+      archivos** (+25, de 3.153) · typecheck, lint, build y format:check, los cuatro limpios. El
+      `schema.prisma` no se tocó: `Conversacion.mudanza` ya era `Json` y el campo nuevo vive
+      adentro, así que no hubo migración.
 
 - [ ] **A14. La hora puntual libre se ofrece sola.** Habiendo un turno exacto a la hora pedida, la
       respuesta es esa hora y no la grilla del día.

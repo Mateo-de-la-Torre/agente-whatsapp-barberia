@@ -466,6 +466,19 @@ function textoMudanza(
   const local = aLocal(mudanza.inicio, datos.barberia.zonaHoraria);
   const paraQuien = mudanza.nombreTercero === null ? '' : ` Es para ${mudanza.nombreTercero}.`;
 
+  // **La mitad de RF-2.6 que le toca al prompt** (A13). El que se arrepiente
+  // —*“uy no, mejor dejame el de antes”*— no repite la hora: la dijimos
+  // nosotros. Sin esta línea el modelo tiene dos maneras de equivocarse, y las
+  // dos terminan igual de mal: darle el horario por recuperado sin preparar
+  // nada —se presenta y no tiene turno— o darlo por perdido porque el bloque
+  // de arriba dice que *“lo viejo ya no está”*, que es cierto del turno y no
+  // del horario. Quien sabe cuál de las dos es, es la agenda.
+  //
+  // El horario va escrito y no se le pide al modelo que se acuerde, igual que
+  // todo lo demás de este bloque. En las mudanzas de antes de A13 no está, y
+  // entonces no se nombra ninguna hora: no se inventa cuál era.
+  const elQueSolto = siSeArrepiente(mudanza.inicioViejo, datos.barberia.zonaHoraria);
+
   return (
     'UN CAMBIO A MEDIO HACER\n' +
     `El cliente está moviendo su turno: quiere ${servicio.nombre} el ` +
@@ -473,7 +486,28 @@ function textoMudanza(
     `${paraQuien} Falta la última mitad: **el turno nuevo todavía no existe**.\n` +
     'Si dice que sí —“dale”, “sí”, “preparalo”—, llamá a `preparar_turno` con ese servicio y ' +
     'ese horario. Si en cambio pide otro día u otra hora, buscá de nuevo: lo viejo ya no ' +
-    'está y **no puede quedarse sin ninguno**.'
+    `está y **no puede quedarse sin ninguno**.${elQueSolto}`
+  );
+}
+
+/**
+ * Qué hacer si se arrepiente, con el horario que soltó escrito (RF-2.6, A13).
+ *
+ * Vacío cuando la mudanza no lo trae, que son las escritas antes de A13: sin el
+ * dato no hay hora que nombrar, y una instrucción sobre *“el de antes”* sin
+ * decir cuál es le pide al modelo que se acuerde de lo que el sistema tendría
+ * que saber, que es justo lo que este bloque vino a dejar de hacer.
+ */
+function siSeArrepiente(inicioViejo: Date | null, zonaHoraria: string): string {
+  if (inicioViejo === null) return '';
+
+  const viejo = aLocal(inicioViejo, zonaHoraria);
+
+  return (
+    ` Si se arrepiente y quiere el de antes —el ${fechaEnPalabras(viejo)} a las ` +
+    `${viejo.hora}—, **ese horario no está guardado**: preparáselo igual que cualquier ` +
+    'otro, que es lo único que te dice si sigue libre o si se lo llevó otro. Nunca le ' +
+    'digas que lo tiene de vuelta sin haberlo preparado.'
   );
 }
 

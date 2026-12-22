@@ -483,6 +483,42 @@ describe('las dos mitades del turno (T37)', () => {
     expect(await prisma.turno.count({ where: { barberiaId: ids.barberia } })).toBe(0);
   });
 
+  prueba('y si es el horario que soltó, el texto lo dice (RF-2.6, A13)', async () => {
+    // **El cableado, que es lo único que este archivo prueba de A13.** La
+    // regla vive en el ejecutor y el texto en el compositor; lo que se mira
+    // acá es que el despachador le pase a `preparar_turno` la mudanza **del
+    // estado** y no un `null`.
+    //
+    // Es el mismo test que A12 necesitó y que no era obvio: el campo es
+    // obligatorio, así que el compilador obliga a poner algo, **y `null`
+    // compila**. Con `mudanza: null` cableado a mano, todo lo demás sigue en
+    // verde y la función entera desaparece en producción.
+    await limpiarAgenda();
+
+    const salida = await despachar(
+      'preparar_turno',
+      { servicio_id: ids.corte, inicio: INICIO.toISOString() },
+      {
+        estado: {
+          ...contexto().estado,
+          mudanza: {
+            servicioId: ids.corte,
+            inicio: new Date(INICIO.getTime() + 24 * 60 * 60 * 1000),
+            nombreTercero: null,
+            turnoId: 'trn-el-que-ya-se-cancelo',
+            inicioViejo: INICIO,
+            expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
+          },
+        },
+      },
+    );
+
+    expect(salida.resultado).toBe('ok');
+    expect(salida.texto).toMatch(/sigue libre/i);
+    // Y recuperarlo tampoco lo reserva: es una propuesta como cualquier otra.
+    expect(salida.texto).toContain('NO te lo reservé');
+  });
+
   prueba('el resumen no pide el nombre: eso es del mensaje de confirmación (RF-1.2)', async () => {
     await limpiarAgenda();
 
@@ -724,6 +760,7 @@ describe('el turno que ya existe (T38)', () => {
             inicio: new Date(INICIO_T38.getTime() + 24 * 60 * 60 * 1000),
             nombreTercero: null,
             turnoId: turno.id,
+            inicioViejo: INICIO_T38,
             expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
           },
         },

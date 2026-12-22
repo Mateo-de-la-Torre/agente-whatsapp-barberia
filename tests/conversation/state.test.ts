@@ -5,6 +5,7 @@ import {
   abrirConversacion,
   contarRepregunta,
   derivar,
+  esElHorarioQueSolto,
   reiniciarRepreguntas,
   guardarHorariosOfrecidos,
   guardarMudanza,
@@ -556,6 +557,7 @@ describe('state.ts', () => {
       inicio: new Date('2027-05-07T15:00:00.000Z'),
       nombreTercero: null,
       turnoId: 'trn-el-que-bloquea',
+      inicioViejo: new Date('2027-05-05T15:00:00.000Z'),
       expiraEn: new Date('2027-05-04T19:00:00.000Z'),
     };
 
@@ -605,6 +607,51 @@ describe('state.ts', () => {
         ahora: AHORA,
       });
       expect(estado.mudanza?.nombreTercero).toBe('Benja');
+    });
+
+    pruebaConBase('lleva el horario que el cliente suelta (RF-2.6, A13)', async () => {
+      // El otro extremo del cambio. `inicio` es el horario al que se muda y
+      // `inicioViejo` el que deja: sin este segundo, el que se arrepiente
+      // —*"mejor dejame el de antes"*— no tiene cómo ser reconocido, porque
+      // el turno que lo tenía ya está cancelado y el sistema solo se acuerda
+      // de su id.
+      const id = await conversacionEnCurso();
+
+      await guardarMudanza(prisma, id, MUDANZA);
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.mudanza?.inicioViejo).toEqual(new Date('2027-05-05T15:00:00.000Z'));
+    });
+
+    pruebaConBase('una mudanza escrita antes de A13 se lee igual, sin ese horario', async () => {
+      // La columna es `Json` y el despliegue se encuentra con lo que dejó el
+      // anterior: una mudanza guardada ayer no trae `inicioViejo`. Lo que no
+      // puede pasar es que se lea como ilegible, porque entonces el cambio a
+      // medio hacer se pierde entero y volvemos al agujero del 2026-11-14.
+      const id = await conversacionEnCurso();
+      await prisma.conversacion.update({
+        where: { id },
+        data: {
+          mudanza: {
+            servicioId: 'srv-corte',
+            inicio: '2027-05-07T15:00:00.000Z',
+            nombreTercero: null,
+            turnoId: 'trn-el-que-bloquea',
+            expiraEn: '2027-05-04T19:00:00.000Z',
+          },
+        },
+      });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+
+      expect(estado.mudanza?.turnoId).toBe('trn-el-que-bloquea');
+      expect(estado.mudanza?.inicioViejo).toBeNull();
     });
 
     pruebaConBase('guardar null la borra', async () => {
@@ -700,5 +747,63 @@ describe('state.ts', () => {
       expect(estado.horariosOfrecidos).toBeNull();
       expect(aviso).toHaveBeenCalledOnce();
     });
+  });
+});
+
+/**
+ * El predicado del arrepentimiento (RF-2.6, A13). Es puro: no necesita base.
+ *
+ * Vive en este módulo y no en el ejecutor por lo mismo que `mudanzaDelTurno`:
+ * la mudanza es un dato del estado y quien decide qué significa es quien la
+ * define. Lo que contesta es una sola pregunta —*"¿el horario que me están
+ * pidiendo es el que este cliente acaba de soltar?"*—, y de ahí sale la
+ * diferencia entre un turno cualquiera y el que vuelve.
+ */
+describe('esElHorarioQueSolto (RF-2.6, A13)', () => {
+  const AHORA_PURO = new Date('2027-05-04T13:00:00.000Z');
+  const VIEJO = new Date('2027-05-05T15:00:00.000Z');
+
+  const MUDANZA = {
+    servicioId: 'srv-corte',
+    inicio: new Date('2027-05-07T15:00:00.000Z'),
+    nombreTercero: null,
+    turnoId: 'trn-el-que-bloquea',
+    inicioViejo: VIEJO,
+    expiraEn: new Date('2027-05-04T19:00:00.000Z'),
+  };
+
+  it('el horario que soltó es el que soltó', () => {
+    expect(esElHorarioQueSolto(MUDANZA, VIEJO, AHORA_PURO)).toBe(true);
+  });
+
+  it('otro horario no lo es, aunque el cambio esté vivo', () => {
+    // El que después de cancelar pide un tercer horario no se está
+    // arrepintiendo: está eligiendo. Si esto dijera que sí, el mensaje le
+    // diría *"ese sigue libre"* sobre un horario que nunca tuvo.
+    const otro = new Date('2027-05-06T15:00:00.000Z');
+
+    expect(esElHorarioQueSolto(MUDANZA, otro, AHORA_PURO)).toBe(false);
+  });
+
+  it('sin mudanza no hay nada que soltar', () => {
+    expect(esElHorarioQueSolto(null, VIEJO, AHORA_PURO)).toBe(false);
+  });
+
+  it('una mudanza vencida tampoco, como en todo el resto', () => {
+    // El mismo criterio que la propuesta y que `mudanzaDelTurno`: lo de anoche
+    // no explica lo de esta mañana, y un cliente que escribe de nuevo al otro
+    // día pidiendo ese horario está sacando un turno, no volviendo atrás.
+    const vencida = { ...MUDANZA, expiraEn: new Date(AHORA_PURO.getTime() - 1) };
+
+    expect(esElHorarioQueSolto(vencida, VIEJO, AHORA_PURO)).toBe(false);
+  });
+
+  it('una mudanza sin el horario viejo no inventa cuál era', () => {
+    // Las de antes de A13, que siguen en la columna `Json`. Sin el dato, el
+    // cliente lee el resumen de siempre: es una función de menos, no una
+    // afirmación falsa.
+    const vieja = { ...MUDANZA, inicioViejo: null };
+
+    expect(esElHorarioQueSolto(vieja, VIEJO, AHORA_PURO)).toBe(false);
   });
 });

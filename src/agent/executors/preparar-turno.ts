@@ -9,9 +9,11 @@ import { turnoFuturoActivo } from '../../domain/booking';
 import type { Politica } from '../../domain/policy';
 import { aLocal, type Fecha, type Hora } from '../../domain/time';
 import {
+  esElHorarioQueSolto,
   guardarHorariosOfrecidos,
   guardarMudanza,
   guardarPropuesta,
+  type MudanzaPendiente,
 } from '../../conversation/state';
 import {
   buscarDisponibilidad,
@@ -141,6 +143,14 @@ export type SalidaPrepararTurno =
   | {
       resultado: 'ok';
       propuesta: ResumenPropuesta;
+      /**
+       * Este horario es el que el cliente acababa de soltar (RF-2.6, A13).
+       *
+       * Lo decide el ejecutor y no el compositor: la marca sale de la mudanza,
+       * que es un dato del sistema, y acá es donde está. El mensaje la usa para
+       * nombrarlo como **el suyo** y no como un turno cualquiera.
+       */
+      vuelveAlViejo?: boolean;
     }
   /**
    * El horario no existe en la grilla del barbero, o cae fuera de la ventana de
@@ -156,7 +166,13 @@ export type SalidaPrepararTurno =
       alQueApuntaba: AlQueApuntaba | null;
     }
   /** Se lo ganaron entre la oferta y el pedido (RF-3.4), con alternativas. */
-  | { resultado: 'SLOT_OCUPADO'; servicio: ServicioPropuesto; horarios: HorarioOfrecido[] }
+  | {
+      resultado: 'SLOT_OCUPADO';
+      servicio: ServicioPropuesto;
+      horarios: HorarioOfrecido[];
+      /** El que soltó y ya no está: la otra mitad de RF-2.6 (A13). */
+      vuelveAlViejo?: boolean;
+    }
   /** Ya tiene uno por delante: se le informa y se le ofrece cambiarlo (RF-3.5). */
   | { resultado: 'YA_TIENE_TURNO'; turno: TurnoVigente }
   | { resultado: 'SERVICIO_INEXISTENTE' }
@@ -167,6 +183,21 @@ export interface ContextoPrepararTurno {
   clienteId: string;
   conversacionId: string;
   ahora: Date;
+  /**
+   * El cambio a medio hacer, leído del estado por el despachador (A13).
+   *
+   * **Obligatorio y no opcional a propósito**, igual que en el ejecutor de
+   * cancelar: es el único dato que distingue al que se arrepiente del que saca
+   * un turno, así que un `?` dejaría que un llamador nuevo se lo olvide y se
+   * quede en silencio con la conducta vieja. Que la respuesta pueda ser `null`
+   * no es lo mismo que no contestar.
+   *
+   * Entra por parámetro y no se lee acá adentro aunque este ejecutor sí
+   * conozca la conversación: el ciclo ya leyó el estado una vez, y dos
+   * lecturas del mismo dato en el mismo ciclo son dos cosas que se pueden
+   * contradecir.
+   */
+  mudanza: MudanzaPendiente | null;
 }
 
 export interface ArgumentosPrepararTurno {
@@ -573,6 +604,11 @@ export async function prepararTurno(
         inicio,
         nombreTercero: argumentos.nombre_tercero ?? null,
         turnoId: vigente.id,
+        // El horario que suelta, además del turno que lo tenía (RF-2.6, A13).
+        // Es el mismo instante y el id ya está arriba, pero el id deja de
+        // servir apenas ese turno se cancela —y se cancela enseguida—: lo que
+        // el arrepentido necesita que el sistema recuerde es la hora.
+        inicioViejo: vigente.inicio,
         expiraEn: new Date(contexto.ahora.getTime() + HORAS_PARA_CONFIRMAR * HORA_MS),
       });
     }
@@ -614,6 +650,18 @@ export async function prepararTurno(
     };
   }
 
+  // **RF-2.6: el que se arrepiente** (A13, D9). Acá abajo el cliente no tiene
+  // ningún turno por delante —la rama de arriba ya contestó por el que sí—, y
+  // este horario puede ser justo el que acaba de soltar para mudarse. Las dos
+  // respuestas que siguen son las mismas de siempre; lo único que cambia es
+  // que el mensaje sabe que ese horario era **el suyo**.
+  //
+  // Que siga libre o no **lo contesta la agenda**, no esta marca: entre la
+  // cancelación y el arrepentimiento el horario volvió al mundo y lo pudo
+  // tomar cualquiera, incluso Fresha desde el mismo calendario. Por eso la
+  // marca viaja sobre los dos resultados y no reemplaza a ninguno.
+  const vuelveAlViejo = esElHorarioQueSolto(contexto.mudanza, inicio, contexto.ahora);
+
   // Se lo ganaron entre la oferta y el pedido (RF-3.4). Llegar hasta acá sin ser
   // ofrecible **solo puede ser `OCUPADO`**: los motivos de grilla ya contestaron
   // arriba. Es la mitad de `revisarInicio` que no subió, y el porqué está en el
@@ -630,6 +678,7 @@ export async function prepararTurno(
         fecha_preferida: local.fecha,
         hora_preferida: local.hora,
       }),
+      vuelveAlViejo,
     };
   }
 
@@ -647,6 +696,9 @@ export async function prepararTurno(
   // La mudanza terminó: el horario nuevo ya tiene su resumen esperando el sí
   // (T52f). Dejarla viva haría que la próxima cancelación —la que sea— le
   // ofreciera preparar esto de nuevo.
+  //
+  // **También cuando lo que se preparó fue el viejo** (RF-2.6): el que vuelve
+  // atrás decidió no mudarse, y el cambio se cierra igual.
   await guardarMudanza(db, contexto.conversacionId, null);
 
   return {
@@ -661,5 +713,6 @@ export async function prepararTurno(
       nombreTercero,
       expiraEn,
     },
+    vuelveAlViejo,
   };
 }
