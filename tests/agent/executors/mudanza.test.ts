@@ -184,7 +184,16 @@ const contexto = () => ({
  * compositor. El despachador hace exactamente esto con `contexto.estado`.
  */
 async function contextoDeCancelar() {
-  return { ...contexto(), mudanza: (await elEstado()).mudanza };
+  const estado = await elEstado();
+
+  // Los dos salen del estado leído y no de un armado a mano, que es lo que hace
+  // el despachador: la mudanza desde A12 y el turno del que se viene hablando
+  // desde A20. Fijarlos acá probaría el doble y no la cadena.
+  return {
+    ...contexto(),
+    mudanza: estado.mudanza,
+    turnoDelQueHablamos: estado.turnoDelQueHablamos,
+  };
 }
 
 /**

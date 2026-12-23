@@ -262,7 +262,16 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
           // el mismo dato o se contradicen.
           await cancelarTurnoDelCliente(
             db,
-            { ...sobreSuTurno, mudanza: contexto.estado.mudanza },
+            {
+              ...sobreSuTurno,
+              mudanza: contexto.estado.mudanza,
+              // De cuál se viene hablando (RF-7.4, A19, A20): el que el sistema
+              // nombró en el mensaje anterior. Por el mismo camino que la
+              // mudanza y desde el mismo estado leído, porque es el mismo tipo
+              // de dato —lo que el cliente tiene a la vista, escrito en vez de
+              // confiado a la memoria del modelo—.
+              turnoDelQueHablamos: contexto.estado.turnoDelQueHablamos,
+            },
             leido.data,
             puertos.espejo,
           ),
@@ -371,6 +380,13 @@ export function turnoQueNombra(salida: SalidaDeUnEjecutor): string | null | unde
   if (salida.resultado === 'CANCELADO') return null;
 
   if (!('turno' in salida)) return undefined;
+
+  // **Un mensaje que nombra varios no dice de cuál se habla** (A20). Pasa en
+  // `TURNO_ACTIVO`, que lleva los dos campos: el molde nombra uno hasta A21 y
+  // los hechos llevan todos, así que lo que el cliente lee puede nombrar los
+  // dos. Anotar el primero sería elegir por él, y lo que viene atrás de este
+  // campo es el único camino de la spec que borra algo que ya tiene.
+  if ('turnos' in salida && salida.turnos.length > 1) return undefined;
 
   return salida.turno.id;
 }

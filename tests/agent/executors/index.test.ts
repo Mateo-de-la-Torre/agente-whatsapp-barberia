@@ -932,6 +932,34 @@ describe('el turno que ya existe (T38)', () => {
       expect(await deCualSeHabla()).toBe(turno.id);
     });
 
+    prueba('la consulta que nombra dos no elige por él (RF-7.4, A20)', async () => {
+      // **El mismo criterio de `turno` contra `turnos`, visto desde el otro
+      // lado.** `TURNO_ACTIVO` lleva los dos campos: el molde nombra uno hasta
+      // A21 y los hechos llevan todos, así que un mensaje con dos turnos
+      // adentro no dice de cuál se está hablando. Anotar el primero sería
+      // elegir por el cliente, y el que elige después paga: lo que viene
+      // atrás es el unico camino que borra algo que ya tiene.
+      await agendar();
+      await agendar(SEGUNDO_T38, false);
+      await anotar(null);
+
+      const salida = await despachar('consultar_turno');
+
+      expect(salida.resultado).toBe('TURNO_ACTIVO');
+      expect(salida.datos?.turnos).toHaveLength(2);
+      expect(await deCualSeHabla()).toBeNull();
+    });
+
+    prueba('y con uno solo la consulta sí lo anota', async () => {
+      // El contraste que hace que el de arriba no pase por vacío.
+      const turno = await agendar();
+      await anotar(null);
+
+      await despachar('consultar_turno');
+
+      expect(await deCualSeHabla()).toBe(turno.id);
+    });
+
     prueba('y un mensaje que no habla de ningún turno tampoco', async () => {
       // La regla completa es **nombra uno, lo anota; cancela el que nombra, lo
       // borra; todo lo demás lo deja como está**. Que listar servicios no lo
@@ -944,6 +972,49 @@ describe('el turno que ya existe (T38)', () => {
 
       expect(await deCualSeHabla()).toBe(turno.id);
     });
+  });
+
+  prueba(
+    'cancelar_turno cancela el que estaba anotado, no el más próximo (RF-7.4, A20)',
+    async () => {
+      // **El cableado, que es lo único que este archivo prueba de A20.** La
+      // regla vive en el ejecutor y sus caminos los prueba su propio archivo; lo
+      // que se mira acá es que el despachador le baje
+      // `contexto.estado.turnoDelQueHablamos` y no un `null` cableado, que es el
+      // mismo descuido que A12 midió: el campo es obligatorio, así que el
+      // compilador obliga a poner algo, y `null` compila dejando todo en verde
+      // mientras la funcionalidad desaparece en producción.
+      const elMartes = await agendar();
+      const elMiercoles = await agendar(SEGUNDO_T38, false);
+
+      const salida = await despachar(
+        'cancelar_turno',
+        { confirmado: true },
+        { estado: { ...contexto().estado, turnoDelQueHablamos: elMiercoles.id } },
+      );
+
+      expect(salida.resultado).toBe('CANCELADO');
+      expect((await prisma.turno.findUniqueOrThrow({ where: { id: elMiercoles.id } })).estado).toBe(
+        'cancelado',
+      );
+      expect((await prisma.turno.findUniqueOrThrow({ where: { id: elMartes.id } })).estado).toBe(
+        'confirmado',
+      );
+    },
+  );
+
+  prueba('y con dos turnos y nada anotado pregunta cuál, sin tocar la agenda', async () => {
+    await agendar();
+    await agendar(SEGUNDO_T38, false);
+
+    const salida = await despachar('cancelar_turno', { confirmado: true });
+
+    expect(salida.resultado).toBe('CUAL_TURNO');
+    expect(salida.texto).toContain('14:00');
+    expect(salida.texto).toContain('09:20');
+    expect(
+      await prisma.turno.count({ where: { clienteId: ids.cliente, estado: 'confirmado' } }),
+    ).toBe(2);
   });
 
   prueba('cancelar_turno con confirmado false avisa y NO cancela (RF-5.1)', async () => {

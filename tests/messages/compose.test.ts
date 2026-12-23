@@ -482,6 +482,61 @@ describe('lo que respalda el texto ante el modelo (T52n)', () => {
   });
 });
 
+/**
+ * La pregunta de cuál cancelar (RF-7.4, A20).
+ *
+ * Es el mensaje de un ejecutor que **no escribió nada** porque no podía saber
+ * de cuál le hablaban. Lo que tiene que decir son dos cosas: cuáles son —con
+ * día y hora, RF-7.3— y que falta elegir.
+ */
+describe('cuál de los turnos (RF-7.4, A20)', () => {
+  const EL_LUNES = { ...TURNO_ACTIVO, id: 'turno-2', fecha: '2026-11-02', hora: '10:00' };
+
+  function preguntando(turnos: unknown[]): string {
+    return texto({ resultado: 'CUAL_TURNO', turnos } as SalidaDeUnEjecutor);
+  }
+
+  it('los nombra a los dos, con día y hora, y pregunta cuál', () => {
+    const t = preguntando([TURNO_ACTIVO, EL_LUNES]);
+
+    expect(t).toContain('Corte de pelo mañana a las 14:00');
+    expect(t).toContain('Corte de pelo el lunes 2 a las 10:00');
+    expect(t).toMatch(/cuál/i);
+  });
+
+  it('no dice que canceló nada, porque no canceló nada', () => {
+    // El molde de un camino que **no escribe** no puede sonar a uno que sí: el
+    // cliente que lee *"listo"* deja de mirar la agenda.
+    const t = preguntando([TURNO_ACTIVO, EL_LUNES]);
+
+    expect(t).not.toMatch(/cancelé|listo/i);
+  });
+
+  it('los hechos llevan los dos, que es desde donde se redacta', () => {
+    // Cae del lado del modelo —no hay botones ni escritura afirmada—, así que
+    // lo que el cliente lee se escribe desde los hechos. Un turno que no viaje
+    // acá es uno que el modelo no puede nombrar (RF-7.3).
+    const mensaje = componer(
+      { resultado: 'CUAL_TURNO', turnos: [TURNO_ACTIVO, EL_LUNES] } as SalidaDeUnEjecutor,
+      CONTEXTO,
+    );
+
+    expect(mensaje.datos?.turnos?.map((turno) => turno.hora)).toEqual(['14:00', '10:00']);
+    // Y **no** lleva `turno`: no hay uno del que este mensaje hable, que es
+    // justo lo que la pregunta dice.
+    expect(mensaje.datos?.turno).toBeUndefined();
+  });
+
+  it('con tres los nombra a los tres', () => {
+    const elMartes = { ...TURNO_ACTIVO, id: 'turno-3', fecha: '2026-11-03', hora: '16:00' };
+    const t = preguntando([TURNO_ACTIVO, EL_LUNES, elMartes]);
+
+    expect(t).toContain('14:00');
+    expect(t).toContain('10:00');
+    expect(t).toContain('16:00');
+  });
+});
+
 describe('la cancelación que es media mudanza (T52f)', () => {
   /** El viernes 30 a las 12:00, que es lo que el cliente quiso mover. */
   const QUERIA = new Date('2026-10-30T15:00:00.000Z');

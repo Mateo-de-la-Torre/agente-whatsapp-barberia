@@ -451,8 +451,8 @@ function abreLaConversacion(contexto: ContextoDelTexto): boolean {
  * **Condicionarlo a `esDeterminista` sería peor, y se midió antes de decidirlo.**
  * Reabriría T52m justo en el camino de fallo: dos ciclos seguidos con la
  * redacción caída vuelven a mandar el mismo molde, y el cliente vuelve a leer
- * el mismo texto dos veces. De las veintisiete salidas que `linea.test.ts`
- * recorre, **las veintisiete** se repiten letra por letra y **trece** son del
+ * el mismo texto dos veces. De las veintiocho salidas que `linea.test.ts`
+ * recorre, **las veintiocho** se repiten letra por letra y **trece** son del
  * lado del molde, así que esta función no es código muerto: entre ellas está
  * `SIN_TURNO`, que es el caso del 2026-11-19 que la creó.
  *
@@ -460,7 +460,7 @@ function abreLaConversacion(contexto: ContextoDelTexto): boolean {
  * modelo** es dónde vive: en `texto` y en ningún otro campo. La segunda vuelta
  * recibe **los hechos** y devuelve un borrador que reemplaza `texto` entero, así
  * que el prefijo se va con él sin que nadie tenga que acordarse de sacarlo. Hay
- * un test que lo fija sobre las veintisiete.
+ * un test que lo fija sobre las veintiocho.
  *
  * **Lo que sí queda abierto, dicho acá porque es donde se va a buscar.** El
  * texto prefijado sí llega al modelo, pero por el **historial** y no por los
@@ -702,6 +702,23 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
       `${duracionTexto(turno.servicio.duracionMin)}, ${enPesos(turno.servicio.precio)}. ${turno.direccion}.`,
       turno.nombreTercero === null ? null : `El turno es para ${turno.nombreTercero}.`,
     ]);
+  }
+
+  if (salida.resultado === 'CUAL_TURNO') {
+    // **El mensaje de un ejecutor que no escribió nada** (RF-7.4, A20). Dos
+    // cosas y en este orden: cuáles son —con día y hora, que es lo que RF-7.3
+    // pide y sin lo cual la pregunta no se puede contestar— y recién después
+    // la pregunta.
+    //
+    // **No dice "listo" ni "cancelé".** El molde de un camino que no escribe no
+    // puede sonar a uno que sí: el cliente que lee que ya está deja de mirar la
+    // agenda, y acá sus dos turnos siguen en pie.
+    const cada = salida.turnos.map(
+      (turno) =>
+        `${turno.servicio.nombre} ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}`,
+    );
+
+    return juntar([`Tenés ${cada.length} turnos: ${enumerar(cada)}.`, '¿Cuál querés cancelar?']);
   }
 
   if (salida.resultado === 'AVISO_DE_CANCELACION') {

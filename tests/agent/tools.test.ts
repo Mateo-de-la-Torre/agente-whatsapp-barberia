@@ -155,6 +155,31 @@ describe('el aislamiento del tenant y del cliente', () => {
       expect(Object.keys(buscar(nombre).input_schema.properties)).not.toContain('turno_id');
     }
   });
+
+  /**
+   * **El candado de RF-7.4** (A20), que es el que protege el único camino
+   * destructivo de la spec.
+   *
+   * Con varios turnos, *"cuál se cancela"* la contesta
+   * `Conversacion.turnoDelQueHablamos` —escrito por el sistema cuando armó el
+   * mensaje anterior— y nunca un argumento. La respuesta fácil a esa pregunta
+   * es un `turno_id` acá, y le devolvería al modelo una decisión que borra algo
+   * que el cliente ya tiene: es justo lo que el par `preparar_turno` +
+   * `confirmar_turno` evita desde la 001 (D3).
+   *
+   * El de arriba fija que el esquema no lo declara; este fija la otra mitad,
+   * que es la que de verdad corre: aunque el modelo lo invente igual, **no
+   * llega al ejecutor**.
+   */
+  it('y si el modelo igual manda un turno_id, no llega al ejecutor (RF-7.4, A20)', () => {
+    const leido = HERRAMIENTAS_POR_NOMBRE.cancelar_turno.argumentos.parse({
+      confirmado: true,
+      turno_id: 'el-turno-de-otro',
+    });
+
+    expect(leido).toEqual({ confirmado: true });
+    expect(leido).not.toHaveProperty('turno_id');
+  });
 });
 
 describe('los parámetros de cada herramienta', () => {

@@ -229,7 +229,14 @@ async function cancelar(
 ) {
   return cancelarTurnoDelCliente(
     prisma,
-    { barberiaId: ids.barberia, clienteId: ids.cliente, ahora: AHORA, mudanza: null, ...sobre },
+    {
+      barberiaId: ids.barberia,
+      clienteId: ids.cliente,
+      ahora: AHORA,
+      mudanza: null,
+      turnoDelQueHablamos: null,
+      ...sobre,
+    },
     { confirmado },
     puertos,
   );
@@ -400,23 +407,24 @@ describe('la cancelación: con `confirmado: true` (RF-5.1, RF-5.3)', () => {
     expect(guardado.canceladoEn?.toISOString()).toBe(AHORA.toISOString());
   });
 
-  prueba('con dos por delante cancela el más próximo y deja el otro en pie (A17)', async () => {
-    // **El freno que A17 dejó sin nadie mirándolo, y que encontró el mutante.**
-    // Desde que `consultar_turno` lee la lista por su cuenta, el `[0]` de
-    // `turnoQueViene` quedó sirviendo nada más que a este camino y al de
-    // confirmar —y éste es el único de la spec que **borra** algo—. Cancelar el
-    // más lejano no es un error cosmético: le saca al cliente un turno que el
-    // mensaje no nombró. Cuál se cancela de verdad lo decide A20 con el turno
-    // del que se viene hablando; hasta entonces es el que viene, y esto es lo
-    // que lo fija.
+  prueba('con dos por delante y nada nombrado no cancela ninguno (A17 → A20)', async () => {
+    // **La pregunta que el mutante de A17 dejó al descubierto, contestada.** Con
+    // `consultar_turno` leyendo la lista por su cuenta, el `[0]` de
+    // `turnoQueViene` quedó sirviendo nada más que a este camino —el único de la
+    // spec que **borra** algo— y A17 lo fijó en *"el más próximo"* dejando dicho
+    // que cuál se cancela de verdad lo decidía A20.
+    //
+    // **Y la respuesta de A20 es que no lo decide el sistema solo.** Cancelar el
+    // más próximo le sacaba al cliente un turno que el mensaje no nombró, igual
+    // que cancelar el más lejano: el problema no era cuál de los dos, era
+    // elegir. Esta expectativa cambia a propósito (D6).
     const elQueViene = await agendar({ inicio: enFunes(MARTES, '14:00') });
     const elLejano = await agendar({ inicio: enFunes(MARTES, '20:00') });
 
     const salida = await cancelar(true);
 
-    if (salida.resultado !== 'CANCELADO') throw new Error('se esperaba CANCELADO');
-    expect(salida.turno.id).toBe(elQueViene.id);
-    expect((await estadoDe(elQueViene.id)).estado).toBe('cancelado');
+    expect(salida.resultado).toBe('CUAL_TURNO');
+    expect((await estadoDe(elQueViene.id)).estado).toBe('confirmado');
     expect((await estadoDe(elLejano.id)).estado).toBe('confirmado');
   });
 
@@ -654,6 +662,154 @@ describe('la confirmación que se saca, y la que no se saca nunca (RF-2.1, RF-2.
   });
 });
 
+/**
+ * **Cuál se cancela cuando hay varios** (RF-7.4, A20).
+ *
+ * Es la duda abierta de la spec —*"¿cómo elige el sistema cuál turno cancelar
+ * sin darle un id al modelo?"*— y el único camino de la spec que **borra** algo
+ * que el cliente ya tiene. La respuesta es la que A19 dejó puesta: el turno sale
+ * de `Conversacion.turnoDelQueHablamos`, que escribió el sistema cuando armó el
+ * mensaje anterior. El modelo no puede nombrar un turno que el cliente no haya
+ * visto, y eso es la garantía entera.
+ *
+ * Tres caminos y los tres importan: el que se nombró, el único que tiene cuando
+ * no hay ambigüedad, y **no escribir** cuando tiene varios y nada dice de cuál.
+ */
+describe('cuál se cancela cuando hay varios (RF-7.4, A20)', () => {
+  /** El segundo turno: el jueves a las 11:00, dos días después del martes. */
+  const JUEVES = '2026-10-22';
+
+  async function losDos() {
+    const elMartes = await agendar({ inicio: enFunes(MARTES, '14:00') });
+    const elJueves = await agendar({ inicio: enFunes(JUEVES, '11:00') });
+
+    return { elMartes, elJueves };
+  }
+
+  prueba('cancela el que se nombró, y no el más próximo', async () => {
+    // **El test que de verdad fija RF-7.4.** Antes de A20 este ejecutor
+    // arrancaba con `turnoQueViene` y el más próximo era el del martes: el
+    // cliente que venía hablando del jueves perdía el del martes.
+    const { elMartes, elJueves } = await losDos();
+
+    const salida = await cancelar(true, { turnoDelQueHablamos: elJueves.id });
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await estadoDe(elJueves.id)).estado).toBe('cancelado');
+    expect((await estadoDe(elMartes.id)).estado).toBe('confirmado');
+  });
+
+  prueba('y el aviso habla de ese mismo, no del más próximo', async () => {
+    // El aviso es lo que el cliente lee antes de decir que sí, así que el
+    // turno que nombra tiene que ser el mismo que después se cancela: si el
+    // aviso dijera el martes y el sí borrara el jueves, el cargo avisado sería
+    // el del turno equivocado.
+    const { elJueves } = await losDos();
+
+    const salida = await cancelar(false, { turnoDelQueHablamos: elJueves.id });
+
+    if (salida.resultado !== 'AVISO_DE_CANCELACION') throw new Error(salida.resultado);
+    expect(salida.turno.id).toBe(elJueves.id);
+    expect(salida.turno.hora).toBe('11:00');
+  });
+
+  prueba('con dos y nada anotado no cancela nada: pregunta cuál', async () => {
+    // **El Hecho cuando de la tarea.** Un ejecutor que no puede saber de cuál
+    // le hablan no escribe: la respuesta correcta no es cancelar el más
+    // próximo, es preguntar.
+    const { elMartes, elJueves } = await losDos();
+
+    const salida = await cancelar(true, { turnoDelQueHablamos: null });
+
+    expect(salida.resultado).toBe('CUAL_TURNO');
+    expect((await estadoDe(elMartes.id)).estado).toBe('confirmado');
+    expect((await estadoDe(elJueves.id)).estado).toBe('confirmado');
+    expect(await bloquesEnPie()).toBe(2);
+  });
+
+  prueba('y devuelve los dos, del más próximo al más lejano, para nombrarlos', async () => {
+    // Con día y hora, que es lo que RF-7.3 pide: una pregunta que diga *"¿cuál
+    // de los dos?"* sin decir cuáles son no se puede contestar.
+    await losDos();
+
+    const salida = await cancelar(false, { turnoDelQueHablamos: null });
+
+    if (salida.resultado !== 'CUAL_TURNO') throw new Error(salida.resultado);
+    expect(salida.turnos.map((turno) => turno.hora)).toEqual(['14:00', '11:00']);
+    expect(salida.turnos.map((turno) => turno.fecha)).toEqual([MARTES, JUEVES]);
+  });
+
+  prueba('con uno solo no pregunta nada, aunque no haya nada anotado', async () => {
+    // **El caso común, y el que no puede cambiar.** Con un solo turno no hay
+    // ambigüedad que resolver: el único que tiene es el que tiene a la vista.
+    // Preguntar acá sería un mensaje de más en el camino de siempre.
+    const turno = await agendar({ inicio: enFunes(MARTES, '14:00') });
+
+    const salida = await cancelar(true, { turnoDelQueHablamos: null });
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await estadoDe(turno.id)).estado).toBe('cancelado');
+  });
+
+  prueba('un id anotado que ya no está no lo frena si le queda uno solo', async () => {
+    // El puntero vence solo: entre el mensaje que lo nombró y el sí del
+    // cliente, ese turno pudo cancelarse desde cualquier otro lado. Con uno
+    // solo por delante no hay nada que preguntar, así que el id viejo se
+    // ignora en vez de convertirse en una pregunta sin motivo.
+    const turno = await agendar({ inicio: enFunes(MARTES, '14:00') });
+
+    const salida = await cancelar(true, { turnoDelQueHablamos: 'un-turno-que-ya-no-esta' });
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await estadoDe(turno.id)).estado).toBe('cancelado');
+  });
+
+  prueba('pero con dos sí: un id que no está entre los suyos pregunta', async () => {
+    const { elMartes, elJueves } = await losDos();
+
+    const salida = await cancelar(true, { turnoDelQueHablamos: 'un-turno-que-ya-no-esta' });
+
+    expect(salida.resultado).toBe('CUAL_TURNO');
+    expect((await estadoDe(elMartes.id)).estado).toBe('confirmado');
+    expect((await estadoDe(elJueves.id)).estado).toBe('confirmado');
+  });
+
+  prueba('el id anotado se busca entre los suyos, así que no alcanza al de otro', async () => {
+    // **El candado de la garantía, y no es teórico.** Lo anotado es un id
+    // pelado sin clave foránea: si el ejecutor lo usara para ir a buscar el
+    // turno a la base, un valor equivocado podría apuntar al de otra persona.
+    // La búsqueda se hace **dentro de la lista del cliente**, que ya viene
+    // filtrada por él, así que el peor caso es que no lo encuentre.
+    // Inicios distintos: el indice unico de `BloqueOcupado` es por barberia y
+    // hora, asi que dos turnos a la misma hora no pueden convivir ni siendo de
+    // clientes distintos.
+    const delOtro = await agendar({ clienteId: ids.otroCliente, inicio: enFunes(JUEVES, '11:00') });
+    const suyo = await agendar({ inicio: enFunes(MARTES, '14:00') });
+
+    const salida = await cancelar(true, { turnoDelQueHablamos: delOtro.id });
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await estadoDe(suyo.id)).estado).toBe('cancelado');
+    expect((await estadoDe(delOtro.id)).estado).toBe('confirmado');
+  });
+
+  prueba('sin ningún turno sigue siendo SIN_TURNO y no la pregunta', async () => {
+    const salida = await cancelar(true, { turnoDelQueHablamos: 'cualquiera' });
+
+    expect(salida.resultado).toBe('SIN_TURNO');
+  });
+
+  prueba('la pregunta no encola ningún borrado en el calendario', async () => {
+    // Lo mismo que el aviso: lo que no se cancela no se borra del calendario.
+    await losDos();
+    const { puertos, encolados } = espejoQueAnota();
+
+    await cancelar(true, { turnoDelQueHablamos: null }, puertos);
+
+    expect(encolados).toEqual([]);
+  });
+});
+
 describe('la carrera contra el reloj', () => {
   /**
    * La misma base, pero con un turno futuro que ya no es futuro.
@@ -709,7 +865,15 @@ describe('la carrera contra el reloj', () => {
 
     const salida = await cancelarTurnoDelCliente(
       conUnTurnoQueYaEmpezo(inicio, turno.id),
-      { barberiaId: ids.barberia, clienteId: ids.cliente, ahora: AHORA, mudanza: null },
+      {
+        barberiaId: ids.barberia,
+        clienteId: ids.cliente,
+        ahora: AHORA,
+        mudanza: null,
+        // El doble devuelve un solo turno, así que no hay cuál que elegir
+        // (A20): lo que se prueba acá es la guarda del dominio.
+        turnoDelQueHablamos: null,
+      },
       { confirmado: true },
       espejo.puertos,
     );
@@ -741,6 +905,7 @@ describe('la carrera contra el reloj', () => {
         barberiaId: ids.barberia,
         clienteId: ids.cliente,
         ahora: AHORA,
+        turnoDelQueHablamos: null,
         mudanza: {
           servicioId: ids.corte,
           inicio: enFunes(MARTES, '16:00'),

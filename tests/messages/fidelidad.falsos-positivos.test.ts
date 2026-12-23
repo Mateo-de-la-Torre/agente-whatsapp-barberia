@@ -29,8 +29,8 @@ import { moldeDeHoy, SITUACIONES } from '../../src/eval/situaciones';
  * tasa = moldes rechazados / moldes de mensajes del lado del modelo
  * ```
  *
- * **Las tres poblaciones, y cada una dice algo distinto.** Los **veintisiete**
- * mensajes de los diecisiete códigos (R14) son la población completa de lo que
+ * **Las tres poblaciones, y cada una dice algo distinto.** Los **veintiocho**
+ * mensajes de los dieciocho códigos (R14) son la población completa de lo que
  * el agente sabe contestar. Las **cinco situaciones** del corpus (R2) son texto
  * que un cliente leyó de verdad. La **línea base** (R6) es el archivo que R23
  * va a comparar, y acá se vuelve a medir con el guardia de verdad: su columna
@@ -64,7 +64,7 @@ import { moldeDeHoy, SITUACIONES } from '../../src/eval/situaciones';
  * guardia; pasado eso, es él el que está decidiendo cuánto de la spec corre, y
  * entonces hay que sacarle una forma de encima.
  *
- * Es un umbral grueso a propósito y conviene decirlo: con catorce mensajes del
+ * Es un umbral grueso a propósito y conviene decirlo: con quince mensajes del
  * lado del modelo, **un caso son 6,7 puntos**, así que lo que de verdad fija es
  * *"no más de uno"*. Es la misma razón por la que la fidelidad se informa en
  * casos y nunca en promedio (R4).
@@ -224,7 +224,7 @@ const CON_HORARIOS: SalidaDeUnEjecutor = {
   franjaVacia: null,
   diaSinLugar: null,
 };
-/** Los dieciocho valores que `resultado` puede tomar, leídos del tipo. */
+/** Los diecinueve valores que `resultado` puede tomar, leídos del tipo. */
 type CodigoDeResultado = SalidaDeUnEjecutor['resultado'];
 
 const HORARIOS = [LAS_ONCE, { ...LAS_ONCE, hora: '11:40' }];
@@ -280,6 +280,7 @@ const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
   SIN_TURNO: [{ resultado: 'SIN_TURNO' }],
   TURNO_YA_PASO: [{ resultado: 'TURNO_YA_PASO' }],
   TURNO_ACTIVO: [{ resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] }],
+  CUAL_TURNO: [{ resultado: 'CUAL_TURNO', turnos: [TURNO, { ...TURNO, hora: '15:20' }] }],
   AVISO_DE_CANCELACION: [
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: PENALIDAD },
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: SIN_CARGO },
@@ -292,12 +293,12 @@ const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
 };
 
 /**
- * Las veintisiete salidas con su nombre, **derivado** del código y no escrito a
+ * Las veintiocho salidas con su nombre, **derivado** del código y no escrito a
  * mano: una lista de nombres al lado de la de salidas es otra lista que
  * envejece.
  *
  * Está en el módulo y no adentro de un describe porque la recorren **dos**: el
- * de los diecisiete códigos (R14) y el del prefijo de la repetición (R15), que
+ * de los dieciocho códigos (R14) y el del prefijo de la repetición (R15), que
  * necesita las salidas y no los mensajes ya compuestos —compone cada una dos
  * veces, con otro contexto—.
  */
@@ -309,24 +310,24 @@ const CON_NOMBRE: Array<[string, SalidaDeUnEjecutor]> = Object.entries(LAS_SALID
     ]),
 );
 
-/** Los veintisiete mensajes de R14, compuestos y pasados por el guardia. */
-const LOS_VEINTISIETE: Mirado[] = CON_NOMBRE.map(([nombre, salida]) => {
+/** Los veintiocho mensajes de R14, compuestos y pasados por el guardia. */
+const LOS_VEINTIOCHO: Mirado[] = CON_NOMBRE.map(([nombre, salida]) => {
   const mensaje = componer(salida, CONTEXTO);
 
   return mirar(nombre, mensaje.texto, mensaje.datos, !esDeterminista(mensaje));
 });
 
-const LOS_QUE_MIRA = LOS_VEINTISIETE.filter((mirado) => mirado.alModelo);
+const LOS_QUE_MIRA = LOS_VEINTIOCHO.filter((mirado) => mirado.alModelo);
 
 /** Las formas que quedaron sin respaldo en un mensaje, leídas de la clave. */
 function formasDe(mirado: Mirado): Set<string> {
   return new Set(mirado.veredicto.sinRespaldo.map((clave) => clave.split(':')[0]));
 }
 
-describe('la tasa sobre los diecisiete códigos: la población completa (RF-3.2)', () => {
-  it('veintisiete mensajes, y catorce los mira el guardia', () => {
-    expect(LOS_VEINTISIETE).toHaveLength(27);
-    expect(LOS_QUE_MIRA).toHaveLength(14);
+describe('la tasa sobre los dieciocho códigos: la población completa (RF-3.2)', () => {
+  it('veintiocho mensajes, y quince los mira el guardia', () => {
+    expect(LOS_VEINTIOCHO).toHaveLength(28);
+    expect(LOS_QUE_MIRA).toHaveLength(15);
   });
 
   // Sin esto el número no significa nada: un guardia que no mirara ninguna
@@ -337,21 +338,21 @@ describe('la tasa sobre los diecisiete códigos: la población completa (RF-3.2)
     expect(conCifras.length).toBeGreaterThanOrEqual(10);
   });
 
-  it('la tasa es uno en catorce, y queda por debajo del umbral', () => {
+  it('la tasa es uno en quince, y queda por debajo del umbral', () => {
     expect(rechazados(LOS_QUE_MIRA)).toHaveLength(1);
-    expect(tasa(LOS_VEINTISIETE)).toBeCloseTo(1 / 14, 5);
-    expect(tasa(LOS_VEINTISIETE)).toBeLessThanOrEqual(UMBRAL);
+    expect(tasa(LOS_VEINTIOCHO)).toBeCloseTo(1 / 15, 5);
+    expect(tasa(LOS_VEINTIOCHO)).toBeLessThanOrEqual(UMBRAL);
   });
 
   /**
    * El denominador, probado con una población que lo expone: los trece
    * deterministas tienen **dos** rechazos y una tasa de **cero**, porque el
-   * guardia no los mira. Sin este test, *"uno en catorce"* podría estar
+   * guardia no los mira. Sin este test, *"uno en quince"* podría estar
    * contando cualquier cosa, que es el mismo cuidado que R14 tuvo con su
    * `losQueCaenMal`.
    */
-  it('la tasa se cuenta sobre los que el guardia mira y no sobre los veintisiete', () => {
-    const deterministas = LOS_VEINTISIETE.filter((mirado) => !mirado.alModelo);
+  it('la tasa se cuenta sobre los que el guardia mira y no sobre los veintiocho', () => {
+    const deterministas = LOS_VEINTIOCHO.filter((mirado) => !mirado.alModelo);
 
     expect(deterministas).toHaveLength(13);
     expect(rechazados(deterministas)).toHaveLength(2);
@@ -367,14 +368,14 @@ describe('la tasa sobre los diecisiete códigos: la población completa (RF-3.2)
 
   /**
    * Los otros dos rechazos **no entran en la tasa**, y por eso el denominador
-   * son catorce y no veintisiete: son la propuesta y el turno confirmado, que
+   * son quince y no veintiocho: son la propuesta y el turno confirmado, que
    * dicen *"se cobra el 50 % del servicio"* sin que ningún hecho respalde ese
    * porcentaje, y los dos caen del lado determinista. El guardia no los ve
    * nunca. Es la decisión de R12 —`politica` no entra a la lista blanca— y el
    * test que la ata está en `fidelidad.test.ts`.
    */
   it('los dos rechazos deterministas quedan fuera del denominador', () => {
-    const delMolde = rechazados(LOS_VEINTISIETE.filter((mirado) => !mirado.alModelo));
+    const delMolde = rechazados(LOS_VEINTIOCHO.filter((mirado) => !mirado.alModelo));
 
     expect(delMolde.map((mirado) => mirado.nombre)).toEqual(['ok #2', 'ok #3']);
     expect(delMolde.flatMap((mirado) => mirado.veredicto.sinRespaldo)).toEqual([

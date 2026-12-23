@@ -4,7 +4,7 @@ import { calcularPenalidad, type Penalidad } from '../../domain/policy';
 import { mudanzaDelTurno, type MudanzaPendiente } from '../../conversation/state';
 import type { PuertosDelEspejo } from './espejo';
 import {
-  turnoQueViene,
+  turnosQueVienen,
   type BaseDeTurnoDelCliente,
   type ContextoConsultarTurno,
   type TurnoActivo,
@@ -47,6 +47,19 @@ export type SalidaCancelarTurno =
   | { resultado: 'AVISO_DE_CANCELACION'; turno: TurnoActivo; penalidad: Penalidad }
   /** Cancelado, con la penalidad que quedó aplicada (RF-5.3). */
   | { resultado: 'CANCELADO'; turno: TurnoActivo; penalidad: Penalidad }
+  /**
+   * Tiene varios y nada dice de cuál (RF-7.4, A20). **No se canceló nada.**
+   *
+   * Es el camino que sostiene la garantía: un ejecutor que no puede saber de
+   * cuál le hablan no escribe. La alternativa —cancelar el más próximo— es lo
+   * que hacía este archivo hasta A20, y con un solo turno era correcta; con
+   * dos, el que venía hablando del jueves perdía el del martes.
+   *
+   * Lleva **los turnos y no un turno**, que es la forma del mensaje: la
+   * pregunta tiene que nombrarlos con día y hora (RF-7.3), porque *"¿cuál de
+   * los dos?"* sin decir cuáles son no se puede contestar.
+   */
+  | { resultado: 'CUAL_TURNO'; turnos: TurnoActivo[] }
   /** No tiene ningún turno por delante. El mismo texto que RF-4.2. */
   | { resultado: 'SIN_TURNO' }
   /** Arrancó entre que se leyó y se iba a cancelar. No se cancela lo que ya pasó. */
@@ -64,6 +77,22 @@ export type SalidaCancelarTurno =
 export interface ContextoDeCancelacion extends ContextoConsultarTurno {
   /** El cambio que el cliente ya aceptó, leído del estado por el despachador. */
   mudanza: MudanzaPendiente | null;
+  /**
+   * De cuál de sus turnos se viene hablando (RF-7.4, A19, A20).
+   *
+   * Sale de `Conversacion.turnoDelQueHablamos`, que escribió el sistema cuando
+   * armó el último mensaje que nombró un turno, y llega por el despachador como
+   * la mudanza. **Obligatorio y no opcional**, por el mismo motivo que ella: es
+   * el dato que decide **cuál** se borra, así que un `?` dejaría que un llamador
+   * nuevo se lo olvide y se quede en silencio cancelando el más próximo.
+   *
+   * Puede apuntar a un turno que ya no está, y eso no es un error: entre el
+   * mensaje que lo nombró y el sí del cliente, el turno pudo cancelarse desde
+   * cualquier otro lado. Lo que **no** puede es alcanzar el turno de otro,
+   * porque acá se usa para buscar dentro de la lista del cliente y nunca para ir
+   * a la base.
+   */
+  turnoDelQueHablamos: string | null;
 }
 
 export interface ArgumentosCancelarTurno {
@@ -82,12 +111,15 @@ export async function cancelarTurnoDelCliente(
   argumentos: ArgumentosCancelarTurno,
   puertos: PuertosDelEspejo,
 ): Promise<SalidaCancelarTurno> {
-  const leido = await turnoQueViene(db, contexto);
-  if (leido === null) {
+  const { negocio, turnos } = await turnosQueVienen(db, contexto);
+  if (turnos.length === 0) {
     return { resultado: 'SIN_TURNO' };
   }
 
-  const { negocio, turno } = leido;
+  const turno = elQueTieneALaVista(turnos, contexto.turnoDelQueHablamos);
+  if (turno === null) {
+    return { resultado: 'CUAL_TURNO', turnos };
+  }
 
   if (!argumentos.confirmado) {
     const penalidad = calcularPenalidad({
@@ -153,4 +185,35 @@ export async function cancelarTurnoDelCliente(
   // turno cruzó el límite de horas mientras el cliente decidía, el mensaje dice
   // lo que de verdad quedó en la base.
   return { resultado: 'CANCELADO', turno, penalidad: cancelado.penalidad };
+}
+
+/**
+ * Cuál de sus turnos es **el que el cliente tiene a la vista**, o `null` si eso
+ * no se puede saber (RF-7.4, A20).
+ *
+ * Dos respuestas y una negativa, en este orden:
+ *
+ * 1. **El que se nombró**, si sigue entre los suyos. Es el caso que RF-7.4 pide
+ *    y lo que hace que cancelar no dependa de un id elegido por el modelo.
+ * 2. **El único que tiene**, cuando tiene uno solo. Ahí no hay ambigüedad que
+ *    resolver —el único que tiene es el que tiene a la vista— y preguntar sería
+ *    un mensaje de más en el camino de siempre, que es el 99 % de las veces.
+ * 3. **`null`** si tiene varios y nada dice de cuál. No se escribe: se pregunta.
+ *
+ * **La búsqueda es sobre `turnos` y nunca contra la base**, y esa es la mitad
+ * que protege la garantía. Lo anotado es un id pelado sin clave foránea, así
+ * que un valor equivocado —de otra barbería, de una fila vieja, de una
+ * conversación cruzada— podría apuntar a cualquier cosa. Buscándolo adentro de
+ * la lista del cliente, que ya viene filtrada por él, el peor caso es que **no
+ * lo encuentre**: nunca que alcance un turno que no es suyo.
+ *
+ * El id viejo se ignora en vez de frenar: con uno solo por delante, un puntero
+ * que ya no existe no crea ninguna ambigüedad, y convertirlo en una pregunta
+ * sería preguntar por algo que tiene una sola respuesta posible.
+ */
+function elQueTieneALaVista(turnos: TurnoActivo[], nombrado: string | null): TurnoActivo | null {
+  const suyo = turnos.find((turno) => turno.id === nombrado);
+  if (suyo !== undefined) return suyo;
+
+  return turnos.length === 1 ? (turnos[0] ?? null) : null;
 }
