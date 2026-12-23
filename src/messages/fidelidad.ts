@@ -44,7 +44,7 @@ import type { DatosDeLaLlamada } from './datos-de-la-salida';
  * la lista blanca con ese único propósito. Sin leer el porcentaje, el aviso de
  * cancelación —el mensaje que D9 dejó sin término de la línea, y que la 002 va a
  * mandar **sin botones**— tendría el monto cuidado y el porcentaje libre.
- * Medido sobre los veintiocho mensajes de R14, leerlo no cuesta nada del lado
+ * Medido sobre los veintisiete mensajes de R14, leerlo no cuesta nada del lado
  * que el guardia mira: rechaza dos moldes más, la propuesta y el turno
  * confirmado, y los dos son **deterministas** (ver `linea.ts`).
  *
@@ -191,7 +191,7 @@ export function afirmaciones(texto: string): Set<string> {
 /**
  * Qué puede mostrar cada campo de los hechos.
  *
- * **El `Record` es el candado**, y es el mismo que usa el test de los dieciocho
+ * **El `Record` es el candado**, y es el mismo que usa el test de los diecisiete
  * códigos: un campo nuevo en `DatosDeLaLlamada` no compila hasta que alguien
  * diga qué cifra muestra, aunque la respuesta sea *"ninguna"*. Sin eso, el día
  * que un campo entre a la lista blanca el guardia lo ignoraría en silencio y

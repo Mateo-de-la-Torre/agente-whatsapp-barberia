@@ -112,7 +112,13 @@ export interface ResumenPropuesta {
   expiraEn: Date;
 }
 
-/** El turno que el cliente ya tiene, para poder ofrecerle cambiarlo (RF-3.5). */
+/**
+ * Un turno que el cliente ya tiene.
+ *
+ * Hasta A18 era el que `YA_TIENE_TURNO` devolvía para ofrecerle cambiarlo
+ * (RF-3.5 de la 001). Desde RF-7.2 ya no frena nada: es uno de los que viajan
+ * en la propuesta para que el mensaje pueda decirle cuáles tiene.
+ */
 export interface TurnoVigente {
   id: string;
   inicio: Date;
@@ -151,6 +157,22 @@ export type SalidaPrepararTurno =
        * nombrarlo como **el suyo** y no como un turno cualquiera.
        */
       vuelveAlViejo?: boolean;
+      /**
+       * Los turnos que el cliente **ya tiene** por delante (002, RF-7.2).
+       *
+       * La otra mitad del requisito: tomarlo como un turno más es la mitad
+       * fácil, y la que de verdad hacía falta es que el mensaje le diga cuáles
+       * tiene, porque si no se entera de que ahora tiene dos cuando llega el
+       * día. Del más próximo al más lejano, como los devuelve el dominio.
+       *
+       * **Opcional, al revés que en `TURNO_ACTIVO`** (A17), y el motivo es cuál
+       * es el caso común de cada uno: aquel código existe para contestar qué
+       * turnos tiene —uno sin la lista no significa nada—, y éste contesta
+       * *"te preparo este"*, que la mayoría de las veces se le contesta a
+       * alguien que no tiene ninguno. Un `[]` en cada propuesta no le dejaría
+       * al texto nada que decir y viajaría en cada llamada.
+       */
+      turnos?: TurnoVigente[];
     }
   /**
    * El horario no existe en la grilla del barbero, o cae fuera de la ventana de
@@ -173,8 +195,6 @@ export type SalidaPrepararTurno =
       /** El que soltó y ya no está: la otra mitad de RF-2.6 (A13). */
       vuelveAlViejo?: boolean;
     }
-  /** Ya tiene uno por delante: se le informa y se le ofrece cambiarlo (RF-3.5). */
-  | { resultado: 'YA_TIENE_TURNO'; turno: TurnoVigente }
   | { resultado: 'SERVICIO_INEXISTENTE' }
   | { resultado: 'NEGOCIO_SIN_CONFIGURAR' };
 
@@ -541,22 +561,24 @@ export async function prepararTurno(
   // respuesta: la calculaba adentro de la otra rama y la usaba solo para no
   // anotar la mudanza. Nadie se la decía al cliente.
   //
-  // **Sube solo la grilla, y la asimetría es deliberada.** `revisarInicio`
-  // devuelve en la misma llamada los motivos de grilla y el `OCUPADO`, así que
-  // *"subir la validación"* no era una sola cosa:
+  // **Sube solo la grilla, y la asimetría se resolvió sola en A18.**
+  // `revisarInicio` devuelve en la misma llamada los motivos de grilla y el
+  // `OCUPADO`, así que *"subir la validación"* no era una sola cosa:
   //
   // - `fuera_de_la_grilla` y `fuera_de_la_ventana` suben, porque es lo que
   //   RF-5.1 pide textual —decírselo **y** ofrecerle lo que sí hay—.
-  // - `OCUPADO` **no**, porque ahí la respuesta es una lista de alternativas
-  //   para un segundo turno que hoy el cliente no puede sacar, que es lo que la
-  //   rama de `YA_TIENE_TURNO` viene defendiendo desde T37.
+  // - `OCUPADO` **no** subió, porque mientras el turno vigente frenaba su
+  //   respuesta eran alternativas para un segundo turno que el cliente no podía
+  //   sacar.
   // - El instante ilegible **tampoco**, por lo mismo y porque un instante que no
   //   se puede leer no es *"una hora en la que la barbería no atiende"*: es un
   //   error del modelo, no un pedido del cliente.
   //
-  // La asimetría se va sola cuando entre RF-7: con más de un turno permitido,
-  // ofrecer alternativas pasa a ser la respuesta correcta y `OCUPADO` sube sin
-  // discusión.
+  // A2 dejó anotado que la asimetría se iba a ir sola cuando entrara RF-7, y se
+  // fue sin mover nada: RF-7.2 sacó el freno que había en el medio, así que los
+  // dos casos bajan solos hasta la rama que ofrece alternativas y ésa pasó a ser
+  // la respuesta correcta. Lo que queda es que `revisarInicio` se llama una
+  // sola vez, que era la otra mitad de A2.
   if (revision !== null && !revision.ofrecible && revision.motivo !== 'OCUPADO') {
     await olvidarPropuesta(db, contexto.conversacionId);
 
@@ -569,79 +591,24 @@ export async function prepararTurno(
     );
   }
 
-  // RF-3.5: a quien ya tiene turno hay que decirle eso, y no ofrecerle
-  // alternativas para un segundo turno que no va a poder sacar.
+  // **RF-7.2: tener un turno dejó de frenar** (A18). Acá había una rama que
+  // cortaba con `YA_TIENE_TURNO` —*"ya tenés turno el sábado a las 10:00, ¿lo
+  // querés cambiar por este?"*— y era el límite deliberado de la 001 (RF-3.5).
+  // El 2026-11-19 el builder quiso una tintura teniendo un corte y el agente se
+  // mareó: pedir un segundo turno no es pedir cambiar el primero. Lo que el
+  // requisito pide es tomarlo como uno más **y decirle cuáles tiene**, y eso
+  // último viaja en la propuesta, más abajo.
   //
-  // El dominio devuelve todos los que tiene (A15) y acá se mira el primero: el
-  // freno sigue siendo el de hoy, y **sacarlo es RF-7.2**, que es otra tarea.
-  // Cuando llegue, lo que cambia es esta rama entera y no esta línea.
-  const vigente =
-    (
-      await turnosFuturosActivos(db, {
-        barberiaId: contexto.barberiaId,
-        clienteId: contexto.clienteId,
-        ahora: contexto.ahora,
-      })
-    )[0] ?? null;
-
-  if (vigente !== null) {
-    await olvidarPropuesta(db, contexto.conversacionId);
-
-    // **Acá se anota la mudanza** (T52f). Es el instante exacto en que el
-    // sistema se entera de que el cliente quiso otro horario teniendo uno, y
-    // es por donde pasaron las dos conversaciones que terminaron mal. Si no
-    // quedara escrito, la intención viajaría solo adentro del modelo a lo
-    // largo de cuatro llamadas, y entre la cancelación y el turno siguiente
-    // hay un turno de conversación donde se pierde.
-    //
-    // Con el `inicio` ilegible **no se escribe nada**: una mudanza a medio
-    // escribir le ofrecería al cliente preparar un horario que nadie puede
-    // leer. Ese caso sigue por el camino de abajo, que ya lo contempla.
-    //
-    // Y **solo si ese horario se podría tomar de verdad**. Antes de A2 eso era
-    // una guarda que había que poner acá a mano, porque `YA_TIENE_TURNO` cortaba
-    // antes de mirar la grilla y hasta esta rama llegaba cualquier cosa: en la
-    // relectura del 2026-11-19 llegó un *"a las 13?"*, que en esta agenda no
-    // existe, se guardó igual, y el mensaje de la cancelación terminó
-    // ofreciendo **las 13:00**. Ahora la grilla ya contestó más arriba, así que
-    // lo único que puede llegar sin ser ofrecible es un horario **ocupado** —y
-    // ese tampoco se anota, por el mismo motivo: si al cancelar se lo
-    // ofreciera, el `sí` del cliente chocaría con `SLOT_OCUPADO`—.
-    //
-    // Cuando no se puede tomar, la de antes **queda como estaba** en vez de
-    // borrarse: es la última intención que el sistema sí supo validar, y
-    // borrarla dejaría la cancelación sin nada que ofrecer, que es el agujero
-    // que T52f vino a tapar.
-    if (revision !== null && revision.ofrecible) {
-      await guardarMudanza(db, contexto.conversacionId, {
-        servicioId: datos.servicio.id,
-        inicio,
-        nombreTercero: argumentos.nombre_tercero ?? null,
-        turnoId: vigente.id,
-        // El horario que suelta, además del turno que lo tenía (RF-2.6, A13).
-        // Es el mismo instante y el id ya está arriba, pero el id deja de
-        // servir apenas ese turno se cancela —y se cancela enseguida—: lo que
-        // el arrepentido necesita que el sistema recuerde es la hora.
-        inicioViejo: vigente.inicio,
-        expiraEn: new Date(contexto.ahora.getTime() + HORAS_PARA_CONFIRMAR * HORA_MS),
-      });
-    }
-
-    const local = aLocal(vigente.inicio, datos.zona);
-
-    return {
-      resultado: 'YA_TIENE_TURNO',
-      turno: {
-        id: vigente.id,
-        inicio: vigente.inicio,
-        fecha: local.fecha,
-        hora: local.hora,
-        // El precio del turno que ya tiene, no el de la lista de hoy.
-        servicio: { ...vigente.servicio, precio: vigente.precio },
-        nombreTercero: vigente.nombreTercero,
-      },
-    };
-  }
+  // **Con el freno se fue la escritura de la mudanza de T52f**, que vivía acá y
+  // no tenía otro lugar. No es un olvido: esa escritura leía *"quiso otro
+  // horario teniendo uno"* como *"se quiere mudar"*, y esa lectura era cierta
+  // solamente mientras el segundo turno fuera imposible. Ahora el mismo pedido
+  // llega hasta la propuesta, que borra la mudanza al guardarse, así que
+  // anotarla sería anotarla y borrarla en la misma llamada. Todo lo que la
+  // **lee** sigue en pie —el `CANCELADO` que ofrece el horario nuevo, la
+  // confirmación que A12 no vuelve a pedir, el arrepentido de A13 y el bloque
+  // del prompt— y quién la escribe de ahora en más lo decide **A24**, que es la
+  // tarea de lo que RF-7 dejó mintiendo. Decisión del builder, 2026-12-22.
 
   // **El instante ilegible queda acá abajo, y es una decisión de A2.** Podría
   // haber subido con la grilla —el resultado es el mismo `SLOT_NO_VALIDO`— y no
@@ -715,8 +682,35 @@ export async function prepararTurno(
   // atrás decidió no mudarse, y el cambio se cierra igual.
   await guardarMudanza(db, contexto.conversacionId, null);
 
+  // **Y cuáles tiene ya** (RF-7.2). Se consulta recién acá, con la propuesta
+  // decidida: los caminos que no terminan en un resumen no lo nombran, así que
+  // preguntarlo arriba sería una consulta de más en todos ellos. Viaja solo
+  // cuando hay alguno, que es el caso raro.
+  const suyos = await turnosFuturosActivos(db, {
+    barberiaId: contexto.barberiaId,
+    clienteId: contexto.clienteId,
+    ahora: contexto.ahora,
+  });
+
   return {
     resultado: 'ok',
+    ...(suyos.length === 0
+      ? {}
+      : {
+          turnos: suyos.map((turno) => {
+            const suyo = aLocal(turno.inicio, datos.zona);
+
+            return {
+              id: turno.id,
+              inicio: turno.inicio,
+              fecha: suyo.fecha,
+              hora: suyo.hora,
+              // El precio del turno que ya tiene, no el de la lista de hoy.
+              servicio: { ...turno.servicio, precio: turno.precio },
+              nombreTercero: turno.nombreTercero,
+            };
+          }),
+        }),
     propuesta: {
       servicio: datos.servicio,
       inicio,

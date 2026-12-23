@@ -8,7 +8,7 @@ import {
   type VerificarEnElCalendario,
 } from '../../../src/agent/executors/confirmar-turno';
 import { componer } from '../../../src/messages/compose';
-import { abrirConversacion } from '../../../src/conversation/state';
+import { abrirConversacion, guardarMudanza } from '../../../src/conversation/state';
 import { crearTurno } from '../../../src/domain/booking';
 import { aUtc } from '../../../src/domain/time';
 
@@ -21,9 +21,19 @@ import { aUtc } from '../../../src/domain/time';
  * entre cancelar y preparar hay un turno de conversación entero y la intención
  * vivía solo adentro del modelo.
  *
- * Por eso este archivo prueba la **secuencia** —preparar, avisar, cancelar,
- * preparar, confirmar— y mira después de cada paso qué turnos tiene el cliente
- * y qué le dice el mensaje.
+ * Por eso este archivo prueba la **secuencia** —avisar, cancelar, preparar,
+ * confirmar— y mira después de cada paso qué turnos tiene el cliente y qué le
+ * dice el mensaje.
+ *
+ * **Desde A18 la secuencia arranca con el cambio anotado a mano** (`anotarElCambio`).
+ * Hasta entonces el primer paso era un `preparar_turno` que, teniendo turno,
+ * contestaba `YA_TIENE_TURNO` y escribía la mudanza. RF-7.2 le sacó el freno a
+ * esa rama —ese mismo pedido ahora prepara un segundo turno— y con el freno se
+ * fue el **único productor** de la mudanza. Todo lo que la lee sigue entero y
+ * es lo que estos recorridos prueban: el `CANCELADO` que ofrece el horario
+ * nuevo (T52f), la confirmación que A12 no vuelve a pedir, el arrepentido de
+ * A13 y el bloque del prompt. Quién la escribe de ahora en más lo decide
+ * **A24**, que es la tarea de lo que RF-7 dejó mintiendo.
  *
  * Reloj fijo: martes 2026-10-20, 08:00 en Funes.
  */
@@ -217,6 +227,25 @@ async function textoDe(salida: Parameters<typeof componer>[0]): Promise<string> 
   }).texto;
 }
 
+/**
+ * El cambio que el cliente ya aceptó, escrito a mano (A18).
+ *
+ * Es lo que hacía `preparar_turno` cuando frenaba: a dónde quiere ir, de dónde
+ * viene y cuál era el turno que lo tenía. Se escribe con la misma función que
+ * usaba el ejecutor, así que lo que leen los pasos de abajo es exactamente la
+ * misma fila de `Conversacion.mudanza`.
+ */
+async function anotarElCambio(viejo: { id: string; inicio: Date }, hora = '12:00') {
+  await guardarMudanza(prisma, ids.conversacion, {
+    servicioId: ids.corte,
+    inicio: enFunes(VIERNES, hora),
+    nombreTercero: null,
+    turnoId: viejo.id,
+    inicioViejo: viejo.inicio,
+    expiraEn: new Date(AHORA.getTime() + 24 * 60 * 60 * 1000),
+  });
+}
+
 async function darleElDelMartes(hora = '16:00') {
   const creado = await crearTurno(prisma, {
     barberiaId: ids.barberia,
@@ -238,13 +267,9 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     const viejo = await darleElDelMartes();
     expect(await turnosActivos()).toBe(1);
 
-    // (1) Pide el viernes teniendo el martes. No se crea un segundo turno: se
-    //     le informa, y **acá queda anotada la mudanza**.
-    const pedido = await prepararTurno(prisma, contexto(), {
-      servicio_id: ids.corte,
-      inicio: enFunes(VIERNES, '12:00').toISOString(),
-    });
-    expect(pedido.resultado).toBe('YA_TIENE_TURNO');
+    // (1) El cambio ya aceptado: quiere el viernes a las 12:00 en lugar del
+    //     martes. Hasta A18 esto lo escribía `preparar_turno`; ver el docblock.
+    await anotarElCambio(viejo);
     expect(await turnosActivos()).toBe(1);
     expect((await elEstado()).mudanza?.turnoId).toBe(viejo.id);
 
@@ -319,19 +344,15 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     });
     expect(imposible.resultado).toBe('SLOT_NO_VALIDO');
 
-    // Y **no anota mudanza**, que es lo que su guardia siempre hizo bien:
-    // prometer las 20:00 seria inventar disponibilidad.
+    // Y **no anota mudanza**: desde A18 no la anota ningun pedido, y antes
+    // tampoco anotaba esta, que es lo que su guardia siempre hizo bien.
+    // Prometer las 20:00 seria inventar disponibilidad.
     expect((await elEstado()).mudanza).toBeNull();
     expect(await turnosActivos()).toBe(1);
 
-    // (2) Ahora si elige una que existe. Teniendo turno, esto no crea nada:
-    //     informa, y **aca queda anotado el cambio**. Es el paso que el
-    //     2026-11-21 no ocurrio.
-    const buena = await prepararTurno(prisma, contexto(), {
-      servicio_id: ids.corte,
-      inicio: enFunes(VIERNES, '12:00').toISOString(),
-    });
-    expect(buena.resultado).toBe('YA_TIENE_TURNO');
+    // (2) Y el cambio que el cliente si acepto, sobre una hora que existe: es
+    //     el paso que el 2026-11-21 no ocurrio.
+    await anotarElCambio(viejo);
     expect((await elEstado()).mudanza?.turnoId).toBe(viejo.id);
 
     // (3) La cancelacion, **con algo que ofrecer**: es RF-2.5 entero, el
@@ -372,16 +393,16 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     // saca el segundo"*: es la mudanza cerrando el círculo y cumple RF-2.4. Y
     // el resumen antes de tomarlo lo mantiene RF-2.3 con todas las letras.
     // Juntar esos dos sería otra tarea y otro requisito.
+    //
+    // **Y desde A18 son dos.** La pregunta 1 era *"¿Lo querés cambiar por
+    // este?"*, que la escribia `YA_TIENE_TURNO`: RF-7.2 saco ese freno, asi que
+    // el recorrido empieza con el cambio ya anotado. Lo que este test sigue
+    // midiendo es lo de A12: que entre el cambio aceptado y el turno nuevo no
+    // haya una confirmacion de mas.
     const viejo = await darleElDelMartes();
     const contestaciones: string[] = [];
 
-    // Pregunta 1: "¿Lo querés cambiar por este?"
-    const pedido = await prepararTurno(prisma, contexto(), {
-      servicio_id: ids.corte,
-      inicio: enFunes(VIERNES, '12:00').toISOString(),
-    });
-    expect(pedido.resultado).toBe('YA_TIENE_TURNO');
-    contestaciones.push('si');
+    await anotarElCambio(viejo);
 
     // Lo que antes era la pregunta 2 ya no pregunta: cancela.
     const cancelado = await cancelarTurnoDelCliente(
@@ -393,7 +414,7 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     expect(cancelado.resultado).toBe('CANCELADO');
     expect(await turnosActivos()).toBe(0);
 
-    // Pregunta 2 (era la 3): "¿Te preparo el del viernes a las 12:00?"
+    // Pregunta 1 (era la 3): "¿Te preparo el del viernes a las 12:00?"
     expect(await textoDe(cancelado)).toMatch(/¿Te preparo el .*12:00\?/);
     contestaciones.push('si');
 
@@ -403,7 +424,7 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     });
     expect(nuevo.resultado).toBe('ok');
 
-    // Pregunta 3 (era la 4): el resumen, que RF-2.3 mantiene.
+    // Pregunta 2 (era la 4): el resumen, que RF-2.3 mantiene.
     contestaciones.push('Confirmar');
 
     const confirmado = await confirmarTurno(
@@ -414,7 +435,7 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     );
     expect(confirmado.resultado).toBe('ok');
 
-    expect(contestaciones).toEqual(['si', 'si', 'Confirmar']);
+    expect(contestaciones).toEqual(['si', 'Confirmar']);
     expect(await turnosActivos()).toBe(1);
     const final = await prisma.turno.findFirstOrThrow({
       where: { clienteId: ids.cliente, estado: 'confirmado' },
@@ -429,11 +450,7 @@ describe('la mudanza, de punta a punta (T52f)', () => {
     // adelante. Si esto cae, A12 se convirtio en cobrarle sin avisar (RNF-2).
     const viejo = await darleElDelMartes('10:00'); // a 2 horas: 50 %
 
-    const pedido = await prepararTurno(prisma, contexto(), {
-      servicio_id: ids.corte,
-      inicio: enFunes(VIERNES, '12:00').toISOString(),
-    });
-    expect(pedido.resultado).toBe('YA_TIENE_TURNO');
+    await anotarElCambio(viejo);
     expect((await elEstado()).mudanza?.turnoId).toBe(viejo.id);
 
     const aviso = await cancelarTurnoDelCliente(
@@ -517,15 +534,11 @@ describe('la mudanza, de punta a punta (T52f)', () => {
  * antes sea el que el ejecutor reconoce y el que el mensaje nombra.
  */
 describe('el que se arrepiente del cambio (RF-2.6, A13)', () => {
-  /** Los tres pasos previos: tenía el martes, pidió el viernes, se canceló. */
+  /** Los tres pasos previos: tenía el martes, aceptó el viernes, se canceló. */
   async function hastaElArrepentimiento() {
     const viejo = await darleElDelMartes();
 
-    const pedido = await prepararTurno(prisma, contexto(), {
-      servicio_id: ids.corte,
-      inicio: enFunes(VIERNES, '12:00').toISOString(),
-    });
-    expect(pedido.resultado).toBe('YA_TIENE_TURNO');
+    await anotarElCambio(viejo);
 
     const cancelado = await cancelarTurnoDelCliente(
       prisma,

@@ -688,6 +688,8 @@ describe('las dos mitades del turno (T37)', () => {
 
 describe('el turno que ya existe (T38)', () => {
   const INICIO_T38 = new Date('2027-05-04T17:00:00.000Z'); // martes 14:00 en Funes
+  /** El segundo turno de RF-7.2: el miercoles a las 09:20 en Funes (A18). */
+  const SEGUNDO_T38 = new Date('2027-05-05T12:20:00.000Z');
 
   async function limpiar() {
     await prisma.bloqueOcupado.deleteMany({ where: { barberiaId: ids.barberia } });
@@ -758,6 +760,50 @@ describe('el turno que ya existe (T38)', () => {
 
     expect(salida.resultado).toBe('SIN_TURNO');
     expect(salida.texto).toMatch(/busque uno/i);
+  });
+
+  prueba('pide un segundo turno teniendo uno y termina con los dos (RF-7.2)', async () => {
+    // **El Hecho cuando de A18, que es el caso del 2026-11-19**: el builder
+    // quiso una tintura teniendo un corte y el agente se mareo. Ahora el pedido
+    // no frena, el resumen le avisa cual es el que ya tiene, y el si lo deja
+    // con los dos.
+    await agendar();
+
+    const resumen = await despachar('preparar_turno', {
+      servicio_id: ids.corte,
+      inicio: SEGUNDO_T38.toISOString(),
+    });
+
+    expect(resumen.resultado).toBe('ok');
+    expect(resumen.texto).toContain('Ya tenés turno para Corte de pelo');
+    expect(resumen.texto).toContain('14:00');
+    // Y los hechos los llevan igual, para cuando el mensaje se redacte (A16).
+    expect(resumen.datos?.turnos).toHaveLength(1);
+
+    // El estado va a mano, como en el resto de este archivo: lo que el ciclo
+    // le pasa al ejecutor es `contexto.estado.propuesta`, y que `preparar_turno`
+    // la haya guardado lo prueba su propio archivo.
+    const confirmado = await despachar(
+      'confirmar_turno',
+      {},
+      {
+        estado: {
+          ...contexto().estado,
+          propuesta: {
+            servicioId: ids.corte,
+            inicio: SEGUNDO_T38,
+            expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
+          },
+        },
+      },
+    );
+
+    expect(confirmado.resultado).toBe('ok');
+    const suyos = await prisma.turno.findMany({
+      where: { clienteId: ids.cliente, estado: 'confirmado' },
+      orderBy: { inicio: 'asc' },
+    });
+    expect(suyos.map((turno) => turno.inicio)).toEqual([INICIO_T38, SEGUNDO_T38]);
   });
 
   prueba('cancelar_turno con confirmado false avisa y NO cancela (RF-5.1)', async () => {

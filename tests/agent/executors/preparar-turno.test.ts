@@ -741,7 +741,23 @@ describe('el horario se ocupó (RF-3.4, decisión 4 de T37)', () => {
   });
 });
 
-describe('el cliente ya tiene un turno (RF-3.5)', () => {
+/**
+ * **RF-7.2: tener un turno dejó de frenar** (A18).
+ *
+ * Hasta acá, el que pedía un horario teniendo otro turno leía *"ya tenés turno
+ * para Corte de pelo el sábado a las 10:00, ¿lo querés cambiar por este?"* y no
+ * había forma de sacar un segundo: era RF-3.5 de la 001, deliberado y escrito.
+ * El 2026-11-19 el builder quiso una tintura teniendo un corte y el agente se
+ * mareó, y de ahí salió T52p y después RF-7.
+ *
+ * Lo que este bloque fija es la conducta nueva: el pedido **sigue de largo**,
+ * se prepara el segundo turno y la salida dice cuáles tiene para que el mensaje
+ * los pueda nombrar. Lo que se fue con el freno es la escritura de la mudanza
+ * (T52f): era su único productor, y quién la escribe de ahora en más lo decide
+ * A24. Lo que la **lee** —A12, A13, el molde de `CANCELADO` y el bloque del
+ * prompt— no se tocó.
+ */
+describe('el cliente ya tiene un turno: ya no lo frena (RF-7.2, A18)', () => {
   async function darleUnTurno(inicio = enFunes(SABADO, '10:00')) {
     return prisma.turno.create({
       data: {
@@ -755,155 +771,64 @@ describe('el cliente ya tiene un turno (RF-3.5)', () => {
     });
   }
 
-  prueba('se lo informa en vez de crear un segundo turno', async () => {
+  prueba('lo toma como uno más: le prepara el segundo', async () => {
     await darleUnTurno();
 
     const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
 
-    expect(salida.resultado).toBe('YA_TIENE_TURNO');
-    if (salida.resultado !== 'YA_TIENE_TURNO') return;
-    // Con los datos del turno que ya tiene: sin ellos no puede decidir si lo
-    // cambia. El requisito pide informárselo y ofrecer cambiarlo, no bloquear.
-    expect(salida.turno.fecha).toBe(SABADO);
-    expect(salida.turno.hora).toBe('10:00');
-    expect(salida.turno.servicio.nombre).toBe('Corte de pelo');
+    expect(salida.resultado).toBe('ok');
+    // Y lo deja esperando el sí, igual que el de cualquier otro cliente: antes
+    // esta misma llamada no guardaba nada porque no había nada que confirmar.
+    expect(await propuestaGuardada()).not.toBeNull();
   });
 
-  prueba('con dos por delante, el freno nombra el más próximo (A15)', async () => {
-    // **El otro lado del plural de A15.** El dominio devuelve los dos y esta
-    // rama se queda con el primero. Quedándose con el otro, al cliente se le
-    // nombraría el turno de la semana que viene teniendo uno el sábado, y la
-    // mudanza que se anota acá abajo soltaría el horario equivocado, que es
-    // justo lo que T52f vino a tapar. El freno entero lo saca RF-7.2; mientras
-    // esté, el turno del que habla es el que viene.
-    const elQueViene = await darleUnTurno(enFunes(SABADO, '10:00'));
+  prueba('y la salida dice cuáles tiene, con día y hora (RF-7.2)', async () => {
+    // La otra mitad del requisito, y la que hace falta para que el mensaje no
+    // lo deje con dos turnos sin avisarle. Los hechos salen de acá (A16) y el
+    // molde también.
+    await darleUnTurno();
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.turnos?.map((turno) => [turno.fecha, turno.hora])).toEqual([[SABADO, '10:00']]);
+    expect(salida.turnos?.[0]?.servicio.nombre).toBe('Corte de pelo');
+  });
+
+  prueba('con dos por delante los nombra a los dos, el más próximo primero', async () => {
     await darleUnTurno(enFunes(MARTES_QUE_VIENE, '11:00'));
+    await darleUnTurno(enFunes(SABADO, '10:00'));
 
     const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
 
-    if (salida.resultado !== 'YA_TIENE_TURNO') throw new Error('se esperaba YA_TIENE_TURNO');
-    expect(salida.turno.fecha).toBe(SABADO);
-    expect(salida.turno.hora).toBe('10:00');
-    expect((await mudanzaGuardada())?.turnoId).toBe(elQueViene.id);
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.turnos?.map((turno) => turno.hora)).toEqual(['10:00', '11:00']);
   });
 
-  prueba('anota la mudanza: qué quiso y qué turno se lo bloqueaba (T52f)', async () => {
-    // Es el instante exacto en que el sistema se entera de que el cliente
-    // quiso otro horario teniendo uno. Sin esto, la intención viaja solo
-    // adentro del modelo y se pierde entre la cancelación y el turno
-    // siguiente: el 2026-11-14 el cliente terminó sin ningún turno.
-    const turno = await darleUnTurno();
+  prueba('sin ninguno por delante, la lista no viaja', async () => {
+    // Es el caso común —el que saca su primer turno— y por eso el campo es
+    // opcional: un `[]` en cada propuesta no le dice nada a nadie.
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
 
-    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
-
-    const mudanza = await mudanzaGuardada();
-    expect(mudanza?.inicio).toBe(enFunes(MARTES, '14:00'));
-    expect(mudanza?.servicioId).toBe(ids.corte);
-    expect(mudanza?.turnoId).toBe(turno.id);
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.turnos).toBeUndefined();
   });
 
-  prueba('y también qué horario está soltando (RF-2.6, A13)', async () => {
-    // Las dos puntas del cambio: `inicio` es a dónde va y `inicioViejo` de
-    // dónde viene. El id del turno no alcanza para lo segundo, porque cuando
-    // el cliente se arrepiente ese turno **ya está cancelado**: lo que hay que
-    // poder volver a mirar es el horario, no la fila.
-    await darleUnTurno();
-
-    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
-
-    expect((await mudanzaGuardada())?.inicioViejo).toBe(enFunes(SABADO, '10:00'));
-  });
-
-  prueba('la mudanza lleva el nombre del tercero (RF-3.7)', async () => {
-    await darleUnTurno();
-
-    await preparar({
-      servicio_id: ids.corte,
-      inicio: enFunes(MARTES, '14:00'),
-      nombre_tercero: 'Benja',
-    });
-
-    expect((await mudanzaGuardada())?.nombreTercero).toBe('Benja');
-  });
-
-  prueba('un inicio ilegible no deja una mudanza a medio escribir', async () => {
-    // Si se guardara igual, el mensaje de la cancelación le ofrecería al
-    // cliente preparar un horario que nadie puede leer.
-    await darleUnTurno();
-
-    await preparar({ servicio_id: ids.corte, inicio: 'el viernes a la tarde' });
-
-    expect(await mudanzaGuardada()).toBeNull();
-  });
-
-  prueba('un horario que la grilla no tiene no se anota como mudanza', async () => {
-    // Hallado en la relectura del 2026-11-19: un *"a las 13?"* se guardó como
-    // mudanza y el mensaje de la cancelación terminó ofreciendo las 13:00, que
-    // en esta agenda no existen. Prometer un horario que la grilla no tiene es
-    // inventar disponibilidad.
-    //
-    // **A2 le cambió el camino, no el resultado.** Antes se llegaba igual a
-    // `YA_TIENE_TURNO` y la mudanza se salvaba por su propia guarda; desde RF-5
-    // la grilla contesta primero y a esta rama no se llega. El aserto de la
-    // mudanza quedaría pasando por vacío, así que se le agregó el del
-    // `resultado`: eso es lo que de verdad protege el caso.
-    await darleUnTurno();
-
-    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
-
-    expect(salida.resultado).toBe('SLOT_NO_VALIDO');
-    expect(await mudanzaGuardada()).toBeNull();
-  });
-
-  prueba('y la mudanza que sí era tomable no se pierde por ese pedido', async () => {
-    // Borrarla dejaría la cancelación sin nada que ofrecer, que es el agujero
-    // que T52f vino a tapar: lo que queda escrito es la última intención que
-    // el sistema sí pudo validar.
-    await darleUnTurno();
-
-    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
-    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
-
-    expect((await mudanzaGuardada())?.inicio).toBe(enFunes(MARTES, '14:00'));
-  });
-
-  prueba('un horario ocupado tampoco se anota', async () => {
-    // El mismo motivo: si al cancelar se lo ofreciera, el `sí` del cliente
-    // chocaría con `SLOT_OCUPADO` y la mudanza volvería a cortarse en el
-    // último eslabón, que es exactamente lo que no puede pasar.
-    await darleUnTurno();
-    await ocupar([enFunes(MARTES, '14:00')]);
-
-    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
-
-    expect(await mudanzaGuardada()).toBeNull();
-  });
-
-  prueba('no guarda la propuesta nueva', async () => {
-    await darleUnTurno();
-    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
-
-    expect(await propuestaGuardada()).toBeNull();
-  });
-
-  prueba('un turno que ya pasó no lo frena', async () => {
+  prueba('el que ya pasó y el cancelado no entran en la lista', async () => {
+    // Los mismos que antes no frenaban. Lo que cambia es dónde se nota: antes
+    // el error se veía en el resultado y ahora en la lista.
     await darleUnTurno(enFunes('2026-10-13', '10:00'));
+    const cancelado = await darleUnTurno(enFunes(SABADO, '16:00'));
+    await prisma.turno.update({ where: { id: cancelado.id }, data: { estado: 'cancelado' } });
+    await darleUnTurno(enFunes(SABADO, '10:00'));
 
     const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
 
-    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.turnos?.map((turno) => turno.hora)).toEqual(['10:00']);
   });
 
-  prueba('un turno cancelado no lo frena', async () => {
-    const turno = await darleUnTurno();
-    await prisma.turno.update({ where: { id: turno.id }, data: { estado: 'cancelado' } });
-
-    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
-
-    expect(salida.resultado).toBe('ok');
-  });
-
-  prueba('el turno de otro cliente no lo frena', async () => {
+  prueba('y el de otro cliente no es suyo', async () => {
     await darleUnTurno();
 
     const salida = await preparar(
@@ -911,22 +836,48 @@ describe('el cliente ya tiene un turno (RF-3.5)', () => {
       { clienteId: ids.conocido, conversacionId: ids.conversacionConocido },
     );
 
-    expect(salida.resultado).toBe('ok');
+    if (salida.resultado !== 'ok') throw new Error('se esperaba ok');
+    expect(salida.turnos).toBeUndefined();
   });
 
-  prueba('se chequea antes que la disponibilidad, porque es la pregunta previa', async () => {
-    // Con un turno ya tomado y además el horario pedido ocupado, lo que hay que
-    // decirle es que ya tiene turno: ofrecerle alternativas de un segundo turno
-    // que no va a poder sacar lo confunde.
-    //
-    // **A2 no lo tocó, y es el motivo de que RF-5 haya subido solo la mitad de
-    // `revisarInicio`.** Ver el bloque de RF-5, abajo.
+  prueba('ya no anota ninguna mudanza, que era lo que hacía el freno (A18)', async () => {
+    // **El candado de la decisión.** La mudanza de T52f se escribía justo acá:
+    // era el instante en que el sistema interpretaba *"quiso otro horario
+    // teniendo uno"* como *"se quiere mudar"*. Con el segundo turno permitido
+    // esa lectura dejó de ser cierta —lo normal es que quiera otro turno, no
+    // mover el que tiene— y el mismo ciclo ahora llega hasta la propuesta, así
+    // que escribirla sería escribirla y borrarla en la misma llamada.
+    await darleUnTurno();
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(await mudanzaGuardada()).toBeNull();
+  });
+
+  prueba('un horario que la grilla no tiene sigue contestando que no existe (A2)', async () => {
+    // RF-5.1 no se movió: la grilla contesta antes que nada y el turno vigente
+    // ya no tiene nada que decir acá.
+    await darleUnTurno();
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '13:00') });
+
+    expect(salida.resultado).toBe('SLOT_NO_VALIDO');
+  });
+
+  prueba('y el ocupado ahora ofrece alternativas en vez de frenar', async () => {
+    // **La asimetría de A2 se fue sola, como estaba anotado.** `OCUPADO` no
+    // subía con la grilla porque su respuesta son alternativas para un segundo
+    // turno que el cliente no podía sacar. Ahora lo puede sacar, así que las
+    // alternativas son la respuesta correcta y no hace falta subir nada: sin
+    // freno en el medio, el pedido llega solo hasta la rama que las ofrece.
     await darleUnTurno();
     await ocupar([enFunes(MARTES, '14:00')]);
 
     const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
 
-    expect(salida.resultado).toBe('YA_TIENE_TURNO');
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+    if (salida.resultado !== 'SLOT_OCUPADO') return;
+    expect(salida.horarios.length).toBeGreaterThan(0);
   });
 });
 
@@ -1155,26 +1106,31 @@ describe('la hora que no existe le gana al turno vigente (RF-5.1, A2)', () => {
     expect(await horariosGuardados()).not.toBeNull();
   });
 
-  prueba('el ocupado no sube: ahí sigue ganando el turno vigente', async () => {
-    // La otra mitad de `revisarInicio`, y el candado de la asimetría: si alguien
-    // sube la llamada entera, este caso se vuelve `SLOT_OCUPADO` y el cliente
-    // recibe alternativas de un segundo turno que no puede sacar.
+  prueba('el ocupado no subió, y con A18 ya no hace falta que suba', async () => {
+    // **El candado de la asimetría, al día siguiente.** `OCUPADO` se quedó
+    // abajo porque su respuesta son alternativas, y mientras el turno vigente
+    // frenaba eran alternativas para un segundo turno que el cliente no podía
+    // sacar. RF-7.2 sacó el freno: ahora el pedido baja solo hasta la rama que
+    // las ofrece y el resultado es el correcto **sin haber movido la llamada**.
     await darleUnTurno();
     await ocupar([enFunes(MARTES, '14:00')]);
 
     const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
 
-    expect(salida.resultado).toBe('YA_TIENE_TURNO');
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
   });
 
-  prueba('un inicio ilegible tampoco sube: no es una hora', async () => {
+  prueba('un inicio ilegible tampoco subió: no es una hora', async () => {
     // Un instante que no se puede leer es un error del modelo, no un pedido del
-    // cliente, y su respuesta también es una lista de alternativas.
+    // cliente. Sigue contestándose abajo, con las alternativas sin preferencia,
+    // y desde A18 ése es el resultado que ve el cliente con turno y sin turno.
     await darleUnTurno();
 
     const salida = await preparar({ servicio_id: ids.corte, inicio: 'el viernes a la tarde' });
 
-    expect(salida.resultado).toBe('YA_TIENE_TURNO');
+    expect(salida.resultado).toBe('SLOT_NO_VALIDO');
+    if (salida.resultado !== 'SLOT_NO_VALIDO') return;
+    expect(salida.porque).toBe('fuera_de_la_grilla');
   });
 
   prueba('sin turno vigente nada de esto cambia', async () => {

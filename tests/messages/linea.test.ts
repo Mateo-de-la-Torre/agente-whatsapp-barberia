@@ -26,7 +26,7 @@ import { TECHO_DE_CARACTERES_DE_LA_REDACCION } from '../../src/conversation/orch
  * hoy **no traen hechos**, con lo cual el término 4 los alcanzaría igual: el
  * término 3 existe por el motivo (RF-2.4 y RF-2.5) y no por la forma de hoy.
  *
- * **Lo que este archivo no hace:** recorrer los dieciocho códigos. Eso es R14,
+ * **Lo que este archivo no hace:** recorrer los diecisiete códigos. Eso es R14,
  * y es la verificación que RF-2.2 pide. Acá los mensajes se arman con
  * `componer`, no a mano, para que la clasificación corra sobre la forma real de
  * cada uno.
@@ -344,7 +344,7 @@ describe('término 4: sin hechos no hay nada que redactar (RF-4.5)', () => {
    *
    * Ese párrafo de la spec es una ayuda de lectura escrita **antes** de que
    * RF-4.5 existiera, así que lo que corresponde es medirlo y no forzarlo. La
-   * cuenta de los dos lados sobre los dieciocho códigos la fija R14.
+   * cuenta de los dos lados sobre los diecisiete códigos la fija R14.
    */
   it.each(['SIN_TURNO', 'TURNO_YA_PASO'])(
     '%s no lleva un solo hecho, así que sale el molde',
@@ -447,7 +447,7 @@ describe('el término del monto está anulado (D9)', () => {
 /**
  * Las dos invariantes de RF-2.1, sobre los mensajes de este archivo.
  *
- * **No son los dieciocho códigos**: eso es R14, y es la verificación que RF-2.2
+ * **No son los diecisiete códigos**: eso es R14, y es la verificación que RF-2.2
  * pide. Acá valen como el candado del mutante (b) —un mensaje con botones
  * mandado al modelo— sobre las tres formas interactivas a la vez.
  */
@@ -473,7 +473,7 @@ describe('la invariante: nada que se toque o que afirme una escritura va al mode
   });
 });
 
-/** Los diecinueve valores que `resultado` puede tomar, leídos del tipo. */
+/** Los dieciocho valores que `resultado` puede tomar, leídos del tipo. */
 type CodigoDeResultado = SalidaDeUnEjecutor['resultado'];
 
 const HORARIOS = [LAS_ONCE, { ...LAS_ONCE, hora: '11:40' }];
@@ -523,7 +523,6 @@ const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
     },
   ],
   SLOT_OCUPADO: [{ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: HORARIOS }],
-  YA_TIENE_TURNO: [{ resultado: 'YA_TIENE_TURNO', turno: TURNO }],
   SIN_PROPUESTA: [{ resultado: 'SIN_PROPUESTA' }],
   YA_CONFIRMADO: [{ resultado: 'YA_CONFIRMADO', turno: TURNO }],
   PROPUESTA_VENCIDA: [{ resultado: 'PROPUESTA_VENCIDA', servicio: CORTE, horarios: HORARIOS }],
@@ -542,12 +541,12 @@ const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
 };
 
 /**
- * Las veintiocho salidas con su nombre, **derivado** del código y no escrito a
+ * Las veintisiete salidas con su nombre, **derivado** del código y no escrito a
  * mano: una lista de nombres al lado de la de salidas es otra lista que
  * envejece.
  *
  * Está en el módulo y no adentro de un describe porque la recorren **dos**: el
- * de los dieciocho códigos (R14) y el del prefijo de la repetición (R15), que
+ * de los diecisiete códigos (R14) y el del prefijo de la repetición (R15), que
  * necesita las salidas y no los mensajes ya compuestos —compone cada una dos
  * veces, con otro contexto—.
  */
@@ -560,14 +559,14 @@ const CON_NOMBRE: Array<[string, SalidaDeUnEjecutor]> = Object.entries(LAS_SALID
 );
 
 /**
- * **Los dieciocho códigos, clasificados por la función y no por una lista
+ * **Los diecisiete códigos, clasificados por la función y no por una lista
  * escrita acá** (RF-2.2, D4). Es el patrón de C24: se verifica, no se promete.
  *
  * **El candado es el tipo, y es lo que vuelve esto una verificación y no una
  * tabla que alguien tenga que mantener.** `LAS_SALIDAS` es un
  * `Record<CodigoDeResultado, ...>` donde `CodigoDeResultado` sale de
  * `SalidaDeUnEjecutor['resultado']`: el día que un ejecutor gane un código
- * diecinueve, **este archivo deja de compilar** hasta que alguien le dé su
+ * dieciocho, **este archivo deja de compilar** hasta que alguien le dé su
  * salida, y el día que un código se vaya, la clave huérfana tampoco compila.
  * Nadie tiene que acordarse de nada.
  *
@@ -583,7 +582,7 @@ const CON_NOMBRE: Array<[string, SalidaDeUnEjecutor]> = Object.entries(LAS_SALID
  * exige que caigan exactamente los siete que tienen forma o escritura. Sin ese
  * test, el de arriba podría estar verde por vacío.
  */
-describe('los dieciocho códigos (RF-2.2, D4)', () => {
+describe('los diecisiete códigos (RF-2.2, D4)', () => {
   const TODOS: Array<[string, MensajeClasificable]> = CON_NOMBRE.map(([nombre, salida]) => [
     nombre,
     mensaje(salida),
@@ -612,13 +611,13 @@ describe('los dieciocho códigos (RF-2.2, D4)', () => {
   const DEL_MOLDE = TODOS.filter(([, compuesto]) => esDeterminista(compuesto)).map(([n]) => n);
   const DEL_MODELO = TODOS.filter(([, compuesto]) => !esDeterminista(compuesto)).map(([n]) => n);
 
-  it('están los diecinueve valores de `resultado`, y ninguno sin salida', () => {
+  it('están los dieciocho valores de `resultado`, y ninguno sin salida', () => {
     const codigos = Object.keys(LAS_SALIDAS);
 
-    // Dieciocho con nombre más `ok`. El número va con el literal **y** con la
+    // Diecisiete con nombre más `ok`. El número va con el literal **y** con la
     // cuenta, porque comparar la cuenta contra sí misma pasa con cualquier valor.
-    expect(codigos).toHaveLength(19);
-    expect(codigos.filter((codigo) => codigo !== 'ok')).toHaveLength(18);
+    expect(codigos).toHaveLength(18);
+    expect(codigos.filter((codigo) => codigo !== 'ok')).toHaveLength(17);
 
     // El `Record` exige la clave; que la lista no esté vacía lo exige esto.
     for (const [codigo, salidas] of Object.entries(LAS_SALIDAS)) {
@@ -626,8 +625,8 @@ describe('los dieciocho códigos (RF-2.2, D4)', () => {
     }
   });
 
-  it('las veintiocho salidas componen un mensaje de verdad', () => {
-    expect(TODOS).toHaveLength(28);
+  it('las veintisiete salidas componen un mensaje de verdad', () => {
+    expect(TODOS).toHaveLength(27);
 
     for (const [nombre, compuesto] of TODOS) {
       expect(compuesto.resultado, `${nombre} compuso un mensaje vacío`).not.toBe('');
@@ -639,7 +638,7 @@ describe('los dieciocho códigos (RF-2.2, D4)', () => {
     }
   });
 
-  // La invariante de RF-2.2, sobre los dieciocho códigos y no sobre una muestra.
+  // La invariante de RF-2.2, sobre los diecisiete códigos y no sobre una muestra.
   it('ninguno con botones, lista, contacto o escrituraConfirmada cae del lado del modelo', () => {
     expect(losQueCaenMal(TODOS, esDeterminista)).toEqual([]);
   });
@@ -701,14 +700,13 @@ describe('los dieciocho códigos (RF-2.2, D4)', () => {
       'SLOT_NO_VALIDO #1',
       'SLOT_NO_VALIDO #2',
       'SLOT_OCUPADO',
-      'YA_TIENE_TURNO',
       'YA_CONFIRMADO',
       'PROPUESTA_VENCIDA',
       'TURNO_ACTIVO',
       'AVISO_DE_CANCELACION #1',
       'AVISO_DE_CANCELACION #2',
     ]);
-    expect(DEL_MOLDE.length + DEL_MODELO.length).toBe(28);
+    expect(DEL_MOLDE.length + DEL_MODELO.length).toBe(27);
   });
 
   // `CANCELADO` es el caso que obliga a que la línea pregunte y no consulte una
@@ -738,7 +736,7 @@ describe('los dieciocho códigos (RF-2.2, D4)', () => {
   });
 
   /**
-   * El código diecinueve, que es D4 entero.
+   * El código dieciocho, que es D4 entero.
    *
    * Un código que no existe en ningún ejecutor y que lleva botones queda del
    * lado determinista **sin que nadie lo anote en ninguna parte**, porque la
@@ -746,7 +744,7 @@ describe('los dieciocho códigos (RF-2.2, D4)', () => {
    * modelo hasta que alguien se acordara de agregarlo, que es el bug que esta
    * decisión evita.
    */
-  it('un código diecinueve con botones queda del lado determinista sin que nadie lo anote', () => {
+  it('un código dieciocho con botones queda del lado determinista sin que nadie lo anote', () => {
     const inventado: MensajeClasificable = {
       resultado: 'TURNO_MOVIDO',
       botones: [{ id: 'confirmar', titulo: 'Confirmar' }],
@@ -784,7 +782,7 @@ describe('los dieciocho códigos (RF-2.2, D4)', () => {
  *
  * **Lo que este describe contesta es la duda abierta de la spec** —*"¿se borran
  * o se quedan?"*— y la contesta con el dato: se compone cada una de las
- * veintiocho salidas **dos veces**, la segunda con lo primero ya leído, y se
+ * veintisiete salidas **dos veces**, la segunda con lo primero ya leído, y se
  * cuenta de qué lado de la línea caen las que se prefijan.
  *
  * **Y `sinRepetir` no se condiciona a la línea, que es la decisión fina de esta
@@ -797,12 +795,12 @@ describe('los dieciocho códigos (RF-2.2, D4)', () => {
  */
 /**
  * El techo de caracteres de la redacción (R20), medido **acá** porque es acá
- * donde están los veintiocho moldes.
+ * donde están los veintisiete moldes.
  *
  * **La propiedad: ningún molde de hoy pasa el techo.** Si uno lo pasara, el
  * código estaría escribiendo algo que a la redacción le estaría prohibido
  * decir, y el molde —que es el piso, RF-2.3— sería ilegal. El número salió de
- * medir esta misma población el 2026-12-09: el más largo de los veintiocho tiene
+ * medir esta misma población el 2026-12-09: el más largo de los veintisiete tiene
  * **274** caracteres y el más largo de los que caen del lado del modelo, **169**.
  *
  * El test se calcula sobre los moldes y no contra un literal, así que el día que
@@ -919,17 +917,17 @@ describe('el prefijo de la repetición, detrás de la línea (RF-5.3)', () => {
   ).map(([nombre]) => nombre);
 
   // `componer` es pura, así que el mismo contexto compone el mismo texto: los
-  // veintiocho se repiten letra por letra y el prefijo les aplica a todos. Es
+  // veintisiete se repiten letra por letra y el prefijo les aplica a todos. Es
   // lo que ya decía la cura de T52m —*"también tapa los textos con datos
-  // adentro"*— ahora medido sobre los dieciocho códigos.
-  it('los veintiocho moldes se repiten letra por letra, así que el prefijo les aplica a todos', () => {
-    expect(SE_PREFIJAN).toHaveLength(28);
+  // adentro"*— ahora medido sobre los diecisiete códigos.
+  it('los veintisiete moldes se repiten letra por letra, así que el prefijo les aplica a todos', () => {
+    expect(SE_PREFIJAN).toHaveLength(27);
   });
 
   /**
    * **La duda abierta, contestada: `sinRepetir` se queda.**
    *
-   * Del lado determinista el prefijo aparece en **quince** de los veintiocho,
+   * Del lado determinista el prefijo aparece en **quince** de los veintisiete,
    * así que no es código muerto y no se borra. La spec lo dejaba atado a este
    * dato: *"si del lado determinista tampoco aparecen nunca, el código se va"*.
    *
@@ -963,9 +961,9 @@ describe('el prefijo de la repetición, detrás de la línea (RF-5.3)', () => {
    * La segunda vuelta recibe **los hechos** (R19) y devuelve un borrador que
    * reemplaza `texto` entero (R20). Si el prefijo viajara en los hechos, el
    * modelo podría copiarlo de ahí y el *"Te decía:"* saldría sobre un texto que
-   * nadie repitió. No viaja, y esto lo fija sobre las veintiocho.
+   * nadie repitió. No viaja, y esto lo fija sobre las veintisiete.
    */
-  it('no viaja en los hechos de ninguna de las veintiocho', () => {
+  it('no viaja en los hechos de ninguna de las veintisiete', () => {
     for (const [nombre, salida] of CON_NOMBRE) {
       const compuesto = repetido(salida);
 

@@ -25,7 +25,11 @@ import type {
   SalidaListarServicios,
   ServicioDelCatalogo,
 } from '../agent/executors/listar-servicios';
-import type { AlQueApuntaba, SalidaPrepararTurno } from '../agent/executors/preparar-turno';
+import type {
+  AlQueApuntaba,
+  SalidaPrepararTurno,
+  TurnoVigente,
+} from '../agent/executors/preparar-turno';
 import type { SalidaRegistrarNombre } from '../agent/executors/registrar-nombre';
 
 /**
@@ -447,8 +451,8 @@ function abreLaConversacion(contexto: ContextoDelTexto): boolean {
  * **Condicionarlo a `esDeterminista` sería peor, y se midió antes de decidirlo.**
  * Reabriría T52m justo en el camino de fallo: dos ciclos seguidos con la
  * redacción caída vuelven a mandar el mismo molde, y el cliente vuelve a leer
- * el mismo texto dos veces. De las veintiocho salidas que `linea.test.ts`
- * recorre, **las veintiocho** se repiten letra por letra y **trece** son del
+ * el mismo texto dos veces. De las veintisiete salidas que `linea.test.ts`
+ * recorre, **las veintisiete** se repiten letra por letra y **trece** son del
  * lado del molde, así que esta función no es código muerto: entre ellas está
  * `SIN_TURNO`, que es el caso del 2026-11-19 que la creó.
  *
@@ -456,7 +460,7 @@ function abreLaConversacion(contexto: ContextoDelTexto): boolean {
  * modelo** es dónde vive: en `texto` y en ningún otro campo. La segunda vuelta
  * recibe **los hechos** y devuelve un borrador que reemplaza `texto` entero, así
  * que el prefijo se va con él sin que nadie tenga que acordarse de sacarlo. Hay
- * un test que lo fija sobre las veintiocho.
+ * un test que lo fija sobre las veintisiete.
  *
  * **Lo que sí queda abierto, dicho acá porque es donde se va a buscar.** El
  * texto prefijado sí llega al modelo, pero por el **historial** y no por los
@@ -657,15 +661,6 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     return `${aviso} ${conLoQueHay(salida.horarios, contexto)}`;
   }
 
-  if (salida.resultado === 'YA_TIENE_TURNO') {
-    const { turno } = salida;
-
-    return (
-      `Ya tenés turno para ${turno.servicio.nombre} ${diaEnPalabras(turno.fecha, contexto)} ` +
-      `a las ${turno.hora}. ¿Lo querés cambiar por este?`
-    );
-  }
-
   if (salida.resultado === 'SIN_PROPUESTA') {
     return '¿Qué turno querés que te confirme? Decime el día y te paso los horarios.';
   }
@@ -796,6 +791,11 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
         `${propuesta.direccion}.`,
       textoPolitica(propuesta.politica),
       propuesta.nombreTercero === null ? null : `El turno es para ${propuesta.nombreTercero}.`,
+      // **Los que ya tiene** (002, RF-7.2). Va después del resumen y antes del
+      // aviso de que no está reservado: lo que el cliente fue a buscar es este
+      // turno, y los otros son el contexto que le falta para no enterarse de
+      // que tiene dos el día que llegue el primero.
+      'turnos' in salida ? losQueYaTiene(salida.turnos, contexto) : null,
       'Todavía NO te lo reservé: confirmame y queda tomado.',
     ]);
   }
@@ -1013,6 +1013,32 @@ function enDias(dias: number[]): string {
 /** El plural de los días, que en castellano solo cambia en dos. */
 function enPlural(dia: string): string {
   return dia === 'sábado' || dia === 'domingo' ? `${dia}s` : dia;
+}
+
+/**
+ * Los turnos que el cliente ya tiene, para el resumen del que está pidiendo
+ * (002, RF-7.2).
+ *
+ * **Lo dice el molde y no la redacción**, y no es una elección: el resumen
+ * lleva los botones de confirmar y cambiar, así que cae del lado determinista
+ * de la línea y el modelo no lo escribe. Los hechos lo llevan igual —el campo
+ * `turnos` de A16— para el día que ese mensaje pierda los botones.
+ *
+ * `null` cuando no tiene ninguno, que es el caso común: el que saca su primer
+ * turno no tiene nada que recordar.
+ */
+function losQueYaTiene(
+  turnos: TurnoVigente[] | undefined,
+  contexto: ContextoDelTexto,
+): string | null {
+  if (turnos === undefined || turnos.length === 0) return null;
+
+  const cada = turnos.map(
+    (turno) =>
+      `${turno.servicio.nombre} ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}`,
+  );
+
+  return `Ya tenés turno para ${enumerar(cada)}.`;
 }
 
 /** `["a", "b", "c"]` → "a, b y c". */

@@ -1112,11 +1112,74 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       archivos** (+10, de 3.209) · typecheck, lint, build y format:check, los cuatro limpios. Sin
       migración: `turnoDelQueHablamos` es A19 y es la primera de la spec que toca el schema.
 
-- [ ] **A18. `preparar_turno` deja de frenar.** `YA_TIENE_TURNO` deja de ser un freno: pedir un turno
-      teniendo otro lo toma como uno más.
-      *Cubre:* **RF-7.2**. Llega después de A2, que ya movió esa rama de lugar.
+- [x] **A18. `preparar_turno` deja de frenar.** *(2026-12-22)* `YA_TIENE_TURNO` dejó de ser un
+      freno: pedir un turno teniendo otro lo toma como uno más.
+      *Cubre:* **RF-7.2**. Llegó después de A2, que ya había movido esa rama de lugar.
       *Hecho cuando:* el caso del 2026-11-19 —querer un segundo servicio y que el agente se maree—
-      termina con los dos turnos y un mensaje que dice cuáles tiene.
+      termina con los dos turnos y un mensaje que dice cuáles tiene. ✔ Hay un test de punta a punta
+      en `index.test.ts` que lo recorre entero: pide el segundo, lee el resumen con el que ya tiene
+      nombrado, confirma, y la base queda con dos turnos confirmados.
+
+      **El código `YA_TIENE_TURNO` se fue entero**, no quedó sin usar: con el freno sacado no lo
+      devuelve nadie, y un resultado que ningún ejecutor produce es código muerto con molde propio.
+      Con él se fueron su molde en `compose.ts` —*"¿Lo querés cambiar por este?"*— y su fila en las
+      dos tablas que recorren la población completa. Las cuentas escritas bajaron con él: **18**
+      valores de `resultado` en vez de 19, **17** códigos con nombre, **27** salidas compuestas, y el
+      guardia mira **14** de esas 27 con la misma tasa de un falso positivo. **A21 pierde uno de sus
+      cinco moldes**: quedan cuatro.
+
+      **La otra mitad del requisito es *"y decirle cuáles tiene"*, y vive en dos lados.** La
+      propuesta lleva ahora `turnos?: TurnoVigente[]`, los que el cliente ya tiene, del más próximo
+      al más lejano; de ahí sale la línea del molde —*"Ya tenés turno para Corte de pelo el sábado a
+      las 10:00."*, entre el resumen y el *"todavía NO te lo reservé"*— y de ahí salen los hechos,
+      por el campo `turnos` que A16 dejó puesto. **Lo tiene que decir el molde**: el resumen lleva
+      los botones de confirmar y cambiar, así que cae del lado determinista y la redacción no lo
+      toca.
+
+      **El campo es opcional, al revés que en `TURNO_ACTIVO`** (A17), y el motivo es cuál es el caso
+      común de cada uno: aquel código existe para contestar qué turnos tiene —uno sin la lista no
+      significa nada— y éste contesta *"te preparo este"*, que la mayoría de las veces se le contesta
+      a alguien que no tiene ninguno. Un `[]` en cada propuesta no le deja al texto nada que decir.
+      La consulta se hace **recién al final**, con la propuesta ya decidida: los caminos que no
+      terminan en un resumen no la nombran, así que preguntarla arriba era una consulta de más en
+      todos ellos.
+
+      **La decisión de la tarea: la mudanza de T52f se queda sin quien la escriba** (builder,
+      2026-12-22). Esa escritura vivía adentro del freno y no tenía otro lugar: leía *"quiso otro
+      horario teniendo uno"* como *"se quiere mudar"*, y esa lectura era cierta solamente mientras el
+      segundo turno fuera imposible. Encima el mismo pedido ahora llega hasta la propuesta, que borra
+      la mudanza al guardarse, así que anotarla sería anotarla y borrarla en la misma llamada. Lo que
+      la **lee** no se tocó y sigue con todos sus tests: el `CANCELADO` que ofrece el horario nuevo,
+      la confirmación que A12 no vuelve a pedir, el arrepentido de A13 y el bloque del prompt.
+      **Queda dormida y la resuelve A24.** El costo para el cliente está medido y es un mensaje: el
+      que quiere mover cancela y vuelve a pedir, que es lo que D12 ya decía —RF-7 saca el baile de
+      cancelar-y-reservar solo cuando el cliente quiere un turno **además** del que tiene—.
+
+      **`mudanza.test.ts` arranca ahora con el cambio anotado a mano** (`anotarElCambio`, con la
+      misma `guardarMudanza` que usaba el ejecutor). Es un recorrido menos real que antes y está
+      escrito en el docblock, pero mantiene vivo lo que de verdad prueba: que entre cancelar y
+      preparar la intención no se pierda. El recorrido del anexo pasó de tres respuestas del cliente
+      a **dos**, porque la que se fue es la del *"¿lo querés cambiar por este?"*.
+
+      **La asimetría de A2 se fue sola, como estaba anotado.** `OCUPADO` no había subido con la
+      grilla porque su respuesta son alternativas, y mientras el turno vigente frenaba eran
+      alternativas para un segundo turno que el cliente no podía sacar. RF-7.2 sacó el freno del
+      medio: ahora el ocupado y el instante ilegible bajan solos hasta la rama que las ofrece, y ésa
+      pasó a ser la respuesta correcta **sin mover una línea**. Los dos tests que fijaban la
+      asimetría cambiaron de expectativa a propósito (D6).
+
+      **Lo que no se tocó, y es de A24:** el renglón del prompt que dice que con un turno en pie no
+      se puede preparar otro, y los dos renglones de la 001 —`spec.md:60` (RF-3.5) y su línea de
+      fuera de alcance—. La ficha de A24 ya los lista.
+
+      **12 tests nuevos y 6 que cambiaron de expectativa.**
+      **Mutantes:** la lista que no viaja mata 4; el molde que no la nombra, 3; el molde nombrando
+      solo al primero, 1; la lista dada vuelta, 1; y cada turno contado con la hora de la propuesta,
+      4. Ninguno sobrevivió.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **78 pasados** y `npm test` **3.217 pasados en 85
+      archivos** (−2, de 3.219: entraron 12 y se fueron los del freno) · typecheck, lint, build y
+      format:check, los cuatro limpios. Sin migración.
 
 - [ ] **A19. `turnoDelQueHablamos`, el campo y su escritura.** Un campo en `Conversacion`, hermano de
       `horariosOfrecidos`: se escribe cada vez que el sistema **nombra** un turno en un mensaje.
@@ -1153,10 +1216,12 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       *Hecho cuando:* el intento devuelve algo que el cliente entiende, y no el texto genérico de
       ocupado.
 
-- [ ] **A24. Lo que RF-7 deja mintiendo.** La mudanza de T52f se ata a un `turnoId` **que ya no
-      bloquea nada**; el renglón del prompt que dice que con un turno en pie no se puede preparar otro
-      deja de ser verdad; y recién acá se tocan los dos renglones de la 001 —`spec.md:60` (RF-3.5) y
-      su línea de fuera de alcance—.
+- [ ] **A24. Lo que RF-7 deja mintiendo.** La mudanza de T52f **se quedó sin quien la escriba**
+      en A18 —su único productor era el freno— y hay que decidir si vuelve y por dónde: lo que la lee
+      sigue entero (A12, A13, el molde de `CANCELADO` y el bloque del prompt) y hoy ningún ciclo lo
+      dispara, así que la otra salida es sacarlo. El renglón del prompt que dice que con un turno en
+      pie no se puede preparar otro deja de ser verdad; y recién acá se tocan los dos renglones de la
+      001 —`spec.md:60` (RF-3.5) y su línea de fuera de alcance—.
       *Cubre:* el cierre de **RF-7**, y la instrucción de la spec de que esos dos renglones de la 001
       *"se tocan cuando esta tarea se haga, no antes"*.
       *Hecho cuando:* no queda ningún texto, comentario ni renglón del prompt afirmando el límite que

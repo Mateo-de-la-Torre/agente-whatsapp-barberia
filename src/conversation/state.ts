@@ -82,8 +82,8 @@ export interface MudanzaPendiente {
   /** RF-3.7, igual que en la propuesta. */
   nombreTercero: string | null;
   /**
-   * El turno que se lo bloqueaba, el que `preparar_turno` devolvió en
-   * `YA_TIENE_TURNO`.
+   * El turno que se lo bloqueaba: el que `preparar_turno` devolvía en
+   * `YA_TIENE_TURNO` antes de A18.
    *
    * **Es lo que ata las dos mitades.** El círculo se cierra solo si lo que se
    * cancela es **este** turno: sin eso, cualquier cancelación posterior le
@@ -380,9 +380,15 @@ export async function guardarPropuesta(
 /**
  * Guarda la mudanza a medio hacer, o la borra con `null` (T52f).
  *
- * La escribe `preparar_turno` cuando devuelve `YA_TIENE_TURNO`, que es el
- * instante exacto en que el sistema se entera de que el cliente quiso otro
- * horario teniendo uno. La borra el `preparar_turno` que sale bien.
+ * La borra el `preparar_turno` que sale bien, y **hoy no la escribe nadie**
+ * (A18). La escribía ese mismo ejecutor cuando devolvía `YA_TIENE_TURNO`: era
+ * el instante en que el sistema se enteraba de que el cliente quiso otro
+ * horario teniendo uno, y lo leía como que se quería mudar. RF-7.2 le sacó el
+ * freno a esa rama —pedir un turno teniendo otro ahora prepara el segundo— y
+ * esa lectura dejó de ser cierta. Todo lo que la lee sigue en pie: el
+ * `CANCELADO` que ofrece el horario nuevo, la confirmación que A12 no vuelve a
+ * pedir, el arrepentido de A13 y el bloque del prompt. **Quién la escribe de
+ * ahora en más lo decide A24** (builder, 2026-12-22).
  */
 export async function guardarMudanza(
   db: BaseConversaciones,

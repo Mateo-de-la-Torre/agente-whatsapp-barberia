@@ -193,10 +193,10 @@ export interface PuertosDelCiclo {
 /**
  * El techo de caracteres del borrador. **Medido, no inventado** (plan, §12).
  *
- * Los veintiocho moldes de R14, medidos el 2026-12-09: el más largo de los que
+ * Los veintisiete moldes de R14, medidos el 2026-12-09: el más largo de los que
  * caen del lado del modelo tiene **169** caracteres —`DIA_SIN_ATENCION`, que
  * dicta el horario de la semana— con una mediana de **101**, y el más largo de
- * los veintiocho, contando los deterministas, tiene **274**. El techo es
+ * los veintisiete, contando los deterministas, tiene **274**. El techo es
  * **350**: le deja a la redacción el doble del molde más largo que puede
  * reemplazar, que es lo que permite reaccionar a lo que el cliente trajo antes
  * de ir al trámite (RF-1.3), y queda por encima de **todos** los moldes de hoy,

@@ -287,6 +287,32 @@ describe('el resumen de la propuesta (RF-3.1)', () => {
     // principio son todos (decisión de T37, 2026-10-26).
     expect(texto(propuesta)).not.toMatch(/cómo te anot/i);
   });
+
+  it('y le recuerda el turno que ya tiene, con día y hora (RF-7.2, A18)', () => {
+    // **La otra mitad de RF-7.2.** Desde que tener un turno no frena, el que
+    // pide un segundo lo recibe sin que nadie le diga que ahora tiene dos. Este
+    // mensaje es el único del recorrido que puede avisárselo antes de que el
+    // turno exista, y **tiene que decirlo el molde**: lleva los botones de
+    // confirmar y cambiar, así que cae del lado determinista y la redacción no
+    // lo toca.
+    const t = texto({ resultado: 'ok', propuesta: PROPUESTA, turnos: [TURNO_ACTIVO] });
+
+    expect(t).toContain('Ya tenés turno para Corte de pelo mañana a las 14:00.');
+    // Y lo de siempre sigue estando: el resumen no se convirtió en otra cosa.
+    expect(t).toMatch(/no te lo reserv/i);
+  });
+
+  it('con dos los nombra a los dos, en una sola línea', () => {
+    const elLunes = { ...TURNO_ACTIVO, id: 'turno-2', fecha: '2026-11-02', hora: '10:00' };
+    const t = texto({ resultado: 'ok', propuesta: PROPUESTA, turnos: [TURNO_ACTIVO, elLunes] });
+
+    expect(t).toContain('Ya tenés turno para Corte de pelo mañana a las 14:00');
+    expect(t).toContain('Corte de pelo el lunes 2 a las 10:00.');
+  });
+
+  it('y sin turnos no dice nada de eso: es el caso común', () => {
+    expect(texto(propuesta)).not.toMatch(/ya tenés turno/i);
+  });
 });
 
 describe('la derivación (RF-6.3, RF-6.4)', () => {

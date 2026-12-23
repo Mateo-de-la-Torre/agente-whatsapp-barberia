@@ -68,9 +68,9 @@ import {
  * corto: es la lista blanca.
  *
  * **Por qué es una lista blanca de nombres de campo y no un `switch` de los
- * diecinueve códigos.** Las ocho salidas comparten un vocabulario chico —
+ * dieciocho códigos.** Las ocho salidas comparten un vocabulario chico —
  * `turno`, `propuesta`, `horarios`, `servicios`, `servicio`, `penalidad`— y
- * escribir una rama por código sería diecinueve lugares donde olvidarse de uno.
+ * escribir una rama por código sería dieciocho lugares donde olvidarse de uno.
  * Pero lo que decide el diseño es el otro lado: con una lista blanca, el día
  * que un ejecutor gane un campo nuevo ese campo **no viaja** hasta que alguien
  * lo agregue acá a propósito. Con un volcado genérico, viajaría solo, **y el
