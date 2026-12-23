@@ -98,6 +98,22 @@ export interface ContextoDeCancelacion extends ContextoConsultarTurno {
 export interface ArgumentosCancelarTurno {
   /** `false` para avisar el cargo, `true` para cancelar de verdad. */
   confirmado: boolean;
+  /**
+   * El día y la hora del turno que el cliente nombró, cuando tiene varios y
+   * contestó cuál (RF-7.4, A20b).
+   *
+   * **No es un id, y de eso depende el requisito.** RF-7.4 prohíbe que cancelar
+   * dependa de *"un id elegido por el modelo"*, y un horario no lo es: es un
+   * dato que el cliente **leyó en pantalla** —el mensaje que le preguntó cuál
+   * los nombró con día y hora— y se resuelve adentro de sus propios turnos, así
+   * que por acá no se puede alcanzar una fila que no sea suya ni una que no se
+   * le haya mostrado. Es la misma forma con la que `preparar_turno` recibe el
+   * horario desde la 001.
+   *
+   * Opcional porque el caso común no lo necesita: con un solo turno, o con uno
+   * ya nombrado por el sistema, no hay nada que resolver.
+   */
+  inicio?: string;
 }
 
 /**
@@ -116,7 +132,10 @@ export async function cancelarTurnoDelCliente(
     return { resultado: 'SIN_TURNO' };
   }
 
-  const turno = elQueTieneALaVista(turnos, contexto.turnoDelQueHablamos);
+  const turno = elQueTieneALaVista(turnos, {
+    dijo: argumentos.inicio,
+    nombrado: contexto.turnoDelQueHablamos,
+  });
   if (turno === null) {
     return { resultado: 'CUAL_TURNO', turnos };
   }
@@ -189,30 +208,55 @@ export async function cancelarTurnoDelCliente(
 
 /**
  * Cuál de sus turnos es **el que el cliente tiene a la vista**, o `null` si eso
- * no se puede saber (RF-7.4, A20).
+ * no se puede saber (RF-7.4, A20 y A20b).
  *
- * Dos respuestas y una negativa, en este orden:
+ * Tres respuestas y una negativa, en este orden:
  *
- * 1. **El que se nombró**, si sigue entre los suyos. Es el caso que RF-7.4 pide
- *    y lo que hace que cancelar no dependa de un id elegido por el modelo.
- * 2. **El único que tiene**, cuando tiene uno solo. Ahí no hay ambigüedad que
+ * 1. **El que acaba de nombrar**, resuelto por día y hora (A20b). Va primero
+ *    porque es lo más nuevo que se sabe: lo anotado viene de un mensaje
+ *    anterior y esto, de éste.
+ * 2. **El que el sistema nombró**, si sigue entre los suyos (A20). Es el caso
+ *    que RF-7.4 pide y lo que hace que cancelar no dependa de un id elegido por
+ *    el modelo.
+ * 3. **El único que tiene**, cuando tiene uno solo. Ahí no hay ambigüedad que
  *    resolver —el único que tiene es el que tiene a la vista— y preguntar sería
  *    un mensaje de más en el camino de siempre, que es el 99 % de las veces.
- * 3. **`null`** si tiene varios y nada dice de cuál. No se escribe: se pregunta.
+ * 4. **`null`** si tiene varios y nada dice de cuál. No se escribe: se pregunta.
  *
- * **La búsqueda es sobre `turnos` y nunca contra la base**, y esa es la mitad
- * que protege la garantía. Lo anotado es un id pelado sin clave foránea, así
- * que un valor equivocado —de otra barbería, de una fila vieja, de una
- * conversación cruzada— podría apuntar a cualquier cosa. Buscándolo adentro de
- * la lista del cliente, que ya viene filtrada por él, el peor caso es que **no
- * lo encuentre**: nunca que alcance un turno que no es suyo.
+ * **Las dos búsquedas son sobre `turnos` y ninguna contra la base**, y esa es la
+ * mitad que protege la garantía. Los dos datos llegan de afuera y los dos pueden
+ * venir mal: el id anotado es un id pelado sin clave foránea y el horario lo
+ * compone el modelo, así que cualquiera de los dos podría apuntar a una fila que
+ * no es de este cliente. Buscándolos adentro de su lista, que ya viene filtrada
+ * por él, el peor caso es que **no encuentren nada**: nunca que alcancen un
+ * turno ajeno.
  *
- * El id viejo se ignora en vez de frenar: con uno solo por delante, un puntero
- * que ya no existe no crea ninguna ambigüedad, y convertirlo en una pregunta
- * sería preguntar por algo que tiene una sola respuesta posible.
+ * **Lo que no resuelve se ignora en vez de frenar.** Un id que ya no existe o un
+ * horario que no es de ninguno de los suyos se tratan como si no hubieran
+ * llegado, y de ahí en más decide la cuenta: con uno solo no hay ambigüedad que
+ * una pregunta pueda resolver, y con varios se pregunta.
+ *
+ * **Y cuál de dos turnos del mismo día quiso no lo adivina nadie**, que es el
+ * borde que el plan dejó anotado (§4). No hace falta: el horario resuelve uno
+ * solo —dos turnos no pueden empezar a la misma hora, lo impide `BloqueOcupado`—
+ * y el aviso nombra ese con su día y su hora antes de tocar nada, así que el que
+ * confirma ya leyó cuál es (RF-5.1).
  */
-function elQueTieneALaVista(turnos: TurnoActivo[], nombrado: string | null): TurnoActivo | null {
-  const suyo = turnos.find((turno) => turno.id === nombrado);
+function elQueTieneALaVista(
+  turnos: TurnoActivo[],
+  dicho: { dijo: string | undefined; nombrado: string | null },
+): TurnoActivo | null {
+  if (dicho.dijo !== undefined) {
+    // Un horario ilegible queda en `NaN` y no coincide con ninguno, que es el
+    // resultado correcto: el patrón del esquema ya rechazó lo que no tiene
+    // forma de horario, y lo que pase de ahí es un turno que no es suyo.
+    const cuando = new Date(dicho.dijo).getTime();
+    const ese = turnos.find((turno) => turno.inicio.getTime() === cuando);
+
+    if (ese !== undefined) return ese;
+  }
+
+  const suyo = turnos.find((turno) => turno.id === dicho.nombrado);
   if (suyo !== undefined) return suyo;
 
   return turnos.length === 1 ? (turnos[0] ?? null) : null;

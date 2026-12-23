@@ -180,6 +180,35 @@ describe('el aislamiento del tenant y del cliente', () => {
     expect(leido).toEqual({ confirmado: true });
     expect(leido).not.toHaveProperty('turno_id');
   });
+
+  /**
+   * **Y el candado crece en vez de aflojarse** (A20b).
+   *
+   * El `inicio` que entró para resolver *"el del jueves"* **no es la puerta de
+   * atrás del `turno_id`**, y la diferencia no es de nombre: un id es una clave
+   * de la base y un `inicio` es un dato que el cliente leyó en pantalla. Con el
+   * id, el modelo podría apuntar a una fila que nunca se le mostró —o que es de
+   * otra persona—; con el horario, lo que llega se resuelve **adentro de la
+   * lista del cliente**, y lo que no esté ahí no resuelve nada.
+   *
+   * Es la misma forma que `preparar_turno` usa desde la 001, y por eso el
+   * patrón es el mismo: con huso, porque sin él no se sabe si son las 10 de la
+   * barbería o las 10 en UTC.
+   */
+  it('el horario entra con huso, pero el id sigue sin entrar (A20b)', () => {
+    const { argumentos } = HERRAMIENTAS_POR_NOMBRE.cancelar_turno;
+
+    expect(argumentos.parse({ confirmado: true, inicio: '2026-10-22T14:00:00Z' })).toEqual({
+      confirmado: true,
+      inicio: '2026-10-22T14:00:00Z',
+    });
+    // Sin huso no se sabe de qué hora se habla: tres horas son otro turno.
+    expect(argumentos.safeParse({ confirmado: true, inicio: '2026-10-22T14:00' }).success).toBe(
+      false,
+    );
+    // Y el id sigue sin tener dónde entrar, que es lo que RF-7.4 pide.
+    expect(Object.keys(buscar('cancelar_turno').input_schema.properties)).not.toContain('turno_id');
+  });
 });
 
 describe('los parámetros de cada herramienta', () => {
@@ -196,7 +225,7 @@ describe('los parámetros de cada herramienta', () => {
     },
     confirmar_turno: { propiedades: [], obligatorios: [] },
     consultar_turno: { propiedades: [], obligatorios: [] },
-    cancelar_turno: { propiedades: ['confirmado'], obligatorios: ['confirmado'] },
+    cancelar_turno: { propiedades: ['confirmado', 'inicio'], obligatorios: ['confirmado'] },
     derivar_a_humano: { propiedades: ['motivo'], obligatorios: ['motivo'] },
   };
 

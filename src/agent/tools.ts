@@ -213,13 +213,29 @@ export const HERRAMIENTAS_POR_NOMBRE = {
       'cancela de verdad. **Fijate en qué paso estás antes de llamarla:** si el cargo ya ' +
       'se lo avisaste —está dicho en la conversación— y él te contestó que sí, el primer ' +
       'paso ya pasó y va `true` derecho. Mandar `false` de nuevo ahí no cancela nada y le ' +
-      'repite un aviso que ya leyó.',
+      'repite un aviso que ya leyó. **Si tiene más de un turno y te contestan la pregunta de ' +
+      'cuál, mandá `inicio` con el día y la hora de ese, copiado del mensaje que se los ' +
+      'nombró.**',
     argumentos: z.object({
       confirmado: z
         .boolean()
         .describe(
           '`false` la primera vez, para consultar el cargo. `true` cuando el cargo ya se ' +
             'avisó y el cliente dijo que sí: es el que cancela.',
+        ),
+      // **No es un id, y la diferencia es el requisito** (RF-7.4, A20b). Un id
+      // sería una clave de la base y le dejaría al modelo apuntar a una fila que
+      // nunca se mostró; esto es el día y la hora que el cliente leyó, y el
+      // sistema lo resuelve adentro de **sus** turnos. Es la misma forma que
+      // `preparar_turno`, y por eso el mismo patrón.
+      inicio: z
+        .string()
+        .regex(HORARIO)
+        .optional()
+        .describe(
+          'Solo si tiene varios turnos y te dijeron cuál: el día y la hora de **ese**, con ' +
+            'huso, copiado del mensaje que se los nombró. Si no te lo dijeron, no lo mandes: ' +
+            'el sistema sabe de cuál vienen hablando y, si no puede saberlo, pregunta.',
         ),
     }),
   },

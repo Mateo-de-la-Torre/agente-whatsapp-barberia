@@ -1327,7 +1327,7 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       archivos** (+20, de 3.229) · typecheck, lint, build y format:check, los cuatro limpios. Sin
       migración.
 
-- [ ] **A20b. La respuesta a *"¿cuál?"*.** *(abierta el 2026-12-22, saliendo de A20.)* A20 dejó la
+- [x] **A20b. La respuesta a *"¿cuál?"*.** *(abierta y hecha el 2026-12-22, saliendo de A20.)* A20 dejó la
       pregunta hecha y **la respuesta sin resolver**: si el cliente contesta *"el del jueves"*, eso es
       lenguaje, y mapearlo a un turno es justo lo que el modelo no puede hacer devolviendo un id. Hoy
       el ciclo vuelve a `CUAL_TURNO` y la pregunta se repite; **y no deriva**, porque una función que
@@ -1335,14 +1335,56 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       perdía el turno equivocado en silencio— pero es un camino sin salida.
       *Cubre:* el resto de **RF-7.4**, que es lo único que queda abierto de ese requisito.
       *Hecho cuando:* un cliente con dos turnos **escribiendo** —sin tocar ningún botón— cancela el
-      que nombró, en un solo intercambio después de la pregunta; `cancelar_turno` **sigue sin recibir
-      un `turno_id`** y el test de A20 que lo fija sigue en verde; y con lo que escribió sin resolver
-      —*"el de la tarde"* con dos a la tarde— se vuelve a preguntar en vez de elegir.
+      que nombró, en un solo intercambio después de la pregunta ✔; `cancelar_turno` **sigue sin
+      recibir un `turno_id`** y el test de A20 que lo fija sigue en verde ✔; y con lo que escribió sin
+      resolver se vuelve a preguntar en vez de elegir ✔.
 
-      **Lo primero de la tarea es elegir el camino, y son tres.** No se inventan acá: cada uno paga
-      algo distinto y conviene decidirlo con el código delante.
+      **El camino elegido es el 1, el `inicio`** (builder, 2026-12-22). Los tres que se evaluaron
+      quedan escritos abajo tal como se plantearon.
 
-      1. **El `inicio`, no el id** *(la recomendación)*. `cancelar_turno` recibe el día y la hora del
+      **Cómo quedó.** `cancelar_turno` recibe un `inicio` **opcional**: el día y la hora del turno que
+      el cliente nombró, con huso y con el mismo patrón que usa `preparar_turno` desde la 001. El
+      orden de `elQueTieneALaVista` pasó a ser cuatro: **lo que acaba de decir**, el que el sistema
+      nombró (A20), el único que tiene, y preguntar. Lo que dijo va primero porque es lo más nuevo
+      que se sabe —lo anotado viene de un mensaje anterior y esto, de éste—.
+
+      **Las dos búsquedas son sobre su lista y ninguna contra la base**, y ahí sigue estando la
+      garantía entera. Los dos datos llegan de afuera y los dos pueden venir mal —el id anotado es
+      pelado y sin clave foránea, y el horario lo compone el modelo—, así que cualquiera podría
+      apuntar a una fila que no es suya; buscándolos adentro de `turnos`, el peor caso es que no
+      encuentren nada. Hay dos tests que lo fijan por los dos lados: el id de un turno de otro
+      cliente y **el horario de un turno de otro cliente** no cancelan nada de nadie.
+
+      **Lo que no resuelve se ignora en vez de frenar**, que es la misma regla que A20 le dio al id
+      viejo: con uno solo no hay ambigüedad que una pregunta pueda resolver, y con varios se pregunta.
+
+      **Y el borde del plan (§4) —*"cancelá el del jueves"* con dos el jueves— no necesita que el
+      sistema adivine.** Un horario resuelve **uno solo**: dos turnos no pueden empezar a la misma
+      hora, lo impide `BloqueOcupado`. Y si el modelo eligió mal cuál de los dos, el aviso nombra el
+      que se resolvió con su día y su hora **antes de tocar nada**, así que el que confirma ya leyó
+      cuál es y el que no quiso ese dice que no. Es exactamente para lo que RF-5.1 pide la
+      confirmación: nadie pierde un turno por escribir *"cancelar"* de más.
+
+      **El candado de A20 creció en vez de aflojarse.** El test que prohíbe `turno_id` se queda, y
+      entró otro que fija la diferencia: el horario entra **con huso** y el id sigue sin tener dónde
+      entrar. La diferencia no es de nombre —un id es una clave de la base y le dejaría al modelo
+      apuntar a una fila que nunca se mostró; un horario es un dato que el cliente leyó en pantalla—.
+      RF-7.4 prohíbe *"un id elegido por el modelo"*, y esto no lo es.
+
+      **8 tests nuevos.**
+      **Mutantes:** ignorar el horario mata 5; resolverlo al revés —el que **no** coincide—, 6; el
+      horario sin resolver cayendo en el más próximo, 8; lo anotado pesando más que lo que acaba de
+      decir, 1; y el argumento que no llega al ejecutor, 4. Ninguno sobrevivió.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **80 pasados** y `npm test` **3.257 pasados en 85
+      archivos** (+8, de 3.249) · typecheck, lint, build y format:check, los cuatro limpios. Sin
+      migración y sin código de resultado nuevo: las cuentas de las salidas no se movieron.
+
+      ---
+
+      **Los tres caminos que se evaluaron**, tal como se plantearon al abrir la tarea:
+
+      1. **El `inicio`, no el id** *(el elegido)*. `cancelar_turno` recibe el día y la hora del
          turno que el cliente nombró, y el sistema lo resuelve **dentro de la lista del cliente**,
          igual que A20 hace con el id anotado. Es la forma que la 001 ya bendijo para
          `preparar_turno`, que recibe un `inicio` del modelo y lo valida contra la grilla. **La
@@ -1367,9 +1409,7 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
          anotado lo que se ofreció, no para resolver un texto—.
 
       *Notas:* sigue siendo el único camino de la spec que borra algo que el cliente ya tiene, así que
-      vale lo mismo que para A20: **ante la duda no se escribe, se pregunta**. Y queda un borde que la
-      tarea tiene que contestar con el test delante, el mismo que el plan dejó anotado en §4: qué pasa
-      cuando dice *"cancelá el del jueves"* y tiene **dos el jueves**.
+      vale lo mismo que para A20: **ante la duda no se escribe, se pregunta**.
 
 - [ ] **A21. Los moldes de respaldo, en plural.** `TURNO_ACTIVO` (`compose.ts:620`), `YA_CONFIRMADO`
       (`:591`), `AVISO_DE_CANCELACION` (`:630`), `CANCELADO` (`:646`) y `YA_TIENE_TURNO` (`:578`)

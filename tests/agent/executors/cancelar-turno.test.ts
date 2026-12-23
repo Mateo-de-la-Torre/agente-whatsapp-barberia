@@ -222,11 +222,17 @@ function espejoQueAnota(opciones: { alEncolar?: () => Promise<void> } = {}) {
   return { puertos, encolados };
 }
 
+/**
+ * `sobre` ajusta el contexto; `dijo` es el horario que el cliente nombro y que
+ * el modelo manda como argumento (A20b), que es otra capa y por eso se separa.
+ */
 async function cancelar(
   confirmado: boolean,
-  sobre: Record<string, unknown> = {},
+  sobre: Record<string, unknown> & { dijo?: Date } = {},
   puertos: PuertosDelEspejo = espejoQueAnota().puertos,
 ) {
+  const { dijo, ...delContexto } = sobre;
+
   return cancelarTurnoDelCliente(
     prisma,
     {
@@ -235,9 +241,9 @@ async function cancelar(
       ahora: AHORA,
       mudanza: null,
       turnoDelQueHablamos: null,
-      ...sobre,
+      ...delContexto,
     },
-    { confirmado },
+    { confirmado, ...(dijo === undefined ? {} : { inicio: dijo.toISOString() }) },
     puertos,
   );
 }
@@ -797,6 +803,105 @@ describe('cuál se cancela cuando hay varios (RF-7.4, A20)', () => {
     const salida = await cancelar(true, { turnoDelQueHablamos: 'cualquiera' });
 
     expect(salida.resultado).toBe('SIN_TURNO');
+  });
+
+  prueba('el día y la hora que nombró lo resuelven, sin ningún id (A20b)', async () => {
+    // **El camino que cierra RF-7.4.** El cliente leyó la pregunta, contestó
+    // *"el del jueves"*, y el modelo manda **el día y la hora que estaban en
+    // ese mensaje**. No es un id: es un dato que el cliente tuvo en pantalla,
+    // y se resuelve adentro de sus propios turnos.
+    const { elMartes, elJueves } = await losDos();
+
+    const salida = await cancelar(true, {
+      turnoDelQueHablamos: null,
+      dijo: enFunes(JUEVES, '11:00'),
+    });
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await estadoDe(elJueves.id)).estado).toBe('cancelado');
+    expect((await estadoDe(elMartes.id)).estado).toBe('confirmado');
+  });
+
+  prueba('y el aviso nombra ese mismo, que es lo que el cliente confirma', async () => {
+    // **Es la protección del borde que el plan dejó anotado**: *"cancelá el del
+    // jueves"* con dos el jueves. El sistema no tiene que adivinar cuál quiso,
+    // porque el aviso nombra **el que se resolvió** con su día y su hora, y el
+    // sí llega después de leerlo. Si el modelo erró de turno, el cliente lo ve
+    // escrito y dice que no (RF-5.1).
+    const { elJueves } = await losDos();
+
+    const salida = await cancelar(false, {
+      turnoDelQueHablamos: null,
+      dijo: enFunes(JUEVES, '11:00'),
+    });
+
+    if (salida.resultado !== 'AVISO_DE_CANCELACION') throw new Error(salida.resultado);
+    expect(salida.turno.id).toBe(elJueves.id);
+    expect(salida.turno.hora).toBe('11:00');
+  });
+
+  prueba('lo que dijo pesa más que lo anotado: es lo último que dijo', async () => {
+    // Lo anotado viene de un mensaje anterior; lo que acaba de decir, de éste.
+    const { elMartes, elJueves } = await losDos();
+
+    const salida = await cancelar(true, {
+      turnoDelQueHablamos: elMartes.id,
+      dijo: enFunes(JUEVES, '11:00'),
+    });
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await estadoDe(elJueves.id)).estado).toBe('cancelado');
+    expect((await estadoDe(elMartes.id)).estado).toBe('confirmado');
+  });
+
+  prueba('una hora que no es la de ninguno de los suyos no cancela nada', async () => {
+    // **El candado del camino nuevo.** Un horario inventado no resuelve nada:
+    // se lo trata igual que a un id anotado que ya no existe —como si no
+    // hubiera llegado— y con dos por delante eso termina en la pregunta.
+    const { elMartes, elJueves } = await losDos();
+
+    const salida = await cancelar(true, {
+      turnoDelQueHablamos: null,
+      dijo: enFunes(JUEVES, '19:00'),
+    });
+
+    expect(salida.resultado).toBe('CUAL_TURNO');
+    expect((await estadoDe(elMartes.id)).estado).toBe('confirmado');
+    expect((await estadoDe(elJueves.id)).estado).toBe('confirmado');
+  });
+
+  prueba('y la hora del turno de otro tampoco: se resuelve entre los suyos', async () => {
+    // **La garantía entera, puesta a prueba por el lado nuevo.** El `inicio`
+    // llega del modelo, así que podría ser el de cualquier turno de la
+    // barbería; como se busca adentro de la lista del cliente, el peor caso
+    // sigue siendo que no lo encuentre.
+    const delOtro = await agendar({
+      clienteId: ids.otroCliente,
+      inicio: enFunes(MARTES, '09:00'),
+    });
+    const { elMartes, elJueves } = await losDos();
+
+    const salida = await cancelar(true, {
+      turnoDelQueHablamos: null,
+      dijo: enFunes(MARTES, '09:00'),
+    });
+
+    expect(salida.resultado).toBe('CUAL_TURNO');
+    expect((await estadoDe(delOtro.id)).estado).toBe('confirmado');
+    expect((await estadoDe(elMartes.id)).estado).toBe('confirmado');
+    expect((await estadoDe(elJueves.id)).estado).toBe('confirmado');
+  });
+
+  prueba('con uno solo, una hora que no coincide no lo frena', async () => {
+    // Mismo criterio que con el id viejo: con un solo turno no hay ambigüedad
+    // que resolver, así que un horario que no coincide no crea una pregunta
+    // que tiene una sola respuesta posible.
+    const turno = await agendar({ inicio: enFunes(MARTES, '14:00') });
+
+    const salida = await cancelar(true, { dijo: enFunes(JUEVES, '19:00') });
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await estadoDe(turno.id)).estado).toBe('cancelado');
   });
 
   prueba('la pregunta no encola ningún borrado en el calendario', async () => {

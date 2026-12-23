@@ -1017,6 +1017,27 @@ describe('el turno que ya existe (T38)', () => {
     ).toBe(2);
   });
 
+  prueba('el día y la hora que el cliente nombró llegan hasta el ejecutor (A20b)', async () => {
+    // **El cableado de A20b**: el argumento nuevo tiene que viajar del esquema
+    // al ejecutor. Con dos turnos y nada anotado, lo único que puede resolver
+    // cuál es lo que el cliente dijo en este mensaje.
+    const elMartes = await agendar();
+    const elMiercoles = await agendar(SEGUNDO_T38, false);
+
+    const salida = await despachar('cancelar_turno', {
+      confirmado: true,
+      inicio: SEGUNDO_T38.toISOString(),
+    });
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect((await prisma.turno.findUniqueOrThrow({ where: { id: elMiercoles.id } })).estado).toBe(
+      'cancelado',
+    );
+    expect((await prisma.turno.findUniqueOrThrow({ where: { id: elMartes.id } })).estado).toBe(
+      'confirmado',
+    );
+  });
+
   prueba('cancelar_turno con confirmado false avisa y NO cancela (RF-5.1)', async () => {
     const turno = await agendar();
 
