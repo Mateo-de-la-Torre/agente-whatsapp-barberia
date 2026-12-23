@@ -1,6 +1,11 @@
 import type { Ejecutor, ResultadoDeEjecucion } from '../../conversation/orchestrator';
 import type { EntradaDelHistorial } from '../../conversation/historial';
-import { componer, TEXTO_ARGUMENTOS_INVALIDOS } from '../../messages/compose';
+import {
+  componer,
+  TEXTO_ARGUMENTOS_INVALIDOS,
+  type SalidaDeUnEjecutor,
+} from '../../messages/compose';
+import { guardarTurnoDelQueHablamos } from '../../conversation/state';
 import { esNombreDeHerramienta, HERRAMIENTAS_POR_NOMBRE } from '../tools';
 import { listarServicios, type BaseDeServicios } from './listar-servicios';
 import { registrarNombre, type BaseDeClientes } from './registrar-nombre';
@@ -97,6 +102,29 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
       mudanza: contexto.estado.mudanza,
     };
 
+    /**
+     * De la salida tipada al mensaje, dejando anotado de qué turno habla
+     * (RF-7.4, A19).
+     *
+     * **Las ocho ramas pasan por acá**, que es la misma razón por la que los
+     * hechos se arman adentro de `componer`: es el único punto del ciclo que ve
+     * la salida tipada entera. Repartida por ejecutor, esta escritura la tiene
+     * que recordar el que escriba la novena salida que nombre un turno, y el
+     * olvido se descubre el día que un cliente cancele el turno equivocado.
+     *
+     * Escribe **antes** de componer y no después: el texto no agrega nada a la
+     * decisión —de qué turno habla el mensaje lo dice la salida— y así el orden
+     * no sugiere que dependa de cómo quedó escrito.
+     */
+    const responder = async (salida: SalidaDeUnEjecutor): Promise<ResultadoDeEjecucion> => {
+      const nombrado = turnoQueNombra(salida);
+      if (nombrado !== undefined) {
+        await guardarTurnoDelQueHablamos(db, contexto.estado.id, nombrado);
+      }
+
+      return componer(salida, paraElTexto);
+    };
+
     /** Lo que las dos mitades del turno necesitan del ciclo. */
     const delTurno = {
       barberiaId: contexto.barberia.id,
@@ -116,12 +144,11 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         );
         if (!leido.success) return invalidos();
 
-        return componer(
+        return responder(
           // `sobreSuTurno` y no `donde`: además del cliente hace falta el
           // instante, porque los eventos que se reescriben son los de sus turnos
           // **por delante** (C18).
           await registrarNombre(db, sobreSuTurno, leido.data, puertos.espejo),
-          paraElTexto,
         );
       }
 
@@ -135,7 +162,7 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         // decide si el precio puntual ofrece el día y deja anotado que lo
         // ofreció (RF-6.8, RF-6.10), como `buscar_disponibilidad` con lo que
         // ofreció. Las dos cosas salen del estado que el ciclo ya leyó.
-        return componer(
+        return responder(
           await listarServicios(
             db,
             {
@@ -145,7 +172,6 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
             },
             leido.data,
           ),
-          paraElTexto,
         );
       }
 
@@ -158,7 +184,7 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         // La conversación y el reloj además de la barbería: este ejecutor deja
         // guardado lo que ofreció (RF-2.4) y el "ahora" viaja por parámetro
         // para poder fijarlo en un test, como en todo el dominio.
-        return componer(
+        return responder(
           await buscarDisponibilidad(
             db,
             {
@@ -173,7 +199,6 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
             },
             leido.data,
           ),
-          paraElTexto,
         );
       }
 
@@ -188,9 +213,8 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         // mismo dato con el que cancelar decide si saca la confirmación y el
         // compositor si ofrece el turno nuevo. Las tres mitades del mismo
         // cambio miran el mismo estado o se contradicen.
-        return componer(
+        return responder(
           await prepararTurno(db, { ...delTurno, mudanza: contexto.estado.mudanza }, leido.data),
-          paraElTexto,
         );
       }
 
@@ -203,14 +227,13 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         // La propuesta sale del estado que el ciclo ya leyó, no de los
         // argumentos: esta herramienta no tiene ninguno, y eso es lo que hace
         // imposible agendar sin haber mostrado el resumen antes (D3).
-        return componer(
+        return responder(
           await confirmarTurno(
             db,
             { ...delTurno, propuesta: contexto.estado.propuesta },
             puertos.espejo,
             puertos.verificarEnElCalendario,
           ),
-          paraElTexto,
         );
       }
 
@@ -222,7 +245,7 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
 
         // Sin argumentos, como `confirmar_turno`: el cliente sale de la
         // conversación, así que nadie puede preguntar por el turno de otro.
-        return componer(await consultarTurno(db, sobreSuTurno), paraElTexto);
+        return responder(await consultarTurno(db, sobreSuTurno));
       }
 
       case 'cancelar_turno': {
@@ -231,7 +254,7 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         );
         if (!leido.success) return invalidos();
 
-        return componer(
+        return responder(
           // La mudanza además del turno: desde A12 este ejecutor decide con
           // ella si la confirmación se saca (RF-2.1), por el mismo camino y
           // desde el mismo estado leído con el que el compositor decide si el
@@ -243,7 +266,6 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
             leido.data,
             puertos.espejo,
           ),
-          paraElTexto,
         );
       }
 
@@ -255,7 +277,7 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
 
         // La conversación y no el cliente: lo que se deriva es el chat, y es el
         // único ejecutor que no necesita saber quién escribió.
-        return componer(
+        return responder(
           await derivarAHumano(
             db,
             {
@@ -265,7 +287,6 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
             },
             leido.data,
           ),
-          paraElTexto,
         );
       }
 
@@ -311,6 +332,47 @@ function ultimoDelAgente(mensajes: EntradaDelHistorial[]): string | null {
   const nuestros = mensajes.filter((entrada) => entrada.rol !== 'cliente');
 
   return nuestros.at(-1)?.texto ?? null;
+}
+
+/**
+ * De qué turno habla este mensaje, para que el ciclo siguiente no tenga que
+ * adivinarlo (RF-7.4, A19, DT5).
+ *
+ * Tres respuestas y no dos, porque son tres cosas distintas:
+ *
+ * - **un id** — el mensaje nombra ese turno: queda anotado;
+ * - **`null`** — el mensaje nombra uno que acaba de dejar de existir: lo
+ *   anotado se borra;
+ * - **`undefined`** — el mensaje no habla de ningún turno: lo anotado queda
+ *   como estaba.
+ *
+ * La tercera es la que hace falta que exista. Un cliente que pregunta un precio
+ * en el medio de la conversación no deja de estar hablando del turno que leyó
+ * dos mensajes antes, y borrarlo ahí le costaría el *"sí"* que venía después.
+ *
+ * **Mira `turno` y no `turnos`**, y la distinción está escrita en
+ * `datos-de-la-salida.ts`: `turno` es **de cuál habla este mensaje** y `turnos`
+ * es **cuáles tiene**. El resumen de A18 le recuerda al cliente los que ya
+ * tiene —pueden ser dos— pero de lo que habla es del que le está proponiendo,
+ * que todavía no existe y no tiene id; anotar uno de esa lista sería elegir por
+ * él, que es justo lo que esta pieza existe para no hacer.
+ *
+ * **El candado es `'turno' in salida` y no una tabla por código.** Una salida
+ * nueva que lleve un turno queda cubierta sola, y ese es el default correcto:
+ * el olvido falla hacia *"se anota de más"* —que como mucho deja anotado algo
+ * que nadie lee— y no hacia *"no se anota"*, que es lo que termina cancelando
+ * el turno equivocado. Que los cinco códigos que hoy lo llevan tengan `id` lo
+ * garantiza el compilador: `TurnoActivo` y `TurnoConfirmado` lo tienen los dos.
+ */
+export function turnoQueNombra(salida: SalidaDeUnEjecutor): string | null | undefined {
+  // El mensaje lo nombra —*"listo, te cancelé el del martes"*— pero el turno ya
+  // no está. Dejarlo anotado sería peor que no tener nada: el que lo lea
+  // después tendría que descubrir solo que no sirve.
+  if (salida.resultado === 'CANCELADO') return null;
+
+  if (!('turno' in salida)) return undefined;
+
+  return salida.turno.id;
 }
 
 /**

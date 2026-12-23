@@ -1181,12 +1181,80 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       archivos** (−2, de 3.219: entraron 12 y se fueron los del freno) · typecheck, lint, build y
       format:check, los cuatro limpios. Sin migración.
 
-- [ ] **A19. `turnoDelQueHablamos`, el campo y su escritura.** Un campo en `Conversacion`, hermano de
-      `horariosOfrecidos`: se escribe cada vez que el sistema **nombra** un turno en un mensaje.
+- [x] **A19. `turnoDelQueHablamos`, el campo y su escritura.** *(2026-12-22)* Un campo en
+      `Conversacion`, hermano de `horariosOfrecidos`: se escribe cada vez que el sistema **nombra** un
+      turno en un mensaje.
       *Cubre:* la precondición de **RF-7.4**. **DT5**.
-      *Hecho cuando:* la migración está creada y `prisma:generate` corrido; el campo se resetea con la
-      sesión nueva, como los otros cinco; y `tests/prisma/schema.test.ts` —que **asertea el texto de
-      los comentarios del schema**— pasa con el comentario nuevo.
+      *Hecho cuando:* la migración está creada y `prisma:generate` corrido ✔
+      —`20261223013401_conversacion_recuerda_de_cual_turno_se_habla`, un `ALTER TABLE` de una columna
+      que admite nulos—; el campo se resetea con la sesión nueva, como los otros cinco ✔; y
+      `tests/prisma/schema.test.ts` pasa con el comentario nuevo ✔ —**80 pasados**, dos más—.
+
+      **La nota del schema que cuenta cuántos campos se resetean ahora la asertea un test.** Decía
+      *"Estos cinco"* y pasaban a ser seis; un número viejo ahí es peor que ningún número, porque el
+      que lo lea para saber qué se borra al arrancar una sesión se queda dudando de cuál es el que
+      sobra. El test del bloque, que decía *"los cuatro campos"*, también estaba viejo: eran cinco.
+
+      **`String?` y no una relación a `Turno`, que era la decisión de forma.** Lo que el campo apunta
+      es a lo que el cliente **leyó**, no a una parte del turno. Un turno que ya no está —cancelado, o
+      de una sesión de hace dos días— se tiene que poder leer como *"no hay ninguno"*, que es un
+      estado previsto y no un error de integridad; con clave foránea, el ciclo se caería al escribir
+      en vez de resolverlo al leer. De paso, `Turno` se habría llevado una relación inversa —*"las
+      conversaciones que hablaron de este turno"*— que nadie necesita. Es la misma forma con la que
+      `mudanza.turnoId` viaja como id pelado, y hay un test que guarda un id que no existe justamente
+      para fijar que eso entra.
+
+      **Lo escribe el despachador y no cada ejecutor**, en el único punto del ciclo que ve las ocho
+      salidas tipadas: el mismo por el que pasa `componer`, y por el mismo motivo escrito allá —*"las
+      ocho ramas pasan por esta función, así que ningún ejecutor se queda afuera por olvido"*—. Las
+      ocho ramas pasaron de `componer(salida, paraElTexto)` a `responder(salida)`, que anota y después
+      compone. Repartida por ejecutor, esta escritura la tendría que recordar el que escriba la novena
+      salida que nombre un turno, y ese olvido se descubre el día que un cliente cancele el turno
+      equivocado.
+
+      **La regla tiene tres respuestas y no dos**, y `turnoQueNombra` las devuelve como tres: un id
+      —el mensaje nombra ese turno, queda anotado—, `null` —nombra uno que acaba de dejar de existir,
+      se borra— y `undefined` —no habla de ninguno, lo anotado queda como estaba—. La tercera es la
+      que hacía falta que existiera: el cliente que pregunta un precio en el medio no deja de estar
+      hablando del turno que leyó dos mensajes antes, y limpiarlo ahí le costaría el *"sí"* que venía
+      después. La segunda la pide `CANCELADO`, que **nombra** el turno —*"listo, te cancelé el del
+      martes"*— y al mismo tiempo lo hace desaparecer: un puntero a un turno cancelado es peor que
+      ninguno.
+
+      **Mira `turno` y no `turnos`**, que es la distinción ya escrita en `datos-de-la-salida.ts`:
+      `turno` es de cuál habla **este** mensaje y `turnos` es cuáles tiene. El resumen de A18 le
+      recuerda los que ya tiene —pueden ser dos— pero de lo que habla es del que le está proponiendo,
+      que todavía no existe y no tiene id; anotar uno de esa lista sería elegir por él, que es justo
+      lo que esta pieza existe para no hacer. Son **cinco** los códigos que llevan `turno` hoy:
+      `TURNO_ACTIVO`, `AVISO_DE_CANCELACION`, `CANCELADO`, `YA_CONFIRMADO` y el `ok` de
+      `confirmar_turno`.
+
+      **El candado es `'turno' in salida` y no un `Record` por código.** Es la elección contraria a la
+      de `LO_QUE_MUESTRA` y a la de `LAS_SALIDAS`, y el motivo es hacia dónde falla cada una: una
+      salida nueva que lleve un turno queda cubierta sola, así que el olvido falla hacia *"se anota de
+      más"* —que como mucho deja anotado algo que nadie lee— y no hacia *"no se anota"*, que es lo que
+      termina cancelando el turno equivocado. Que los cinco códigos tengan `id` lo sigue garantizando
+      el compilador, porque `TurnoActivo` y `TurnoConfirmado` lo tienen los dos.
+
+      **El campo del estado es obligatorio**, como `mudanza`: los siete armados a mano de
+      `EstadoConversacion` —cuatro en `index.test.ts` y uno en `claude.client.test.ts`,
+      `redactor.test.ts`, `shortcuts.test.ts` y `src/eval/contexto.ts`— los nombró el compilador uno
+      por uno.
+
+      **Lo que queda para A20, que es lo que esto habilita:** leerlo. `cancelarTurnoDelCliente` sigue
+      arrancando con *"el que viene"*, y con esto puesto ya tiene de dónde sacar *"el que le
+      nombramos"*. El campo **puede apuntar a un turno que ya no está** y eso no se arregla acá: hace
+      falta la base para saberlo, así que lo resuelve quien lee.
+
+      **12 tests nuevos.**
+      **Mutantes:** el `CANCELADO` que no borra mata 1; el mensaje sin turno que borra en vez de no
+      tocar, 2; el reseteo de sesión sin el campo, 1; la lectura que siempre dice que no hay, 1; y el
+      `?? undefined` en el `update` —que en Prisma significa *"no toques la columna"* y deja el
+      borrado mudo—, 2. Ninguno sobrevivió.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **80 pasados** (+2) y `npm test` **3.229 pasados en
+      85 archivos** (+12, de 3.217) · typecheck, lint, build y format:check, los cuatro limpios. Con
+      migración, y es la primera de la spec.
 
 - [ ] **A20. Cancelar el que se nombró, y el candado de que el modelo no elige.**
       `cancelarTurnoDelCliente` deja de arrancar con *"el que viene"* y usa el de A19. Si no hay

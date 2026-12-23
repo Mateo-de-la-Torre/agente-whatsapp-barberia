@@ -70,6 +70,7 @@ const CONTEXTO: ContextoDelAgente = {
     turnoOfrecido: false,
     propuesta: null,
     horariosOfrecidos: null,
+    turnoDelQueHablamos: null,
     mudanza: null,
   },
   mensajes: [{ rol: 'cliente', texto: 'hola', en: 1_760_000_000_000, waMessageId: 'wamid.1' }],

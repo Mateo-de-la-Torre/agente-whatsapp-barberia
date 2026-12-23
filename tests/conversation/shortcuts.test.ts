@@ -43,6 +43,7 @@ const ESTADO_PELADO: EstadoConversacion = {
   turnoOfrecido: false,
   propuesta: null,
   horariosOfrecidos: null,
+  turnoDelQueHablamos: null,
   mudanza: null,
 };
 

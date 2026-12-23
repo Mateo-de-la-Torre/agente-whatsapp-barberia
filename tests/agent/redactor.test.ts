@@ -537,6 +537,7 @@ const CONTEXTO: ContextoDelAgente = {
     turnoOfrecido: false,
     propuesta: null,
     horariosOfrecidos: null,
+    turnoDelQueHablamos: null,
     mudanza: null,
   },
   mensajes: HISTORIAL,

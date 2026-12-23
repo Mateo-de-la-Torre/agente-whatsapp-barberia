@@ -10,6 +10,7 @@ import {
   guardarHorariosOfrecidos,
   guardarMudanza,
   guardarPropuesta,
+  guardarTurnoDelQueHablamos,
   marcarTurnoOfrecido,
 } from '../../src/conversation/state';
 
@@ -135,6 +136,7 @@ async function conversacionEnCurso(sobre: Prisma.ConversacionUncheckedUpdateInpu
         expiraEn: AHORA.toISOString(),
       },
       horariosOfrecidos: [AHORA.toISOString()],
+      turnoDelQueHablamos: 'turno-del-que-se-hablaba',
       ...sobre,
     },
   });
@@ -157,12 +159,17 @@ describe('state.ts', () => {
       // Los otros dos del plan: una propuesta de hace dos días no se confirma.
       expect(estado.propuesta).toBeNull();
       expect(estado.horariosOfrecidos).toBeNull();
+      // Y el turno del que se hablaba ayer tampoco es el de hoy (RF-7.4, A19):
+      // el cliente abre la conversación sin nada a la vista, así que nombrarle
+      // uno que no acaba de leer sería adivinar.
+      expect(estado.turnoDelQueHablamos).toBeNull();
       // Y lo que vale es lo que quedó en la base, no lo que se devolvió.
       const guardada = await fila(id);
       expect(guardada.repreguntas).toBe(0);
       expect(guardada.turnoOfrecido).toBe(false);
       expect(guardada.propuesta).toBeNull();
       expect(guardada.horariosOfrecidos).toBeNull();
+      expect(guardada.turnoDelQueHablamos).toBeNull();
     });
 
     pruebaConBase('una sesión nueva no toca derivadaHasta', async () => {
@@ -198,6 +205,7 @@ describe('state.ts', () => {
         turnoOfrecido: false,
         propuesta: null,
         horariosOfrecidos: null,
+        turnoDelQueHablamos: null,
         mudanza: null,
       });
       const guardada = await fila(estado.id);
@@ -746,6 +754,72 @@ describe('state.ts', () => {
 
       expect(estado.horariosOfrecidos).toBeNull();
       expect(aviso).toHaveBeenCalledOnce();
+    });
+  });
+
+  /**
+   * El turno del que se viene hablando (RF-7.4, A19, DT5).
+   *
+   * Es hermano de `horariosOfrecidos` y eso no es una analogía suelta: los dos
+   * guardan **lo que el cliente acaba de leer**, para que el ciclo siguiente no
+   * tenga que confiar en la memoria del modelo. Allá es *"estas horas te
+   * mostré"* y acá es *"de este turno te hablé"*, y las dos se borran cuando
+   * arranca una sesión nueva por el mismo motivo: lo de anteayer el cliente no
+   * lo tiene a la vista.
+   *
+   * Acá se prueba el campo y su escritura. Quién lo escribe en cada ciclo es
+   * del despachador —`index.test.ts`— y quién lo lee es A20.
+   */
+  describe('el turno del que se viene hablando (RF-7.4, A19)', () => {
+    pruebaConBase('se guarda y vuelve en el estado', async () => {
+      const { id } = await abrirConversacion(prisma, clave(), {
+        sesionNueva: true,
+        ahora: AHORA,
+      });
+
+      await guardarTurnoDelQueHablamos(prisma, id, 'turno-del-martes');
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(estado.turnoDelQueHablamos).toBe('turno-del-martes');
+      expect((await fila(id)).turnoDelQueHablamos).toBe('turno-del-martes');
+    });
+
+    pruebaConBase('el último nombrado pisa al anterior', async () => {
+      // No es un historial: la pregunta que contesta es *"¿de cuál estamos
+      // hablando?"*, y esa tiene una sola respuesta por vez. Si el cliente
+      // consultó los dos y después se le avisó por el del jueves, el que tiene
+      // a la vista es el del jueves.
+      const id = await conversacionEnCurso();
+
+      await guardarTurnoDelQueHablamos(prisma, id, 'turno-del-jueves');
+
+      expect((await fila(id)).turnoDelQueHablamos).toBe('turno-del-jueves');
+    });
+
+    pruebaConBase('guardar null lo borra', async () => {
+      // Es lo que pasa cuando el turno nombrado deja de existir: el mensaje que
+      // dice *"listo, te lo cancelé"* no deja a nadie de quien hablar.
+      const id = await conversacionEnCurso();
+
+      await guardarTurnoDelQueHablamos(prisma, id, null);
+
+      expect((await fila(id)).turnoDelQueHablamos).toBeNull();
+    });
+
+    pruebaConBase('no es una clave foránea: guarda el id que se le dé', async () => {
+      // **El id de un turno que ya no está tiene que poder entrar**, porque el
+      // caso existe: entre que el mensaje lo nombra y el cliente contesta, el
+      // turno puede haberse cancelado de cualquier otro lado. Si la base lo
+      // rechazara, el ciclo se caería con un error de integridad en vez de
+      // leerlo después como que no hay ninguno, que es el estado previsto.
+      const id = await conversacionEnCurso();
+
+      await guardarTurnoDelQueHablamos(prisma, id, 'ningun-turno-tiene-este-id');
+
+      expect((await fila(id)).turnoDelQueHablamos).toBe('ningun-turno-tiene-este-id');
     });
   });
 });

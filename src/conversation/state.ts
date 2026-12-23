@@ -127,6 +127,22 @@ export interface EstadoConversacion {
   horariosOfrecidos: Date[] | null;
   /** La mudanza a medio hacer, si hay una viva (T52f). */
   mudanza: MudanzaPendiente | null;
+  /**
+   * De cuál de sus turnos se viene hablando, o `null` (RF-7.4, A19, DT5).
+   *
+   * Es `Turno.id`, y lo escribió **el sistema** cuando armó el último mensaje
+   * que nombró un turno. Por eso contesta la pregunta que cancelar con varios
+   * turnos necesita —*"¿cuál?"*— sin pedirle al modelo que elija: el modelo no
+   * puede nombrar un turno que el cliente no haya visto, y eso es la garantía
+   * entera.
+   *
+   * **Puede apuntar a un turno que ya no está**, y quien lo lea tiene que
+   * contar con eso: entre el mensaje que lo nombró y la respuesta del cliente,
+   * el turno puede haberse cancelado desde cualquier otro lado. Lo que no puede
+   * es apuntar a uno de otro cliente, porque el único que escribe acá es el
+   * ciclo de esta conversación.
+   */
+  turnoDelQueHablamos: string | null;
 }
 
 /**
@@ -188,8 +204,13 @@ export function esElHorarioQueSolto(
 /**
  * Lo que se borra cuando arranca una sesión nueva. Un contador que llegó a su
  * tope y no se limpia nunca deja al cliente sin poder recuperarse, una
- * propuesta de hace dos días no se puede confirmar, y una mudanza de anoche
- * le ofrecería esta mañana un turno que no tiene a la vista.
+ * propuesta de hace dos días no se puede confirmar, una mudanza de anoche le
+ * ofrecería esta mañana un turno que no tiene a la vista, y el turno del que se
+ * hablaba el martes no es del que habla el que escribe hoy.
+ *
+ * `turnoDelQueHablamos` va en `null` pelado y no en `Prisma.DbNull`: los otros
+ * tres son columnas `Json`, donde Prisma distingue el `null` de JSON del de
+ * SQL, y esta es una `String?`, donde esa distinción no existe.
  */
 const RESETEO = {
   repreguntas: 0,
@@ -197,6 +218,7 @@ const RESETEO = {
   propuesta: Prisma.DbNull,
   horariosOfrecidos: Prisma.DbNull,
   mudanza: Prisma.DbNull,
+  turnoDelQueHablamos: null,
 } as const;
 
 const esquemaPropuesta = z.object({
@@ -266,6 +288,11 @@ export async function abrirConversacion(
     propuesta: interpretarPropuesta(fila.propuesta),
     horariosOfrecidos: interpretarHorarios(fila.horariosOfrecidos),
     mudanza: interpretarMudanza(fila.mudanza),
+    // Sin intérprete, al revés que los tres de arriba: una columna de texto no
+    // tiene formato que pueda cambiar, así que no hay nada que pueda llegar
+    // ilegible. Lo que sí puede llegar es un id de un turno que ya no está, y
+    // eso no se arregla acá —hace falta la base— sino en quien lo lee.
+    turnoDelQueHablamos: fila.turnoDelQueHablamos,
   };
 }
 
@@ -425,6 +452,30 @@ export async function guardarHorariosOfrecidos(
       horariosOfrecidos:
         horarios === null ? Prisma.DbNull : horarios.map((horario) => horario.toISOString()),
     },
+  });
+}
+
+/**
+ * Deja anotado de cuál de sus turnos se le habló, o lo borra con `null`
+ * (RF-7.4, A19).
+ *
+ * **No es un historial: es de cuál se está hablando ahora.** Cada mensaje que
+ * nombra un turno pisa lo anterior, porque la pregunta que contesta tiene una
+ * sola respuesta por vez — si el cliente consultó los dos y después se le avisó
+ * el cargo del jueves, el que tiene a la vista es el del jueves.
+ *
+ * Quién la llama es el despachador, en el único punto del ciclo que ve las ocho
+ * salidas tipadas: ver `turnoQueNombra` en `agent/executors/index.ts`. Quién la
+ * lee es A20.
+ */
+export async function guardarTurnoDelQueHablamos(
+  db: BaseConversaciones,
+  conversacionId: string,
+  turnoId: string | null,
+): Promise<void> {
+  await db.conversacion.update({
+    where: { id: conversacionId },
+    data: { turnoDelQueHablamos: turnoId },
   });
 }
 

@@ -324,11 +324,42 @@ describe('Conversacion', () => {
     expect(conversacion).toMatch(/horariosOfrecidos\s+Json\?/);
   });
 
-  // Los cuatro campos que se resetean al arrancar una sesión nueva necesitan un
-  // valor por defecto para que el reseteo sea trivial. derivadaHasta no está
-  // acá a propósito: tiene su propio reloj y resetearlo rompería RF-6.5.
+  // Los campos que se resetean al arrancar una sesión nueva necesitan un valor
+  // por defecto para que el reseteo sea trivial. derivadaHasta no está acá a
+  // propósito: tiene su propio reloj y resetearlo rompería RF-6.5.
   it('repreguntas arranca en cero', () => {
     expect(conversacion).toMatch(/repreguntas\s+Int\s+@default\(0\)/);
+  });
+
+  /**
+   * RF-7.4 (A19, DT5): de cuál de sus turnos se viene hablando sale de la
+   * conversación y no de un argumento del modelo. El id lo escribió **el
+   * sistema** cuando armó el mensaje anterior, así que el modelo no puede
+   * nombrar un turno que el cliente no haya visto: esa es la garantía entera.
+   *
+   * **`String?` y no una relación a `Turno`, a propósito.** Lo que apunta es a
+   * lo que el cliente **leyó**, y un turno que ya no está —cancelado, o de una
+   * sesión de hace dos días— se lee como que no hay ninguno: es un estado
+   * previsto y no un error de integridad. Una clave foránea convertiría eso en
+   * una regla de la base, y de paso le pondría a `Turno` una relación inversa
+   * —*"las conversaciones que hablaron de este turno"*— que nadie necesita. Es
+   * el mismo criterio con el que `mudanza.turnoId` viaja como id pelado.
+   */
+  it('recuerda de cuál de sus turnos se viene hablando (RF-7.4, A19)', () => {
+    expect(conversacion).toMatch(/turnoDelQueHablamos\s+String\?/);
+    // Sin `@relation`: el campo no es una clave foránea. El `\n` corta en el
+    // renglón, porque el atributo tendría que estar en el mismo.
+    expect(conversacion).not.toMatch(/turnoDelQueHablamos[^\n]*@relation/);
+  });
+
+  /**
+   * El comentario que encabeza el bloque dice **cuántos** se resetean, y es lo
+   * primero que queda viejo cuando entra uno nuevo. Quien lo lea para saber qué
+   * se borra al arrancar una sesión tiene que poder creerle al número: un "cinco"
+   * con seis campos abajo hace dudar de cuál es el que sobra.
+   */
+  it('el comentario del reseteo cuenta bien cuántos campos borra', () => {
+    expect(conversacion).toMatch(/Estos seis sí se resetean/);
   });
 
   // RF-6.10: si el cliente ignoró la oferta, no se vuelve a ofrecer.

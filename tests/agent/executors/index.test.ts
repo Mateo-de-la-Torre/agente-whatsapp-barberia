@@ -132,6 +132,7 @@ function contexto(sobre: Partial<ContextoDelAgente> = {}): ContextoDelAgente {
       propuesta: null,
       horariosOfrecidos: null,
       mudanza: null,
+      turnoDelQueHablamos: null,
     },
     mensajes: [],
     idRespuesta: null,
@@ -477,6 +478,7 @@ describe('las dos mitades del turno (T37)', () => {
       },
       horariosOfrecidos: null,
       mudanza: null,
+      turnoDelQueHablamos: null,
     };
   }
 
@@ -619,6 +621,7 @@ describe('las dos mitades del turno (T37)', () => {
           },
           horariosOfrecidos: null,
           mudanza: null,
+          turnoDelQueHablamos: null,
         },
       },
     );
@@ -663,6 +666,7 @@ describe('las dos mitades del turno (T37)', () => {
           },
           horariosOfrecidos: null,
           mudanza: null,
+          turnoDelQueHablamos: null,
         },
       },
     );
@@ -804,6 +808,142 @@ describe('el turno que ya existe (T38)', () => {
       orderBy: { inicio: 'asc' },
     });
     expect(suyos.map((turno) => turno.inicio)).toEqual([INICIO_T38, SEGUNDO_T38]);
+  });
+
+  /**
+   * Lo anotado en la conversación, que es lo único que prueba qué se escribió.
+   *
+   * Va contra la fila y no contra el estado devuelto: el despachador no
+   * devuelve el estado, y la pregunta de A19 es justamente qué quedó escrito
+   * para el ciclo siguiente.
+   */
+  async function deCualSeHabla(): Promise<string | null> {
+    const fila = await prisma.conversacion.findUniqueOrThrow({
+      where: { id: ids.conversacion },
+      select: { turnoDelQueHablamos: true },
+    });
+
+    return fila.turnoDelQueHablamos;
+  }
+
+  /** Deja anotado algo, para ver si el ciclo lo pisa, lo borra o no lo toca. */
+  async function anotar(turnoId: string | null): Promise<void> {
+    await prisma.conversacion.update({
+      where: { id: ids.conversacion },
+      data: { turnoDelQueHablamos: turnoId },
+    });
+  }
+
+  /**
+   * De qué turno habla el mensaje (RF-7.4, A19, DT5).
+   *
+   * **Es la precondición de A20 y por eso se escribe antes y aparte.** Cancelar
+   * con varios turnos necesita saber de cuál le están hablando, y la única
+   * respuesta que no le pide al modelo que elija es *"del que le nombramos
+   * nosotros"*: el id lo escribió el sistema cuando armó el mensaje anterior,
+   * así que el modelo no puede nombrar un turno que el cliente no haya visto.
+   *
+   * **Lo anota el despachador y no cada ejecutor**, que es lo que prueban estos
+   * tests entrando por `despachar` y no por la función. Hay un solo punto que
+   * ve las ocho salidas tipadas —el mismo por el que pasa `componer`—, así que
+   * una salida nueva que nombre un turno queda cubierta sin que nadie se
+   * acuerde; repartido por ejecutor, el que se olvide se descubre el día que un
+   * cliente cancele el turno equivocado.
+   */
+  describe('de qué turno habla el mensaje (RF-7.4, A19)', () => {
+    prueba('la consulta deja anotado el que nombró', async () => {
+      const turno = await agendar();
+      await anotar(null);
+
+      await despachar('consultar_turno');
+
+      expect(await deCualSeHabla()).toBe(turno.id);
+    });
+
+    prueba('el aviso de cancelación también, que es donde el cliente lo lee', async () => {
+      // El caso que lo vuelve necesario: el cliente escribe *"no voy a poder"*,
+      // se le avisa el cargo **de un turno concreto**, y el sí que llega
+      // después tiene que caer sobre ese y no sobre el más próximo.
+      const turno = await agendar();
+      await anotar(null);
+
+      await despachar('cancelar_turno', { confirmado: false });
+
+      expect(await deCualSeHabla()).toBe(turno.id);
+    });
+
+    prueba('el turno recién confirmado queda anotado', async () => {
+      await limpiar();
+      await anotar(null);
+
+      const confirmado = await despachar(
+        'confirmar_turno',
+        {},
+        {
+          estado: {
+            ...contexto().estado,
+            propuesta: {
+              servicioId: ids.corte,
+              inicio: SEGUNDO_T38,
+              expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
+            },
+          },
+        },
+      );
+
+      expect(confirmado.resultado).toBe('ok');
+      const suyo = await prisma.turno.findFirstOrThrow({
+        where: { clienteId: ids.cliente, estado: 'confirmado' },
+      });
+      expect(await deCualSeHabla()).toBe(suyo.id);
+    });
+
+    prueba('cancelarlo de verdad lo borra: el turno que nombra dejó de existir', async () => {
+      // **El mensaje lo nombra igual** —*"listo, te cancelé el del martes"*—,
+      // así que la regla de arriba sola dejaría anotado un turno cancelado. Un
+      // puntero a algo que ya no está es peor que no tener ninguno: el que lo
+      // lea después tiene que adivinar que no sirve.
+      const turno = await agendar();
+      await anotar(turno.id);
+
+      const salida = await despachar('cancelar_turno', { confirmado: true });
+
+      expect(salida.resultado).toBe('CANCELADO');
+      expect(await deCualSeHabla()).toBeNull();
+    });
+
+    prueba('el resumen de la propuesta no lo toca, aunque nombre los que tiene', async () => {
+      // **`turno` y no `turnos`**, que es la distinción que ya está escrita en
+      // `datos-de-la-salida.ts`: `turno` es de cuál habla **este** mensaje y
+      // `turnos` es cuáles tiene. El resumen de A18 le recuerda los que tiene
+      // —puede nombrar dos—, pero de lo que habla es del que le está
+      // proponiendo, que todavía no existe y no tiene id. Pisar lo anotado con
+      // uno de la lista sería elegir por él.
+      const turno = await agendar();
+      await anotar(turno.id);
+
+      const resumen = await despachar('preparar_turno', {
+        servicio_id: ids.corte,
+        inicio: SEGUNDO_T38.toISOString(),
+      });
+
+      expect(resumen.resultado).toBe('ok');
+      expect(resumen.texto).toContain('Ya tenés turno para Corte de pelo');
+      expect(await deCualSeHabla()).toBe(turno.id);
+    });
+
+    prueba('y un mensaje que no habla de ningún turno tampoco', async () => {
+      // La regla completa es **nombra uno, lo anota; cancela el que nombra, lo
+      // borra; todo lo demás lo deja como está**. Que listar servicios no lo
+      // limpie es lo que deja que el cliente pregunte un precio en el medio y
+      // el sí que viene después siga cayendo donde tiene que caer.
+      const turno = await agendar();
+      await anotar(turno.id);
+
+      await despachar('listar_servicios');
+
+      expect(await deCualSeHabla()).toBe(turno.id);
+    });
   });
 
   prueba('cancelar_turno con confirmado false avisa y NO cancela (RF-5.1)', async () => {
