@@ -1610,16 +1610,117 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       esquema) y `npm test` **3.307 pasados en 85 archivos** (+16, de 3.291) · typecheck, lint, build
       y format:check, los cuatro limpios.
 
-- [ ] **A24. Lo que RF-7 deja mintiendo.** La mudanza de T52f **se quedó sin quien la escriba**
-      en A18 —su único productor era el freno— y hay que decidir si vuelve y por dónde: lo que la lee
-      sigue entero (A12, A13, el molde de `CANCELADO` y el bloque del prompt) y hoy ningún ciclo lo
-      dispara, así que la otra salida es sacarlo. El renglón del prompt que dice que con un turno en
-      pie no se puede preparar otro deja de ser verdad; y recién acá se tocan los dos renglones de la
-      001 —`spec.md:60` (RF-3.5) y su línea de fuera de alcance—.
+- [x] **A24. Lo que RF-7 deja mintiendo.** *(2026-12-25)* La mudanza de T52f **se quedó sin quien
+      la escriba** en A18 —su único productor era el freno— y había que decidir si volvía y por
+      dónde: lo que la lee sigue entero (A12, A13, el molde de `CANCELADO` y el bloque del prompt) y
+      ningún ciclo lo disparaba, así que la otra salida era sacarlo. El renglón del prompt que decía
+      que con un turno en pie no se puede preparar otro dejó de ser verdad; y recién acá se tocaron
+      los dos renglones de la 001 —`spec.md:60` (RF-3.5) y su línea de fuera de alcance—.
       *Cubre:* el cierre de **RF-7**, y la instrucción de la spec de que esos dos renglones de la 001
       *"se tocan cuando esta tarea se haga, no antes"*.
       *Hecho cuando:* no queda ningún texto, comentario ni renglón del prompt afirmando el límite que
-      esta spec levantó, y la 001 dice que su límite lo levanta la 002.
+      esta spec levantó ✔, y la 001 dice que su límite lo levanta la 002 ✔.
+
+      **La decisión: vuelve, y a la rama de A23.** Sacarla no era una opción barata: lo que la lee
+      son **cuatro requisitos vivos de esta misma spec** —RF-2.1 y RF-2.2 (la confirmación que se
+      saca y la que no), RF-2.4 (el `CANCELADO` que ofrece el horario nuevo) y RF-2.6 (el
+      arrepentido)—, implementados y medidos hace tres días. Borrarlos para dejar de mentir habría
+      sido cambiar una mentira por un requisito incumplido, y además **sin productor esos cuatro ya
+      están incumplidos en producción**: no hay ciclo que escriba la mudanza, así que la rama de A12
+      nunca se toma. Lo que había que buscar no era si se iba, era dónde vuelve.
+
+      **Dónde vuelve, y por qué ahí y no en el `ok`.** La mudanza se define como *"el turno que el
+      cliente quiso cuando ya tenía uno, **y cuál se lo bloqueaba**"*, y esa segunda mitad es la que
+      RF-7.2 dejó sin respuesta: cuando tener un turno no bloquea nada, no hay turno que anotar
+      —y con dos o tres turnos, elegir cuál sería elegir por él, que es justo lo que A19 y A20
+      existen para no hacer—. Queda **un** caso donde la frase sigue siendo literal y lo aisló A23:
+      el horario que pidió lo ocupa un turno **suyo**. Ahí su propio turno es exactamente lo que se
+      interpone, el pedido es imposible —que era la condición bajo la cual la lectura vieja era
+      cierta, según el propio candado de A18— y lo es por un turno que él puede soltar.
+
+      El `ok` quedó descartado por lo contrario: es la rama donde las mudanzas **mueren**
+      —*"el horario nuevo ya tiene su resumen esperando el sí"*—, así que escribir ahí sería anotar
+      y borrar en la misma llamada, que es lo que A18 ya había dicho. Y `buscar_disponibilidad`
+      sigue descartada por DT3: inferir la intención de mover desde una búsqueda le prometería un
+      turno nuevo a cualquiera que buscó horarios teniendo uno.
+
+      **La pieza nueva es un dato y no una rama: `viejoCancelado`.** El productor viejo anotaba
+      siempre a un ciclo de la cancelación, así que la fila no necesitaba decir en cuál de las dos
+      mitades estaba. Éste anota con el turno viejo **entero**, y ese turno puede no cancelarse
+      nunca: el cliente puede tomar una alternativa, no contestar, o cancelar recién mañana. El
+      bloque del prompt describe la segunda mitad con todas las letras —*"el turno que tenía ya se
+      canceló"*, *"falta la última mitad"*—, y con el viejo en pie eso es falso dos veces: le haría
+      decirle al cliente que su turno no está mientras lo sigue teniendo, y lo mandaría a preparar un
+      horario que hasta que ese turno no se cancele **no se puede tomar**. Así que el bloque gana su
+      cuarta omisión y sale solo en la mitad que describe; mientras tanto el modelo no se queda sin
+      nada, porque lo que el sistema le contestó —que ese horario se pisa con tal turno suyo— está en
+      la conversación.
+
+      Es `boolean` y opcional en el esquema de zod, que se lee como `true` cuando falta: las mudanzas
+      que ya están en la columna `Json` se escribieron en el mundo de cancelar-primero y la mitad que
+      las describe es la segunda. Es el mismo criterio que `inicioViejo` en A13, y por el mismo
+      motivo: exigirlo volvería ilegible un cambio a medio hacer que por lo demás está entero, y ahí
+      el cliente se queda sin ningún turno.
+
+      **La mitad la cierra el despachador** (A19), no el ejecutor de cancelar. Es el único punto del
+      ciclo que ve las salidas tipadas, y `CANCELADO` es precisamente *"ese turno ya no está"*.
+      Repartido por ejecutor, esto lo tendría que recordar el próximo que cancele algo. Va atado al
+      `turnoId`, como los otros dos lectores: lo que el cliente aceptó soltar fue **ese** turno.
+
+      **El renglón del prompt, que es la otra mitad de la tarea.** Decía que prepararlo con el viejo
+      en pie *"no crea nada ni lo deja con dos"* porque *"te va a contestar que ya tiene uno"*, y
+      **ahí es donde queda anotado el cambio**. Lo primero es el freno de la 001 (RF-3.5) que esta
+      spec levantó: el resumen sale igual y, si el cliente confirma, tiene los dos. Lo segundo pasó a
+      ser cierto en un solo caso. El renglón ahora dice las cuatro cosas que de verdad pasan: que
+      preparar **todavía no agenda nada** (RF-3.6), que tener un turno **no le impide sacar otro**,
+      que por eso el viejo **hay que cancelarlo igual** o le queda uno de más, y que hay un caso
+      —el horario que se pisa con un turno suyo— donde el viejo va primero y el cambio queda
+      anotado. **El orden no se movió:** preparar primero sigue siendo lo correcto, porque cancelando
+      primero se queda sin nada si el horario nuevo no estaba.
+
+      **Lo que RF-2.1 todavía no alcanza, y queda dicho y no tapado.** Con este productor, la
+      confirmación de la cancelación se saca en el caso del horario pisado, no en el cambio común
+      —*"movelo del martes al viernes"*—, porque ahí no hay ningún turno que bloquee y el sistema no
+      tiene de dónde saber que el pedido es un cambio. El recorrido del anexo es de los segundos, así
+      que **A25 va a medir cuatro respuestas del cliente y no tres**: dos para tomar el turno nuevo y
+      dos para soltar el viejo. Cuál sería la prueba de *"ya aceptó el cambio"* en un cambio sin
+      pisada —¿un turno recién confirmado mientras pide cancelar otro?— es una regla que la spec no
+      define, y escribirla acá hubiera sido inventar una política (principio 3). Queda para A25 con
+      la medición delante.
+
+      **Los otros tres textos viejos que se fueron**, que no estaban en el enunciado y sí en el
+      *Hecho cuando*: `booking.ts` decía que `turnosQueVienen` la usa *"para RF-3.5 —antes de dejar
+      un segundo turno listo hay que decirle que ya tiene uno y ofrecerle cambiarlo—"* y que el tope
+      *"va a la base cuando RF-7 lo defina"*, que A22 ya hizo; `preparar-turno.ts` llamaba al
+      instante ilegible *"alternativas para un segundo turno que **hoy** no se puede sacar"*; y el
+      comentario del enum `EstadoTurno` en el schema contaba como consecuencia de un `"Confirmado"`
+      mal tipeado que *"el cliente termina sacando un segundo turno teniendo uno activo"* —hoy la
+      consecuencia es otra: un turno que el sistema no le nombra, que no cuenta contra el tope y que
+      no puede cancelar ni mover—. El comentario del schema se tocó **sin migración**: es prosa, y
+      `schema.test.ts` no lo asertea.
+
+      **14 tests nuevos** —`preparar-turno.test.ts` 6, `index.test.ts` 2, `state.test.ts` 2,
+      `systemPrompt.test.ts` 3 y `mudanza.test.ts` 1 de punta a punta— y **dos expectativas viejas
+      que cambiaron a propósito**, las dos del renglón del orden: *"no crea nada"* pasó a *"no agenda
+      nada"* —la mitad falsa era *"ni lo deja con dos"*— y *"ahí queda anotado el cambio"* ahora
+      exige también **cuándo**. El recorrido de punta a punta es el que vale doble: arranca en
+      `preparar_turno` y no en una mudanza escrita a mano, que es lo que ningún recorrido de este
+      archivo podía hacer desde A18. Para que un horario se pise con el suyo **empezando a otra
+      hora** hizo falta un servicio de dos bloques en la barbería del test: con todo de un bloque y
+      la grilla cada dos horas, lo único que se pisa es el mismo horario, y eso no es un cambio.
+
+      **Mutantes, los siete restituidos con python y sin `git checkout`:** el productor que no
+      escribe mata **6** —los 5 del bloque nuevo más el recorrido entero—; anotar el horario pedido
+      en vez del que suelta, **1**, el de RF-2.6; anotar la segunda mitad de entrada, **2** —el de la
+      mitad y el recorrido—; el despachador que no cierra la mitad, **1**; cerrarla sin mirar el
+      `turnoId`, **1**, el del turno ajeno; el bloque del prompt sin la pregunta por la mitad, **1**;
+      y leer las mudanzas viejas como primera mitad, **1**. Ninguno sobrevivió. El renglón del prompt
+      no necesitó mutante: la corrida roja previa es la misma evidencia —los cuatro tests del orden
+      y el del bloque fallaron contra el texto viejo—.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **82 pasados** (sin cambios: el único toque al
+      schema es un comentario) y `npm test` **3.321 pasados en 85 archivos** (+14, de 3.307) ·
+      typecheck, lint, build y format:check, los cuatro limpios.
 
 ---
 

@@ -57,7 +57,7 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - RF-3.2 Cuando el cliente confirma, el sistema deberá registrar el turno como confirmado y enviar la confirmación al cliente en menos de 3 minutos desde el mensaje de confirmación (brief 1; la parte de calendario de esa prueba queda para la spec correspondiente).
 - RF-3.3 Cuando el sistema envía la confirmación, deberá incluir el aviso de política vigente: hasta cuántas horas antes puede cancelar sin cargo (por defecto 4), que cancelar después de ese límite tiene una penalidad del 50 % del servicio, y que no presentarse obliga a abonar el turno completo. *(El registro y el cobro efectivo de esa deuda se especifican en la 001b; acá el aviso es solo el texto de la política.)*
 - RF-3.4 Si el horario elegido dejó de estar libre entre la oferta y la confirmación, entonces el sistema no deberá agendar y deberá ofrecer alternativas (brief 2).
-- RF-3.5 Si el cliente ya tiene un turno futuro activo, entonces el sistema deberá informárselo y ofrecer cambiarlo (cancelar + agendar) en vez de crear un segundo turno.
+- RF-3.5 Si el cliente ya tiene un turno futuro activo, entonces el sistema deberá informárselo y ofrecer cambiarlo (cancelar + agendar) en vez de crear un segundo turno. **→ Este límite lo levanta la spec 002 el 2026-12-25** (RF-7, tarea A24; migrado el 2026-11-21 y decidido entonces que *"la 001 se cierra con su límite escrito"*): el cliente puede tener más de un turno futuro, cuántos lo decide cada barbería (`Barberia.maxTurnosFuturos`, A22) y pedir otro teniendo uno **prepara el segundo** en vez de preguntarle si cambia el primero. Lo que sigue vigente de este renglón es la primera mitad —**informárselo**—: el resumen le dice cuáles tiene, y cancelar con varios pregunta de cuál habla antes de borrar nada (002, RF-7.3 y RF-7.4).
 - RF-3.6 Si el cliente no confirma ni rechaza, entonces el sistema deberá mantener la propuesta abierta sin agendar; nada se crea sin confirmación.
 - RF-3.7 Cuando el cliente pide el turno para otra persona, el sistema deberá agendarlo a nombre de quien escribe e incluir el nombre del tercero en el resumen y en el registro del turno.
 
@@ -113,7 +113,7 @@ Notación EARS en español: *ubicuo* ("El sistema deberá…"), *evento* ("Cuand
 - Recordatorios automáticos antes del turno (spec 006).
 - Espejo en Google Calendar y detección de turnos cargados a mano por el barbero (spec 003). **Nota:** durante el piloto Fresha queda prendido en paralelo y sincronizado con el mismo calendario, así que la 003 deja de ser una mejora y pasa a ser requisito para salir a producción: sin leer el calendario, un turno reservado por Fresha se pisaría con uno del agente.
 - Cobro online de turnos o penalidades.
-- Más de un barbero por barbería, o más de un turno futuro por cliente.
+- Más de un barbero por barbería. **Más de un turno futuro por cliente salió de acá el 2026-12-25**: lo cubre la spec 002 (RF-7, tarea A24), con el tope por barbería en la base (RNF-3).
 - Reprogramación como acción con reglas propias (se resuelve como cancelar + agendar).
 - Mensajes proactivos de marketing o promociones.
 - Idiomas distintos del español.

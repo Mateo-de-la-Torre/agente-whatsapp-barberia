@@ -775,6 +775,14 @@ describe('la cancelación que es media mudanza (T52f)', () => {
     turnoId: TURNO_ACTIVO.id,
     /** El que suelta: el turno que se está cancelando en este mismo mensaje. */
     inicioViejo: TURNO_ACTIVO.inicio,
+    /**
+     * En la primera mitad, y es lo que el compositor de verdad recibe (A24): el
+     * estado le llega como estaba al arrancar el ciclo, y la mitad la cierra el
+     * despachador recién con esta salida en la mano. Este texto no la mira —lo
+     * que decide si ofrece es que la mudanza apunte a este turno y esté viva—,
+     * así que ponerla en `true` taparía esa diferencia sin cambiar nada.
+     */
+    viejoCancelado: false,
     expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
   };
 

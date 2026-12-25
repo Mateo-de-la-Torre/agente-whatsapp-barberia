@@ -321,6 +321,7 @@ async function mudanzaGuardada(conversacionId = ids.conversacion) {
     nombreTercero: string | null;
     turnoId: string;
     inicioViejo: string | null;
+    viejoCancelado: boolean;
     expiraEn: string;
   } | null;
 }
@@ -1174,6 +1175,128 @@ describe('dos turnos que se solapan (RF-7, A23)', () => {
   });
 });
 
+/**
+ * El cambio que queda anotado cuando el turno que pisa es suyo (RF-2.1, A24).
+ *
+ * **Es el productor que A18 dejó sin reemplazo.** La mudanza de T52f se
+ * escribía en la rama del freno —*"quiso otro horario teniendo uno"* leído como
+ * *"se quiere mudar"*—, y RF-7.2 sacó esa rama porque esa lectura dejó de ser
+ * cierta: con el segundo turno permitido, lo normal es que quiera otro turno.
+ * Queda **un** caso donde sigue siendo literal, y es el que A23 aisló: el
+ * horario que pidió lo ocupa un turno **suyo**. Ahí su propio turno es lo único
+ * que se interpone, que es palabra por palabra lo que la mudanza guarda —*"el
+ * turno que quiso cuando ya tenía uno, y cuál se lo bloqueaba"*—.
+ *
+ * Lo que eso le compra al cliente es el paso que A12 sacó: si pide que le
+ * cancelen ese turno y no hay cargo, se cancela sin volver a preguntarle, y el
+ * mensaje de la cancelación le ofrece el horario nuevo (RF-2.1, RF-2.4).
+ */
+describe('el cambio que queda anotado (RF-2.1, A24)', () => {
+  /** Un turno suyo con los bloques que de verdad ocupa en la agenda. */
+  async function suTurnoDe(hora: string, bloques = 1) {
+    const inicio = new Date(enFunes(MARTES, hora));
+    const turno = await prisma.turno.create({
+      data: {
+        barberiaId: ids.barberia,
+        clienteId: ids.cliente,
+        servicioId: ids.corte,
+        inicio,
+        fin: new Date(inicio.getTime() + bloques * 40 * 60 * 1000),
+        precio: PRECIO_CORTE,
+      },
+    });
+
+    await prisma.bloqueOcupado.createMany({
+      data: Array.from({ length: bloques }, (_, k) => ({
+        barberiaId: ids.barberia,
+        inicio: new Date(inicio.getTime() + k * 40 * 60 * 1000),
+        turnoId: turno.id,
+      })),
+    });
+
+    return turno;
+  }
+
+  prueba('el horario que pisa un turno suyo queda anotado como cambio', async () => {
+    const suyo = await suTurnoDe('14:00');
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    const anotado = await mudanzaGuardada();
+    expect(anotado).not.toBeNull();
+    expect(anotado?.servicioId).toBe(ids.corte);
+    expect(anotado?.inicio).toBe(new Date(enFunes(MARTES, '14:00')).toISOString());
+    expect(anotado?.turnoId).toBe(suyo.id);
+  });
+
+  prueba('con el horario que suelta, que es el del turno y no el que pidió', async () => {
+    // RF-2.6 lo necesita: el arrepentido —*"mejor dejame el de antes"*— se
+    // reconoce por `inicioViejo`, y cuando lo que se pisa es el segundo bloque
+    // el turno empieza antes que la hora pedida. Guardar la pedida dejaría al
+    // que vuelve atrás sin que nadie le reconozca el horario.
+    const suyo = await suTurnoDe('15:20', 2);
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '16:00') });
+
+    const anotado = await mudanzaGuardada();
+    expect(anotado?.turnoId).toBe(suyo.id);
+    expect(anotado?.inicioViejo).toBe(new Date(enFunes(MARTES, '15:20')).toISOString());
+    expect(anotado?.inicio).toBe(new Date(enFunes(MARTES, '16:00')).toISOString());
+  });
+
+  prueba('y en la primera mitad: el turno viejo todavía está en pie', async () => {
+    // **La mitad es el dato que A24 agrega.** El productor viejo anotaba
+    // siempre a un ciclo de la cancelación; éste anota con el turno entero y
+    // puede no cancelarse nunca. El bloque del prompt dice *"el turno que tenía
+    // ya se canceló"*, y eso acá todavía no pasó.
+    await suTurnoDe('14:00');
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect((await mudanzaGuardada())?.viejoCancelado).toBe(false);
+  });
+
+  prueba('el nombre del tercero viaja, como en la propuesta (RF-3.7)', async () => {
+    await suTurnoDe('14:00');
+
+    await preparar({
+      servicio_id: ids.corte,
+      inicio: enFunes(MARTES, '14:00'),
+      nombre_tercero: 'Benja',
+    });
+
+    expect((await mudanzaGuardada())?.nombreTercero).toBe('Benja');
+  });
+
+  prueba('el horario que ocupa otro no anota ningún cambio', async () => {
+    // El candado de T52f que A4 volvió a defender: *"una cancelación que no es
+    // mudanza no ofrece nada"*. Si esto anotara, cualquier cancelación
+    // posterior le ofrecería preparar un horario que nunca pidió mover —y
+    // encima se la cancelaría sin preguntar, que es lo que A12 ató a este
+    // mismo dato—.
+    await ocupar([enFunes(MARTES, '14:00')]);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+    expect(await mudanzaGuardada()).toBeNull();
+  });
+
+  prueba('tomar una de las alternativas cierra el cambio', async () => {
+    // El que elige otro horario de la lista no se está mudando: se está
+    // sacando el turno que quería. La propuesta cierra el círculo sola y una
+    // mudanza viva le ofrecería después un horario que ya no pidió.
+    await suTurnoDe('14:00');
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+    expect(await mudanzaGuardada()).not.toBeNull();
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '15:20') });
+
+    expect(salida.resultado).toBe('ok');
+    expect(await mudanzaGuardada()).toBeNull();
+  });
+});
+
 describe('el que se arrepiente del cambio (RF-2.6, A13)', () => {
   /** El cambio que el cliente ya aceptó: soltó el martes a las 14:00. */
   function elCambioAceptado(sobre: Partial<MudanzaPendiente> = {}): MudanzaPendiente {
@@ -1183,6 +1306,9 @@ describe('el que se arrepiente del cambio (RF-2.6, A13)', () => {
       nombreTercero: null,
       turnoId: 'trn-el-que-ya-se-cancelo',
       inicioViejo: new Date(enFunes(MARTES, '14:00')),
+      // El arrepentido llega con el viejo ya cancelado: es la mitad que A13
+      // mide, y el nombre del turno de arriba lo dice solo.
+      viejoCancelado: true,
       expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
       ...sobre,
     };

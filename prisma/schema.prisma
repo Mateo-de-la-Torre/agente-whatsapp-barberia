@@ -126,9 +126,10 @@ model HorarioServicio {
 }
 
 // Enum y no String libre: con texto suelto, un "Confirmado" con mayúscula crea
-// un turno que existe pero que la consulta de RF-3.5 no encuentra, y el cliente
-// termina sacando un segundo turno teniendo uno activo. Sumar un valor exige una
-// migración, que es justo lo que se quiere: la 001b agrega no_asistido a
+// un turno que existe y que las consultas de sus turnos no encuentran. El
+// cliente queda con un turno que el sistema no le nombra, que no cuenta contra
+// el tope de la barbería y que no puede cancelar ni mover. Sumar un valor exige
+// una migración, que es justo lo que se quiere: la 001b agrega no_asistido a
 // propósito y no por un error de tipeo.
 enum EstadoTurno {
   confirmado

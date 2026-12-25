@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { crearEjecutor, RESULTADO_ARGUMENTOS_INVALIDOS } from '../../../src/agent/executors';
 import type { ContextoDelAgente, DecisionDelAgente } from '../../../src/conversation/orchestrator';
 import type { EntradaDelHistorial } from '../../../src/conversation/historial';
+import { guardarMudanza, type MudanzaPendiente } from '../../../src/conversation/state';
 
 /**
  * El despachador: lo que separa "el modelo pidió algo" de "se hizo".
@@ -530,6 +531,7 @@ describe('las dos mitades del turno (T37)', () => {
             nombreTercero: null,
             turnoId: 'trn-el-que-ya-se-cancelo',
             inicioViejo: INICIO,
+            viejoCancelado: true,
             expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
           },
         },
@@ -1086,6 +1088,9 @@ describe('el turno que ya existe (T38)', () => {
             nombreTercero: null,
             turnoId: turno.id,
             inicioViejo: INICIO_T38,
+            // El viejo sigue en pie: es el turno que esta misma llamada
+            // cancela, y lo que A24 mira es qué queda anotado después.
+            viejoCancelado: false,
             expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
           },
         },
@@ -1098,6 +1103,80 @@ describe('el turno que ya existe (T38)', () => {
     // Y el mensaje cierra el círculo: cancelar sin preguntar **y** sin ofrecer
     // nada sería el peor de los dos mundos (el agujero del 2026-11-14).
     expect(salida.texto).toMatch(/¿Te preparo el /);
+  });
+
+  /** El cambio a medio hacer que apunta a ese turno, con el viejo todavía en pie. */
+  function elCambioDe(turnoId: string): MudanzaPendiente {
+    return {
+      servicioId: ids.corte,
+      inicio: new Date(INICIO_T38.getTime() + 24 * 60 * 60 * 1000),
+      nombreTercero: null,
+      turnoId,
+      inicioViejo: INICIO_T38,
+      viejoCancelado: false,
+      expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
+    };
+  }
+
+  /** Lo deja en la fila con la misma función que usa el ciclo, no a mano. */
+  async function anotarElCambio(cambio: MudanzaPendiente): Promise<void> {
+    await guardarMudanza(prisma, ids.conversacion, cambio);
+  }
+
+  /** Cómo quedó anotado el cambio, que es lo que lee el ciclo siguiente. */
+  async function elCambioAnotado() {
+    const fila = await prisma.conversacion.findUniqueOrThrow({
+      where: { id: ids.conversacion },
+      select: { mudanza: true },
+    });
+
+    return fila.mudanza as { turnoId: string; viejoCancelado: boolean } | null;
+  }
+
+  prueba('y al cancelarlo, el cambio pasa a su segunda mitad (A24)', async () => {
+    // **Lo escribe el despachador y no el ejecutor**, por el mismo motivo por
+    // el que escribe de cuál turno se habla (A19): es el único punto del ciclo
+    // que ve la salida tipada, y `CANCELADO` solo sale cuando la transacción
+    // cerró. Repartido por ejecutor, esto lo tendría que recordar el próximo
+    // que cancele algo.
+    //
+    // Y lo que cambia con la mitad escrita es el bloque del prompt: mientras
+    // el turno viejo está en pie, *"el turno que tenía ya se canceló"* es
+    // falso, así que ese bloque no sale. Recién acá pasa a ser verdad.
+    const turno = await agendar();
+    const cambio = elCambioDe(turno.id);
+    await anotarElCambio(cambio);
+
+    const salida = await despachar(
+      'cancelar_turno',
+      { confirmado: true },
+      { estado: { ...contexto().estado, mudanza: cambio } },
+    );
+
+    expect(salida.resultado).toBe('CANCELADO');
+    const anotado = await elCambioAnotado();
+    expect(anotado?.turnoId).toBe(turno.id);
+    expect(anotado?.viejoCancelado).toBe(true);
+  });
+
+  prueba('cancelar otro turno no toca el cambio anotado (A24)', async () => {
+    // La atadura al `turnoId` otra vez: lo que el cliente aceptó soltar fue
+    // ese turno, no cualquiera que tenga por delante. Si esto cerrara la
+    // mitad igual, el bloque del prompt empezaría a decir que el viejo ya no
+    // está mientras el cliente lo sigue teniendo.
+    const turno = await agendar();
+    const cambio = elCambioDe('trn-de-otro-cambio');
+    await anotarElCambio(cambio);
+
+    const salida = await despachar(
+      'cancelar_turno',
+      { confirmado: true },
+      { estado: { ...contexto().estado, mudanza: cambio } },
+    );
+
+    expect(salida.resultado).toBe('CANCELADO');
+    expect(turno.id).not.toBe('trn-de-otro-cambio');
+    expect((await elCambioAnotado())?.viejoCancelado).toBe(false);
   });
 
   prueba('cancelar_turno sin el confirmado no valida y no toca nada', async () => {

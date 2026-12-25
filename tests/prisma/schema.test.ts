@@ -216,7 +216,7 @@ describe('EstadoTurno', () => {
   const estados = enumeracion('EstadoTurno');
 
   // Con un String libre, un "Confirmado" con mayúscula crea un turno que existe
-  // pero que la consulta de RF-3.5 no encuentra, y el cliente saca un segundo
+  // pero que las consultas de sus turnos no encuentran, y el cliente queda con un
   // turno teniendo uno activo. Mismo criterio que D1: el invariante lo garantiza
   // el motor, no la disciplina de quien escribe la consulta.
   it('es un enum y no texto libre', () => {

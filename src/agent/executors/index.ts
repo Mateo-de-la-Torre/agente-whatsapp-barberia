@@ -5,7 +5,11 @@ import {
   TEXTO_ARGUMENTOS_INVALIDOS,
   type SalidaDeUnEjecutor,
 } from '../../messages/compose';
-import { guardarTurnoDelQueHablamos } from '../../conversation/state';
+import {
+  guardarMudanza,
+  guardarTurnoDelQueHablamos,
+  mudanzaDelTurno,
+} from '../../conversation/state';
 import { esNombreDeHerramienta, HERRAMIENTAS_POR_NOMBRE } from '../tools';
 import { listarServicios, type BaseDeServicios } from './listar-servicios';
 import { registrarNombre, type BaseDeClientes } from './registrar-nombre';
@@ -115,6 +119,11 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
      * Escribe **antes** de componer y no después: el texto no agrega nada a la
      * decisión —de qué turno habla el mensaje lo dice la salida— y así el orden
      * no sugiere que dependa de cómo quedó escrito.
+     *
+     * **Y la mitad del cambio que se cierra** (A24), por el mismo motivo y en
+     * el mismo lugar: `CANCELADO` es lo que dice que ese turno ya no está, y el
+     * bloque del prompt describe la mitad de después. Repartida por ejecutor,
+     * esta escritura la tendría que recordar el próximo que cancele algo.
      */
     const responder = async (salida: SalidaDeUnEjecutor): Promise<ResultadoDeEjecucion> => {
       const nombrado = turnoQueNombra(salida);
@@ -122,7 +131,27 @@ export function crearEjecutor(db: BaseDeLosEjecutores, puertos: PuertosDeLosEjec
         await guardarTurnoDelQueHablamos(db, contexto.estado.id, nombrado);
       }
 
+      await cerrarLaPrimeraMitad(salida);
+
       return componer(salida, paraElTexto);
+    };
+
+    /**
+     * El turno viejo del cambio ya no está: la mudanza pasa a su segunda mitad
+     * (A24).
+     *
+     * **Tiene que apuntar a ese turno**, igual que en los otros dos lectores: lo
+     * que el cliente aceptó soltar fue ése y no cualquiera que tenga por
+     * delante. Y el estado no se vuelve a leer: el que llega por el contexto es
+     * el del arranque del ciclo, que es el que vio el ejecutor.
+     */
+    const cerrarLaPrimeraMitad = async (salida: SalidaDeUnEjecutor): Promise<void> => {
+      if (salida.resultado !== 'CANCELADO') return;
+
+      const cambio = mudanzaDelTurno(contexto.estado.mudanza, salida.turno.id, contexto.ahora);
+      if (cambio === null || cambio.viejoCancelado) return;
+
+      await guardarMudanza(db, contexto.estado.id, { ...cambio, viejoCancelado: true });
     };
 
     /** Lo que las dos mitades del turno necesitan del ciclo. */

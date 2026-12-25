@@ -776,18 +776,20 @@ export async function prepararTurno(
   // horario teniendo uno"* como *"se quiere mudar"*, y esa lectura era cierta
   // solamente mientras el segundo turno fuera imposible. Ahora el mismo pedido
   // llega hasta la propuesta, que borra la mudanza al guardarse, así que
-  // anotarla sería anotarla y borrarla en la misma llamada. Todo lo que la
-  // **lee** sigue en pie —el `CANCELADO` que ofrece el horario nuevo, la
-  // confirmación que A12 no vuelve a pedir, el arrepentido de A13 y el bloque
-  // del prompt— y quién la escribe de ahora en más lo decide **A24**, que es la
-  // tarea de lo que RF-7 dejó mintiendo. Decisión del builder, 2026-12-22.
+  // anotarla acá sería anotarla y borrarla en la misma llamada.
+  //
+  // **A24 la mudó a la rama donde el pedido sigue siendo imposible por su
+  // propio turno** —`SE_PISA_CON_EL_SUYO`, más abajo—, que es el único caso que
+  // quedó donde lo que se interpone es un turno suyo. Todo lo que la **lee**
+  // nunca se movió: el `CANCELADO` que ofrece el horario nuevo, la confirmación
+  // que A12 no vuelve a pedir, el arrepentido de A13 y el bloque del prompt.
 
   // **El instante ilegible queda acá abajo, y es una decisión de A2.** Podría
   // haber subido con la grilla —el resultado es el mismo `SLOT_NO_VALIDO`— y no
-  // subió por dos motivos: su respuesta también es una lista de alternativas
-  // para un segundo turno que hoy no se puede sacar, igual que el ocupado; y un
-  // instante que no se puede leer **no es una hora en la que la barbería no
-  // atiende**, que es lo que RF-5.1 nombra. Es un error del modelo, no un pedido
+  // subió por dos motivos: su respuesta también es una lista de alternativas,
+  // igual que la del ocupado —y cuando se decidió, para un segundo turno que el
+  // cliente todavía no podía sacar—; y un instante que no se puede leer **no es
+  // una hora en la que la barbería no atiende**, que es lo que RF-5.1 nombra. Es un error del modelo, no un pedido
   // del cliente. Sin instante no se puede ni ubicar el día, así que las
   // alternativas salen sin preferencia: lo que haya más próximo.
   if (revision === null) {
@@ -803,9 +805,11 @@ export async function prepararTurno(
     };
   }
 
-  // **RF-2.6: el que se arrepiente** (A13, D9). Acá abajo el cliente no tiene
-  // ningún turno por delante —la rama de arriba ya contestó por el que sí—, y
-  // este horario puede ser justo el que acaba de soltar para mudarse. Las dos
+  // **RF-2.6: el que se arrepiente** (A13, D9). Este horario puede ser justo el
+  // que el cliente acaba de soltar para mudarse. Hasta A18 acá abajo no había
+  // llegado nadie con un turno por delante —la rama del freno contestaba por
+  // él—; ahora llegan los dos, y eso no cambia nada: lo que la marca mira es el
+  // horario que soltó, no cuántos turnos tiene. Las dos
   // respuestas que siguen son las mismas de siempre; lo único que cambia es
   // que el mensaje sabe que ese horario era **el suyo**.
   //
@@ -836,6 +840,34 @@ export async function prepararTurno(
     const elSuyo = await elTurnoSuyoQuePisa(db, contexto, inicio, datos, suyos);
 
     if (elSuyo !== null) {
+      // **Y el cambio queda anotado** (RF-2.1, A24). Acá es donde la mudanza de
+      // T52f volvió a tener quien la escriba. Su definición es *"el turno que
+      // el cliente quiso cuando ya tenía uno, y cuál se lo bloqueaba"*, y éste
+      // es el único caso que quedó donde eso es **literal**: en todos los demás
+      // tener un turno dejó de bloquear nada (RF-7.2), y por eso A18 se llevó
+      // puesto al productor viejo —leía *"quiso otro horario teniendo uno"*
+      // como *"se quiere mudar"*, y eso solo era cierto mientras el segundo
+      // turno fuera imposible—. Acá lo es, y lo es **por su propio turno**.
+      //
+      // Lo que le compra al cliente es el paso que A12 sacó: si pide que le
+      // cancelen ese turno y no hay cargo, se cancela sin volver a preguntarle
+      // y el mensaje le ofrece este horario (RF-2.1, RF-2.4). Si en cambio toma
+      // una de las alternativas, el `ok` de más abajo la borra sola.
+      //
+      // **El horario que suelta es el del turno y no el que pidió**: cuando lo
+      // que se pisa es el segundo bloque, el turno empieza antes. Es el dato
+      // con el que RF-2.6 reconoce al que vuelve atrás.
+      await guardarMudanza(db, contexto.conversacionId, {
+        servicioId: datos.servicio.id,
+        inicio,
+        nombreTercero: argumentos.nombre_tercero ?? null,
+        turnoId: elSuyo.id,
+        inicioViejo: elSuyo.inicio,
+        // La primera mitad: el turno viejo está entero y puede quedarse así.
+        viejoCancelado: false,
+        expiraEn: new Date(contexto.ahora.getTime() + HORAS_PARA_CONFIRMAR * HORA_MS),
+      });
+
       return {
         resultado: 'SE_PISA_CON_EL_SUYO',
         turno: elSuyo,

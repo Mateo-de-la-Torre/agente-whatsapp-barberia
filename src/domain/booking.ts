@@ -306,9 +306,10 @@ export interface TurnoDelCliente {
  * Los turnos confirmados que el cliente tiene por delante, del más próximo al
  * más lejano. Lista vacía si no tiene ninguno.
  *
- * Lo usa `preparar_turno` para RF-3.5 —antes de dejar un segundo turno listo
- * hay que decirle que ya tiene uno y ofrecerle cambiarlo— y `consultar_turno`
- * para RF-4.1. Vive acá y no en un ejecutor porque las dos tareas la necesitan
+ * La usa `preparar_turno` para decirle cuáles tiene antes de dejar otro listo
+ * —y para contarlos contra el tope de la barbería (002, RF-7.2, A18 y A22; el
+ * *"ofrecerle cambiarlo en vez de crear un segundo turno"* de RF-3.5 lo levantó
+ * esa spec)— y `consultar_turno` para RF-4.1. Vive acá y no en un ejecutor porque las dos tareas la necesitan
  * igual, y porque es la misma pregunta que `cancelarTurno` se hace adentro de su
  * transacción: cuál es el próximo.
  *
@@ -320,9 +321,10 @@ export interface TurnoDelCliente {
  * por qué; lo que no hay es **dos** fuentes de verdad sobre *"qué turnos
  * tiene"* (**DT6**), porque de ésas la que queda vieja no la recuerda nadie.
  *
- * Sin `take`: el tope de turnos futuros es un límite de la barbería y va a la
- * base cuando RF-7 lo defina (RNF-3), no escondido en el `select` de una
- * consulta del dominio.
+ * Sin `take`: el tope de turnos futuros es un límite de la barbería y vive en
+ * la base desde A22 (`Barberia.maxTurnosFuturos`, RNF-3), no escondido en el
+ * `select` de una consulta del dominio. Quien cuenta es el ejecutor, que es el
+ * que sabe contra qué.
  *
  * El filtro lleva la barbería **y** el cliente: el turno que alguien tiene en
  * otro negocio no existe para este, y nadie puede mirar el de otra persona.

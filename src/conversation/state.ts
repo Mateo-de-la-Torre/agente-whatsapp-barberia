@@ -105,6 +105,26 @@ export interface MudanzaPendiente {
    * el resumen de siempre: una función de menos, no una afirmación falsa.
    */
   inicioViejo: Date | null;
+  /**
+   * Cuál de las dos mitades ya está hecha (A24).
+   *
+   * El cambio son dos: cancelar el viejo y preparar el nuevo. Hasta A24 la
+   * fila no necesitaba decir en cuál estaba, porque el único que la escribía
+   * —la rama del freno— lo hacía siempre con el viejo en pie y a un ciclo de
+   * cancelarlo. El productor nuevo anota cuando el horario pedido lo ocupa un
+   * turno **suyo** (A23), y ese turno puede no cancelarse nunca: el cliente
+   * puede tomar una alternativa, no contestar, o cancelar recién mañana.
+   *
+   * **Lo lee el bloque del prompt**, que describe la segunda mitad con todas
+   * las letras —*"el turno que tenía ya se canceló"*—. Con el viejo en pie eso
+   * es falso dos veces: le haría decir que el turno no está cuando lo sigue
+   * teniendo, y lo mandaría a preparar un horario que hasta que ese turno no
+   * se cancele no se puede tomar.
+   *
+   * Lo pone en `true` el despachador cuando el mensaje dice que ese turno se
+   * canceló, que es el único punto del ciclo que ve las salidas tipadas (A19).
+   */
+  viejoCancelado: boolean;
   /** Hasta cuándo vale, por lo mismo que la propuesta. */
   expiraEn: Date;
 }
@@ -240,6 +260,11 @@ const esquemaMudanza = z.object({
   // un cambio a medio hacer que por lo demás está entero —que es el peor
   // resultado posible, porque ahí el cliente se queda sin ningún turno—.
   inicioViejo: z.iso.datetime().nullish(),
+  // Opcional por lo mismo, y se lee como la **segunda** mitad cuando falta: las
+  // mudanzas de antes de A24 se escribían con el viejo en pie y se cancelaban
+  // en el ciclo siguiente, así que el estado que las describe es ése —es el
+  // que el bloque del prompt les venía contando—.
+  viejoCancelado: z.boolean().optional(),
   expiraEn: z.iso.datetime(),
 });
 
@@ -407,15 +432,16 @@ export async function guardarPropuesta(
 /**
  * Guarda la mudanza a medio hacer, o la borra con `null` (T52f).
  *
- * La borra el `preparar_turno` que sale bien, y **hoy no la escribe nadie**
- * (A18). La escribía ese mismo ejecutor cuando devolvía `YA_TIENE_TURNO`: era
- * el instante en que el sistema se enteraba de que el cliente quiso otro
- * horario teniendo uno, y lo leía como que se quería mudar. RF-7.2 le sacó el
- * freno a esa rama —pedir un turno teniendo otro ahora prepara el segundo— y
- * esa lectura dejó de ser cierta. Todo lo que la lee sigue en pie: el
- * `CANCELADO` que ofrece el horario nuevo, la confirmación que A12 no vuelve a
- * pedir, el arrepentido de A13 y el bloque del prompt. **Quién la escribe de
- * ahora en más lo decide A24** (builder, 2026-12-22).
+ * La borra el `preparar_turno` que sale bien y **la escribe ese mismo ejecutor
+ * cuando el horario pedido lo ocupa un turno del propio cliente** (A23, A24).
+ *
+ * Antes de A18 la escribía la rama del freno: era el instante en que el sistema
+ * se enteraba de que el cliente quiso otro horario teniendo uno, y lo leía como
+ * que se quería mudar. RF-7.2 le sacó el freno —pedir un turno teniendo otro
+ * ahora prepara el segundo— y esa lectura dejó de ser cierta en general, así
+ * que A24 la dejó donde **sigue siendo literal**: el único caso que quedó donde
+ * un turno suyo es lo que se interpone entre él y el horario que pidió. Lo que
+ * cambia de mitad —el viejo cancelado— lo escribe el despachador.
  */
 export async function guardarMudanza(
   db: BaseConversaciones,
@@ -434,6 +460,7 @@ export async function guardarMudanza(
               nombreTercero: mudanza.nombreTercero,
               turnoId: mudanza.turnoId,
               inicioViejo: mudanza.inicioViejo === null ? null : mudanza.inicioViejo.toISOString(),
+              viejoCancelado: mudanza.viejoCancelado,
               expiraEn: mudanza.expiraEn.toISOString(),
             },
     },
@@ -520,6 +547,7 @@ function interpretarMudanza(valor: Prisma.JsonValue): MudanzaPendiente | null {
     nombreTercero: leida.data.nombreTercero ?? null,
     turnoId: leida.data.turnoId,
     inicioViejo: inicioViejo === null || inicioViejo === undefined ? null : new Date(inicioViejo),
+    viejoCancelado: leida.data.viejoCancelado ?? true,
     expiraEn: new Date(leida.data.expiraEn),
   };
 }

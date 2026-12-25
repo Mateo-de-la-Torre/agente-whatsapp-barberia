@@ -566,6 +566,7 @@ describe('state.ts', () => {
       nombreTercero: null,
       turnoId: 'trn-el-que-bloquea',
       inicioViejo: new Date('2027-05-05T15:00:00.000Z'),
+      viejoCancelado: false,
       expiraEn: new Date('2027-05-04T19:00:00.000Z'),
     };
 
@@ -632,6 +633,64 @@ describe('state.ts', () => {
         ahora: AHORA,
       });
       expect(estado.mudanza?.inicioViejo).toEqual(new Date('2027-05-05T15:00:00.000Z'));
+    });
+
+    pruebaConBase('lleva cuál de las dos mitades ya está hecha (A24)', async () => {
+      // El cambio tiene dos mitades —cancelar el viejo y preparar el nuevo— y
+      // hasta A24 la fila no decía en cuál estaba, porque el único que la
+      // escribía lo hacía siempre en la misma: con el turno viejo en pie y a un
+      // ciclo de cancelarlo. Ahora la escribe `preparar_turno` cuando el
+      // horario pedido se pisa con un turno del propio cliente (A23), así que
+      // entre la anotación y la cancelación puede pasar cualquier cosa y el
+      // bloque del prompt necesita saber cuál de las dos cuenta.
+      const id = await conversacionEnCurso();
+
+      await guardarMudanza(prisma, id, MUDANZA);
+
+      const primera = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(primera.mudanza?.viejoCancelado).toBe(false);
+
+      await guardarMudanza(prisma, id, { ...MUDANZA, viejoCancelado: true });
+
+      const segunda = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+      expect(segunda.mudanza?.viejoCancelado).toBe(true);
+    });
+
+    pruebaConBase('una mudanza escrita antes de A24 se lee como segunda mitad', async () => {
+      // El mismo criterio que `inicioViejo`: la columna es `Json` y el
+      // despliegue se encuentra con lo que dejó el anterior. Las de antes de
+      // A24 se escribían con el viejo en pie y se cancelaban en el ciclo
+      // siguiente, así que la mitad que las describe es la segunda —es la que
+      // el bloque del prompt venía diciendo—, y leerlas como ilegibles sería
+      // perder el cambio entero, que es el agujero del 2026-11-14.
+      const id = await conversacionEnCurso();
+      await prisma.conversacion.update({
+        where: { id },
+        data: {
+          mudanza: {
+            servicioId: 'srv-corte',
+            inicio: '2027-05-07T15:00:00.000Z',
+            nombreTercero: null,
+            turnoId: 'trn-el-que-bloquea',
+            inicioViejo: '2027-05-05T15:00:00.000Z',
+            expiraEn: '2027-05-04T19:00:00.000Z',
+          },
+        },
+      });
+
+      const estado = await abrirConversacion(prisma, clave(), {
+        sesionNueva: false,
+        ahora: AHORA,
+      });
+
+      expect(estado.mudanza?.turnoId).toBe('trn-el-que-bloquea');
+      expect(estado.mudanza?.viejoCancelado).toBe(true);
     });
 
     pruebaConBase('una mudanza escrita antes de A13 se lee igual, sin ese horario', async () => {
@@ -843,6 +902,7 @@ describe('esElHorarioQueSolto (RF-2.6, A13)', () => {
     nombreTercero: null,
     turnoId: 'trn-el-que-bloquea',
     inicioViejo: VIEJO,
+    viejoCancelado: true,
     expiraEn: new Date('2027-05-04T19:00:00.000Z'),
   };
 

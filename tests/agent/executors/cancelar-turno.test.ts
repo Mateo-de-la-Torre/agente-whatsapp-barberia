@@ -555,6 +555,8 @@ describe('la confirmación que se saca, y la que no se saca nunca (RF-2.1, RF-2.
         // regla de acá no la toca, pero una mudanza de mentira sin él sería
         // una que ya no se escribe.
         inicioViejo: enFunes(MARTES, '14:00'),
+        // La primera mitad: el turno viejo es el que esta llamada cancela (A24).
+        viejoCancelado: false,
         expiraEn: sobre.expiraEn ?? new Date(AHORA.getTime() + 60 * MINUTO_MS),
       },
     };
@@ -1017,6 +1019,7 @@ describe('la carrera contra el reloj', () => {
           nombreTercero: null,
           turnoId: turno.id,
           inicioViejo: enFunes(MARTES, '07:00'),
+          viejoCancelado: false,
           expiraEn: new Date(AHORA.getTime() + 60 * MINUTO_MS),
         },
       },

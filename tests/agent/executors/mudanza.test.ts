@@ -25,15 +25,18 @@ import { aUtc } from '../../../src/domain/time';
  * confirmar— y mira después de cada paso qué turnos tiene el cliente y qué le
  * dice el mensaje.
  *
- * **Desde A18 la secuencia arranca con el cambio anotado a mano** (`anotarElCambio`).
- * Hasta entonces el primer paso era un `preparar_turno` que, teniendo turno,
- * contestaba `YA_TIENE_TURNO` y escribía la mudanza. RF-7.2 le sacó el freno a
- * esa rama —ese mismo pedido ahora prepara un segundo turno— y con el freno se
- * fue el **único productor** de la mudanza. Todo lo que la lee sigue entero y
- * es lo que estos recorridos prueban: el `CANCELADO` que ofrece el horario
- * nuevo (T52f), la confirmación que A12 no vuelve a pedir, el arrepentido de
- * A13 y el bloque del prompt. Quién la escribe de ahora en más lo decide
- * **A24**, que es la tarea de lo que RF-7 dejó mintiendo.
+ * **Desde A18 la mayoría de las secuencias arranca con el cambio anotado a
+ * mano** (`anotarElCambio`). Hasta entonces el primer paso era un
+ * `preparar_turno` que, teniendo turno, contestaba `YA_TIENE_TURNO` y escribía
+ * la mudanza. RF-7.2 le sacó el freno a esa rama —ese mismo pedido ahora
+ * prepara un segundo turno— y con el freno se fue el único productor que
+ * había. **A24 le dio uno nuevo**, y el último recorrido de este archivo es el
+ * que lo prueba de punta a punta sin escribir nada a mano: el horario que pide
+ * lo ocupa un turno **suyo** (A23), que es el único caso donde su propio turno
+ * sigue siendo lo que se interpone. Lo que los demás recorridos prueban es lo
+ * que la lee: el `CANCELADO` que ofrece el horario nuevo (T52f), la
+ * confirmación que A12 no vuelve a pedir, el arrepentido de A13 y el bloque
+ * del prompt.
  *
  * Reloj fijo: martes 2026-10-20, 08:00 en Funes.
  */
@@ -50,7 +53,7 @@ const MARTES = '2026-10-20';
 const VIERNES = '2026-10-23';
 const PRECIO = 17000;
 
-const ids = { barberia: '', cliente: '', conversacion: '', corte: '' };
+const ids = { barberia: '', cliente: '', conversacion: '', corte: '', tintura: '' };
 
 /**
  * El espejo del calendario: acá solo tiene que existir. Lo que esta secuencia
@@ -126,6 +129,30 @@ beforeAll(async () => {
         horarios: {
           create: [2, 3, 4, 5, 6].flatMap((diaSemana) =>
             ['10:00', '12:00', '14:00', '16:00'].map((hora) => ({ diaSemana, hora })),
+          ),
+        },
+      },
+    })
+  ).id;
+
+  // **Dos bloques, y por eso está acá** (A24): es el servicio que puede pisar
+  // el turno que el cliente ya tiene empezando a otra hora. Con todo de un
+  // bloque y la grilla cada dos horas, un horario solo se pisa con el suyo
+  // cuando es exactamente el mismo, y eso no es un cambio: es el turno que ya
+  // tiene.
+  ids.tintura = (
+    await prisma.servicio.create({
+      data: {
+        barberiaId: ids.barberia,
+        nombre: 'Tintura',
+        nombreCorto: 'Tintura',
+        categoria: 'Color',
+        precio: PRECIO,
+        duracionMin: 80,
+        bloques: 2,
+        horarios: {
+          create: [2, 3, 4, 5, 6].flatMap((diaSemana) =>
+            ['10:00', '12:00', '13:20', '14:00', '16:00'].map((hora) => ({ diaSemana, hora })),
           ),
         },
       },
@@ -251,6 +278,9 @@ async function anotarElCambio(viejo: { id: string; inicio: Date }, hora = '12:00
     nombreTercero: null,
     turnoId: viejo.id,
     inicioViejo: viejo.inicio,
+    // El viejo todavía está en pie, que es como lo anota el productor de A24:
+    // la segunda mitad la escribe el despachador cuando se cancela.
+    viejoCancelado: false,
     expiraEn: new Date(AHORA.getTime() + 24 * 60 * 60 * 1000),
   });
 }
@@ -510,6 +540,73 @@ describe('la mudanza, de punta a punta (T52f)', () => {
 
     expect(cancelado.resultado).toBe('CANCELADO');
     expect(await textoDe(cancelado)).not.toMatch(/¿Te preparo/);
+  });
+
+  prueba('el recorrido entero sin anotar nada a mano (A24)', async () => {
+    // **El productor que A18 dejó vacante, probado en la cadena.** Acá no se
+    // escribe ninguna mudanza a mano: la anota `preparar_turno` cuando el
+    // horario que el cliente pide lo ocupa un turno **suyo** (A23), que es el
+    // único caso que quedó donde su propio turno es lo que se interpone.
+    //
+    // El cliente tiene un corte el martes a las 14:00 y quiere una tintura a
+    // las 13:20: son dos bloques, así que el segundo cae justo sobre su corte.
+    // Lo que el recorrido mide es que de ahí al turno nuevo no haya ni un
+    // mensaje de más —RF-2.1— y que no quede con los dos.
+    const viejo = await darleElDelMartes('14:00');
+    expect(await turnosActivos()).toBe(1);
+
+    // (1) El pedido. No es "me lo ganaron" ni un segundo turno: es su propio
+    //     turno el que está en el medio, y el sistema lo anota.
+    const pisado = await prepararTurno(prisma, contexto(), {
+      servicio_id: ids.tintura,
+      inicio: enFunes(MARTES, '13:20').toISOString(),
+    });
+    expect(pisado.resultado).toBe('SE_PISA_CON_EL_SUYO');
+
+    const anotado = (await elEstado()).mudanza;
+    expect(anotado?.turnoId).toBe(viejo.id);
+    expect(anotado?.inicio).toEqual(enFunes(MARTES, '13:20'));
+    expect(anotado?.viejoCancelado).toBe(false);
+    expect(await turnosActivos()).toBe(1);
+
+    // (2) *"Dale, cancelame ese"*: con el cambio anotado y sin cargo, cancela
+    //     de una (RF-2.1). Antes de A24 esta misma llamada contestaba
+    //     *"¿Te lo cancelo?"* y hacían falta dos.
+    const cancelado = await cancelarTurnoDelCliente(
+      prisma,
+      await contextoDeCancelar(),
+      { confirmado: false },
+      ESPEJO_FALSO,
+    );
+    expect(cancelado.resultado).toBe('CANCELADO');
+    expect(await turnosActivos()).toBe(0);
+
+    // (3) Y el mensaje cierra el círculo con el horario que pidió (RF-2.4).
+    expect(await textoDe(cancelado)).toMatch(/¿Te preparo el .*13:20\?/);
+
+    // (4) El sí. Con el corte cancelado, esos bloques volvieron a estar libres.
+    const nuevo = await prepararTurno(prisma, contexto(), {
+      servicio_id: ids.tintura,
+      inicio: enFunes(MARTES, '13:20').toISOString(),
+    });
+    expect(nuevo.resultado).toBe('ok');
+    expect((await elEstado()).mudanza).toBeNull();
+
+    const confirmado = await confirmarTurno(
+      prisma,
+      { ...contexto(), clienteNombre: 'Mateo', propuesta: (await elEstado()).propuesta },
+      ESPEJO_FALSO,
+      CALENDARIO_LIBRE,
+    );
+    expect(confirmado.resultado).toBe('ok');
+
+    // (5) Uno solo, y es el nuevo: el cambio terminó siendo un cambio.
+    expect(await turnosActivos()).toBe(1);
+    const final = await prisma.turno.findFirstOrThrow({
+      where: { clienteId: ids.cliente, estado: 'confirmado' },
+    });
+    expect(final.inicio).toEqual(enFunes(MARTES, '13:20'));
+    expect(final.id).not.toBe(viejo.id);
   });
 
   prueba('una cancelación que no es mudanza no ofrece nada', async () => {

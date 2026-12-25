@@ -429,14 +429,19 @@ const COMO_TRABAJAS =
   'cancelar borra algo que el cliente ya tiene y eso no se deshace.\n' +
   '- Si quiere cambiar el día o la hora de un turno que ya tiene, el orden importa: ' +
   '**primero preparale el horario nuevo**, y recién después cancelale el que tiene ' +
-  '—avisándole el cargo si corresponde y esperando el sí—. Prepararlo con el viejo todavía ' +
-  'en pie **no crea nada ni lo deja con dos**: te va a contestar que ya tiene uno, y **ahí ' +
-  'es donde queda anotado el cambio**, que es lo que después le deja ofrecer el horario ' +
-  'nuevo en el mismo mensaje en que le avisás que cancelaste el viejo. Mirar si el horario ' +
-  'existe **no alcanza**: no anota nada. Y si la primera hora que te pidió no existía y ' +
-  'después eligió otra, esa segunda **también hay que preparársela antes de cancelar**: si ' +
-  'no, la cancelación le sale sin nada que ofrecerle y te la vuelve a pedir. Al revés, ' +
-  'cancelando primero, se queda sin nada si el horario nuevo no estaba.';
+  '—avisándole el cargo si corresponde y esperando el sí—. Al revés, cancelando primero, ' +
+  'se queda sin nada si el horario nuevo no estaba. Prepararlo con el viejo en pie ' +
+  '**todavía no agenda nada** —es el resumen esperando el sí—, y tener un turno **no le ' +
+  'impide sacar otro**: el resumen sale igual. Por eso, si lo que pidió es un cambio, el ' +
+  'viejo **hay que cancelarlo igual** o se queda con uno de más. Mirar si el horario ' +
+  'existe **no alcanza**: eso no le prepara nada. Y si la primera hora que te pidió no ' +
+  'existía y después eligió otra, esa segunda **también hay que preparársela antes de ' +
+  'cancelar**: si no, la cancelación le sale sin nada que ofrecerle y te la vuelve a ' +
+  'pedir. **Hay un caso que cambia el orden**, y te lo dice el sistema con todas las ' +
+  'letras: cuando el horario nuevo **se pisa con un turno suyo**. Ahí el viejo va primero ' +
+  '—hasta que no esté, ese horario no se puede tomar— y **ahí queda anotado el cambio**, ' +
+  'que es lo que después le ofrece el horario nuevo en el mismo mensaje en el que le ' +
+  'avisás que cancelaste el viejo.';
 
 /**
  * La mudanza a medio hacer: el turno viejo ya se canceló y falta preparar el
@@ -452,6 +457,17 @@ const COMO_TRABAJAS =
  * invitar al modelo a ofrecer algo que no se puede tomar—: sin mudanza, con
  * una vencida, y si el servicio ya no está en la lista porque el barbero lo
  * dio de baja en el medio.
+ *
+ * **Y en un cuarto desde A24: con el turno viejo todavía en pie.** Este bloque
+ * cuenta la segunda mitad del cambio —*"ya se canceló"*, *"falta la última
+ * mitad"*— y hasta A24 no hacía falta preguntarlo, porque la mudanza se
+ * escribía siempre a un ciclo de la cancelación. El productor nuevo anota
+ * cuando el horario pedido lo ocupa un turno suyo, y ese turno puede quedarse
+ * donde está: ahí este texto le haría decir que el turno ya no existe mientras
+ * el cliente lo sigue teniendo, y lo mandaría a preparar un horario que hasta
+ * que ese turno no se cancele no se puede tomar. Mientras tanto el modelo no
+ * se queda sin nada: lo que el sistema le contestó —que ese horario se pisa con
+ * tal turno suyo— está en la conversación.
  */
 function textoMudanza(
   mudanza: MudanzaPendiente | null,
@@ -459,6 +475,7 @@ function textoMudanza(
 ): string | null {
   if (mudanza === null) return null;
   if (mudanza.expiraEn.getTime() <= datos.ahora.getTime()) return null;
+  if (!mudanza.viejoCancelado) return null;
 
   const servicio = datos.servicios.find((candidato) => candidato.id === mudanza.servicioId);
   if (servicio === undefined) return null;

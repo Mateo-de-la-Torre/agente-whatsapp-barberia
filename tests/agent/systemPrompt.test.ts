@@ -86,6 +86,8 @@ describe('la mudanza a medio hacer (T52f)', () => {
     turnoId: 'trn-el-que-bloquea',
     /** El martes a las 10:00 de Funes: el horario que el cliente soltó. */
     inicioViejo: new Date('2026-10-20T13:00:00.000Z'),
+    /** La segunda mitad: el viejo ya se canceló y falta el nuevo (A24). */
+    viejoCancelado: true,
     expiraEn: new Date(AHORA.getTime() + 60 * 60 * 1000),
   };
 
@@ -112,6 +114,24 @@ describe('la mudanza a medio hacer (T52f)', () => {
     // Una instrucción que no aplica es ruido que compite con las que sí: es
     // el criterio de los otros bloques condicionales de este archivo.
     expect(conMudanza(null)).not.toMatch(/preparar_turno/);
+  });
+
+  it('con el turno viejo todavía en pie, el bloque no sale (A24)', () => {
+    // **El bloque describe la segunda mitad y nada más.** Dice *"el turno que
+    // tenía ya se canceló"* y *"falta la última mitad"*, y eso con el viejo en
+    // pie es falso: el modelo le contestaría al cliente que su turno ya no
+    // está mientras lo sigue teniendo, y encima lo mandaría a preparar un
+    // horario que hasta que ese turno no se cancele no se puede tomar.
+    //
+    // Hasta A24 el caso no existía porque el único que escribía la mudanza lo
+    // hacía a un ciclo de la cancelación. El productor nuevo —el horario que
+    // pisa un turno suyo (A23)— anota con el viejo entero y puede no
+    // cancelarse nunca, así que la mitad se mira.
+    const enPie = { ...MUDANZA, viejoCancelado: false };
+    const prompt = conMudanza(enPie);
+
+    expect(prompt).not.toMatch(/preparar_turno/);
+    expect(prompt).not.toMatch(/ya se cancel/i);
   });
 
   it('una mudanza vencida no sale', () => {
@@ -1109,14 +1129,45 @@ describe('el orden para cambiar un turno de día (RF-5.4, T38, RF-2.5)', () => {
     expect(reglaDelCambio()).toMatch(/preparale el horario nuevo|preparale primero el horario/i);
   });
 
-  it('aclara que preparar con el viejo en pie no crea un segundo turno', () => {
-    // Sin esto, "preparale el nuevo antes de cancelar" se lee como que va a
-    // quedar con dos, y el modelo no lo hace.
-    expect(reglaDelCambio()).toMatch(/no crea nada|no le crea|no se crea/i);
+  it('aclara que preparar no agenda nada todavía (RF-3.6)', () => {
+    // Sin esto, "preparale el nuevo antes de cancelar" se lee como que ya le
+    // está agendando el segundo, y el modelo no lo hace.
+    //
+    // **Y antes decía más que eso, y era mentira** (A24): decía que prepararlo
+    // con el viejo en pie *"no crea nada ni lo deja con dos"* porque *"te va a
+    // contestar que ya tiene uno"*. Eso era el freno de la 001 (RF-3.5), y
+    // RF-7.2 lo sacó: el resumen sale igual y, si el cliente confirma, tiene
+    // los dos.
+    expect(reglaDelCambio()).toMatch(/no agenda nada|todavía no agenda/i);
   });
 
-  it('dice que ahí es donde queda anotado el cambio', () => {
-    expect(reglaDelCambio()).toMatch(/queda anotado|se anota/i);
+  it('ya no dice que tener un turno impida sacar otro (RF-7.2, A24)', () => {
+    // El renglón afirmaba el límite que esta spec levantó. Un prompt que
+    // promete un freno que no existe le hace evitar al modelo justo el camino
+    // que sirve, que es lo que midió el 2026-11-21.
+    const regla = reglaDelCambio();
+
+    expect(regla).not.toMatch(/ya tiene uno/i);
+    expect(regla).not.toMatch(/no lo deja con dos|no crea nada/i);
+  });
+
+  it('dice que el viejo hay que cancelarlo igual, o le queda uno de más', () => {
+    // La otra cara de lo mismo: con el freno sacado, preparar el nuevo ya no
+    // obliga a nadie a cancelar el viejo. Si el modelo se queda ahí, el
+    // cliente pidió un cambio y termina con dos turnos.
+    expect(reglaDelCambio()).toMatch(/cancelalo igual|hay que cancelarlo|uno de más/i);
+  });
+
+  it('dice cuándo queda anotado el cambio, que es el único caso que lo anota', () => {
+    // *"Ahí queda anotado el cambio"* valía cuando cualquier pedido con un
+    // turno en pie pasaba por el freno. Hoy el cambio se anota en un solo
+    // caso: cuando el horario nuevo se pisa con un turno del propio cliente
+    // (A23, A24). Prometerlo en general le haría esperar al modelo un
+    // ofrecimiento que no va a venir.
+    const regla = reglaDelCambio();
+
+    expect(regla).toMatch(/queda anotado|se anota/i);
+    expect(regla).toMatch(/se pisa|pisa con/i);
   });
 
   it('cubre la segunda hora, que es RF-2.5', () => {
@@ -1517,6 +1568,7 @@ describe('el prompt partido: estático y dinámico (R22)', () => {
     ...PROPUESTA,
     turnoId: 'trn-el-que-bloquea',
     inicioViejo: new Date('2026-10-20T13:00:00.000Z'),
+    viejoCancelado: true,
   };
 
   /** Todas las piezas a la vez, que es el único caso donde se ven las nueve. */
