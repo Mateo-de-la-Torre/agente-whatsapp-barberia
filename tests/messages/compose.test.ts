@@ -244,6 +244,18 @@ describe('el que vuelve a tocar "Confirmar" y ya tiene el turno', () => {
     expect(t).toContain('14:00');
   });
 
+  it('no dice que ése es el turno que tiene, porque puede tener otros (A21)', () => {
+    // **El artículo que mentía** (RF-7.3). Decía *"Ya tenés **el** turno
+    // confirmado"*, que con dos en pie afirma de más: no es el turno que
+    // tiene, es **ése**, el que acaba de confirmar. Es la única salida posible
+    // acá, porque `YA_CONFIRMADO` no lleva la lista: nombra el que se
+    // confirmó, así que lo que hay que arreglar es lo que insinúa del resto.
+    const t = texto(yaEsta);
+
+    expect(t).not.toContain('Ya tenés el turno');
+    expect(t).toContain('Corte de pelo');
+  });
+
   it('no le pregunta qué turno quiere ni le ofrece sacar uno', () => {
     // Es la diferencia entera con `SIN_PROPUESTA`: ahí ofrecerle sacar un
     // turno es la salida, y acá sería empujarlo a un segundo turno.
@@ -459,13 +471,13 @@ describe('lo que respalda el texto ante el modelo (T52n)', () => {
     expect(mensaje.texto).toContain(TURNO_ACTIVO.hora);
   });
 
-  it('con dos turnos los hechos llevan los dos, y el molde todavía nombra uno (A17)', () => {
-    // **El molde sigue en singular a propósito**: ponerlo en plural es A21. Y
-    // alcanza, porque los dos lados salen de acá y no dicen lo mismo:
-    // `TURNO_ACTIVO` cae del lado del modelo, así que lo que el cliente lee se
-    // escribe **desde los hechos** —y ahí están los dos—; el molde es lo que
-    // sale cuando esa vuelta falla, y nombrar uno de los dos no es mentir.
-    // Hasta A21 ése es el precio de que la segunda vuelta se caiga.
+  it('con dos turnos los hechos llevan los dos, y el molde también (A17 → A21)', () => {
+    // **Cambio de expectativa a propósito** (D6). A17 dejó esto escrito así:
+    // *"el molde sigue en singular a propósito, ponerlo en plural es A21"*, y
+    // el `not.toContain('10:00')` era el precio asumido de que la segunda
+    // vuelta al modelo se cayera. A21 lo paga: ahora los dos lados nombran los
+    // dos turnos, cada uno a su manera —los hechos para que el modelo escriba,
+    // el molde para cuando no puede—.
     const elLunes = { ...TURNO_ACTIVO, id: 'turno-2', fecha: '2026-11-02', hora: '10:00' };
     const mensaje = componer(
       { resultado: 'TURNO_ACTIVO', turno: TURNO_ACTIVO, turnos: [TURNO_ACTIVO, elLunes] },
@@ -474,11 +486,113 @@ describe('lo que respalda el texto ante el modelo (T52n)', () => {
 
     expect(mensaje.datos?.turnos?.map((turno) => turno.hora)).toEqual(['14:00', '10:00']);
     expect(mensaje.texto).toContain('14:00');
-    expect(mensaje.texto).not.toContain('10:00');
+    expect(mensaje.texto).toContain('10:00');
   });
 
   it('y no viajan cuando el texto no afirma ningún dato', () => {
     expect(componer({ resultado: 'SIN_TURNO' }, CONTEXTO).datos).toBeUndefined();
+  });
+});
+
+/**
+ * **El molde de `TURNO_ACTIVO`, en plural** (RF-7.3, A21).
+ *
+ * Es el texto que sale **cuando la segunda vuelta al modelo falla**, así que su
+ * trabajo es decir la verdad sin ayuda. Hasta A21 nombraba uno solo: con dos
+ * turnos, el cliente que preguntaba cuáles tenía leía uno y se iba creyendo que
+ * tenía ese. El de A17 fue un precio asumido a sabiendas; éste es el pago.
+ *
+ * **El camino de siempre no se toca.** Con un turno el texto es exactamente el
+ * de antes, letra por letra: el 99 % de las veces hay uno solo, y un molde que
+ * cambia de forma para un caso raro empeora el común.
+ */
+describe('el molde dice cuántos turnos tiene (RF-7.3, A21)', () => {
+  const EL_LUNES = {
+    ...TURNO_ACTIVO,
+    id: 'turno-2',
+    fecha: '2026-11-02',
+    hora: '10:00',
+    servicio: { id: 'srv-barba', nombre: 'Barba', precio: 9000, duracionMin: 20 },
+  };
+
+  function consultando(turnos: unknown[]): string {
+    return texto({
+      resultado: 'TURNO_ACTIVO',
+      turno: turnos[0],
+      turnos,
+    } as SalidaDeUnEjecutor);
+  }
+
+  it('con uno solo el texto es el de siempre, letra por letra', () => {
+    // **La prueba de que el camino común no se movió.** No es una formalidad:
+    // el molde plural es la tentación de reescribir el singular de paso.
+    expect(consultando([TURNO_ACTIVO])).toBe(
+      'Tenés Corte de pelo mañana a las 14:00.\n40 min, $17.000. Guayacán 2271, Funes.',
+    );
+  });
+
+  it('con dos los nombra a los dos, con servicio, día y hora', () => {
+    const t = consultando([TURNO_ACTIVO, EL_LUNES]);
+
+    expect(t).toContain('Corte de pelo');
+    expect(t).toContain('mañana');
+    expect(t).toContain('14:00');
+    expect(t).toContain('Barba');
+    expect(t).toContain('el lunes');
+    expect(t).toContain('10:00');
+  });
+
+  it('y dice cuántos son, que es lo que vuelve la lista contestable', () => {
+    // Sin el número, dos renglones son dos renglones: el cliente no sabe si
+    // está leyendo todos sus turnos o los que entraron en el mensaje.
+    expect(consultando([TURNO_ACTIVO, EL_LUNES])).toContain('2 turnos');
+  });
+
+  it('con tres los nombra a los tres', () => {
+    const elMartes = { ...EL_LUNES, id: 'turno-3', fecha: '2026-11-03', hora: '16:00' };
+    const t = consultando([TURNO_ACTIVO, EL_LUNES, elMartes]);
+
+    expect(t).toContain('3 turnos');
+    expect(t).toContain('14:00');
+    expect(t).toContain('10:00');
+    expect(t).toContain('16:00');
+  });
+
+  it('no pierde la duración ni el precio de ninguno', () => {
+    // **El respaldo no se puede dar el lujo de resumir.** Con un turno el
+    // cliente lee cuánto dura y cuánto sale; si con dos eso desaparece, el
+    // plural arregla una mentira creando una peor —que es justo lo que el
+    // molde de la segunda vuelta no puede hacer—.
+    const t = consultando([TURNO_ACTIVO, EL_LUNES]);
+
+    expect(t).toContain('40 min, $17.000');
+    expect(t).toContain('20 min, $9.000');
+  });
+
+  it('la dirección sale una sola vez: los turnos son de la misma barbería', () => {
+    const t = consultando([TURNO_ACTIVO, EL_LUNES]);
+
+    expect(t.split('Guayacán 2271, Funes')).toHaveLength(2);
+  });
+
+  it('el turno de un tercero se nombra en su renglón y no en el del otro', () => {
+    // RF-3.7 con varios: con dos turnos y uno para otra persona, la línea
+    // suelta de antes —"El turno es para Juan"— no decía cuál de los dos.
+    const paraJuan = { ...EL_LUNES, nombreTercero: 'Juan' };
+    const t = consultando([TURNO_ACTIVO, paraJuan]);
+
+    const renglones = t.split('\n');
+    const suyo = renglones.find((renglon) => renglon.includes('Corte de pelo'));
+    const deJuan = renglones.find((renglon) => renglon.includes('Barba'));
+
+    expect(deJuan).toContain('Juan');
+    expect(suyo).not.toContain('Juan');
+  });
+
+  it('y con uno solo sigue siendo la línea de siempre', () => {
+    const t = consultando([{ ...TURNO_ACTIVO, nombreTercero: 'Juan' }]);
+
+    expect(t).toContain('El turno es para Juan.');
   });
 });
 
@@ -565,14 +679,14 @@ describe('la cancelación que es media mudanza (T52f)', () => {
     // el *sí* lo prepara: nunca se queda con cero.
     const t = cancelandoCon(MUDANZA);
 
-    expect(t).toContain('cancelé el turno');
+    expect(t).toContain('cancelé ese turno');
     expect(t).toMatch(/¿Te preparo el .*12:00\?/);
   });
 
   it('sin mudanza, el mensaje es el de siempre', () => {
     const t = cancelandoCon(null);
 
-    expect(t).toContain('cancelé el turno');
+    expect(t).toContain('cancelé ese turno');
     expect(t).not.toMatch(/¿Te preparo/);
   });
 
@@ -659,6 +773,38 @@ describe('la cancelación (RF-5.1, RF-5.2, RF-5.3)', () => {
  * inventada, y el guardia de fidelidad **no la agarraría**: no es una cifra,
  * es prosa. Por eso el molde lo dice y los hechos lo respaldan.
  */
+describe('la cancelación no insinúa que era el único (RF-7.3, A21)', () => {
+  // **El mismo artículo que en `YA_CONFIRMADO`, y el mismo arreglo de una
+  // palabra.** *"Listo, cancelé **el** turno: el martes a las 14:00"* le dice a
+  // alguien con dos en pie que canceló el que tenía. Y acá importa más que
+  // en ningún otro molde, porque es el único mensaje que informa un borrado:
+  // el que lo lee deja de mirar la agenda.
+  //
+  // `CANCELADO` tampoco lleva la lista —el turno que nombra ya no está entre
+  // los activos—, así que la salida es la misma: nombrar **ése** y no afirmar
+  // nada del resto. Y el día y la hora, que ya estaban, son los que lo
+  // identifican (RF-7.3).
+  const cancelado = {
+    resultado: 'CANCELADO',
+    turno: TURNO_ACTIVO,
+    penalidad: SIN_CARGO,
+  } as SalidaDeUnEjecutor;
+
+  it('nombra ese turno, con su día y su hora, y no "el turno"', () => {
+    const t = texto(cancelado);
+
+    expect(t).toContain('cancelé ese turno');
+    expect(t).not.toContain('cancelé el turno');
+    expect(t).toContain('mañana a las 14:00');
+  });
+
+  it('y lo demás del mensaje no se movió', () => {
+    // El cargo y el círculo de la mudanza son de otras tareas: esto cambia
+    // una palabra del encabezado y nada más.
+    expect(texto({ ...cancelado, penalidad: CON_CARGO } as SalidaDeUnEjecutor)).toContain('$8.500');
+  });
+});
+
 describe('el aviso ofrece cancelar o mover (002, RF-1.2, A9)', () => {
   const CON = {
     resultado: 'AVISO_DE_CANCELACION',

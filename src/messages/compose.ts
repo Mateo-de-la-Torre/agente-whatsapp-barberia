@@ -19,7 +19,7 @@ import type { Franja } from '../domain/franja';
 import { mudanzaDelTurno, type MudanzaPendiente } from '../conversation/state';
 import type { SalidaCancelarTurno } from '../agent/executors/cancelar-turno';
 import type { SalidaConfirmarTurno } from '../agent/executors/confirmar-turno';
-import type { SalidaConsultarTurno } from '../agent/executors/consultar-turno';
+import type { SalidaConsultarTurno, TurnoActivo } from '../agent/executors/consultar-turno';
 import type { SalidaDerivar } from '../agent/executors/derivar';
 import type {
   SalidaListarServicios,
@@ -672,8 +672,14 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     // en `SIN_PROPUESTA` y leía *"¿Qué turno querés que te confirme?"*, que a
     // alguien que acaba de agendar lo desconcierta y encima lo invita a sacar
     // otro. Los datos son los mismos que escribe `TURNO_ACTIVO`.
+    // **El artículo que afirmaba de más** (RF-7.3, A21). Decía *"ya tenés **el**
+    // turno confirmado"*, que con dos en pie le dice al cliente que ése es el
+    // turno que tiene. No es el que tiene: es **ése**, el que acaba de
+    // confirmar. `YA_CONFIRMADO` no lleva la lista —no la necesita, nombra el
+    // que se confirmó—, así que lo único que había que arreglar es lo que
+    // insinuaba del resto.
     return juntar([
-      `Ya tenés el turno confirmado: ${turno.servicio.nombre} ` +
+      `Ese turno ya está confirmado: ${turno.servicio.nombre} ` +
         `${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}.`,
       'Si lo querés cambiar o cancelar, decime.',
     ]);
@@ -695,7 +701,29 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
   }
 
   if (salida.resultado === 'TURNO_ACTIVO') {
-    const { turno } = salida;
+    const { turno, turnos } = salida;
+
+    // **El plural del respaldo** (RF-7.3, A21). Éste es el texto que sale
+    // cuando la segunda vuelta al modelo falla, así que tiene que decir la
+    // verdad sin ayuda de nadie. Hasta A21 nombraba uno solo: con dos turnos,
+    // el que preguntaba cuáles tenía leía uno y se iba creyendo que tenía ese.
+    // A17 lo dejó escrito como un precio asumido —*"nombrar uno de los dos no
+    // es mentir mientras los hechos lleven los dos"*—; esto es el pago.
+    //
+    // **El camino de siempre no se movió**: con un turno el texto es el de
+    // antes, letra por letra. No es prolijidad —es que el 99 % de las veces hay
+    // uno solo, y un molde que cambia de forma por un caso raro empeora el
+    // común—. Por eso son dos ramas y no una sola con un `length === 1` adentro
+    // de cada línea.
+    if (turnos.length > 1) {
+      return juntar([
+        `Tenés ${turnos.length} turnos:`,
+        ...turnos.map((cada) => `- ${unTurnoEnUnaLinea(cada, contexto)}`),
+        // La dirección, una sola vez: los turnos son todos de la misma
+        // barbería, así que repetirla por renglón es ruido.
+        `${turnos[0]?.direccion ?? turno.direccion}.`,
+      ]);
+    }
 
     return juntar([
       `Tenés ${turno.servicio.nombre} ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}.`,
@@ -756,7 +784,11 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
     const { turno, penalidad } = salida;
 
     return juntar([
-      `Listo, cancelé el turno: ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}.`,
+      // **Y el mismo artículo acá** (RF-7.3, A21), que es donde más pesa: es
+      // el único mensaje que informa un borrado, y el que lo lee deja de
+      // mirar la agenda. *"Cancelé **el** turno"* con dos en pie suena a que
+      // se fue el que tenía. El día y la hora, que ya estaban, dicen cuál.
+      `Listo, cancelé ese turno: ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}.`,
       penalidad.hayPenalidad
         ? `Queda un cargo de ${enPesos(penalidad.monto)}, el ${porcentajeTexto(penalidad.porcentaje)} del servicio.`
         : null,
@@ -1203,6 +1235,30 @@ function enOferta(horarios: HorarioOfrecido[], contexto: ContextoDelTexto): stri
   return [...porDia]
     .map(([fecha, horas]) => `${diaEnPalabras(fecha, contexto)} ${enHoras(horas)}`)
     .join('\n');
+}
+
+/**
+ * Un turno en un renglón, para cuando hay varios (RF-7.3, A21).
+ *
+ * **Lleva todo lo que lleva el singular**, y eso es deliberado: con un turno el
+ * cliente lee cuánto dura y cuánto sale, así que si con dos eso desaparece el
+ * plural arregla una mentira creando otra. Un molde de respaldo no se puede dar
+ * el lujo de resumir —es lo único que le queda al cliente cuando el modelo no
+ * pudo escribir—.
+ *
+ * Lo único que no entra es la dirección, que sale una sola vez afuera porque es
+ * la misma para todos.
+ *
+ * **Y el tercero va en su renglón**, no en una línea suelta al final: con un
+ * solo turno *"el turno es para Juan"* no tiene ambigüedad, pero con dos no
+ * dice cuál de los dos (RF-3.7).
+ */
+function unTurnoEnUnaLinea(turno: TurnoActivo, contexto: ContextoDelTexto): string {
+  const cuando = `${turno.servicio.nombre} ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}`;
+  const cuanto = `${duracionTexto(turno.servicio.duracionMin)}, ${enPesos(turno.servicio.precio)}`;
+  const deQuien = turno.nombreTercero === null ? '' : ` Es para ${turno.nombreTercero}.`;
+
+  return `${cuando}. ${cuanto}.${deQuien}`;
 }
 
 /** "14:00", "14:00 y 14:40", "10:00, 12:40 y 16:00": como se lee en voz alta. */

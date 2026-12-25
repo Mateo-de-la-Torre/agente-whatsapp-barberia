@@ -1411,14 +1411,70 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       *Notas:* sigue siendo el único camino de la spec que borra algo que el cliente ya tiene, así que
       vale lo mismo que para A20: **ante la duda no se escribe, se pregunta**.
 
-- [ ] **A21. Los moldes de respaldo, en plural.** `TURNO_ACTIVO` (`compose.ts:620`), `YA_CONFIRMADO`
+- [x] **A21. Los moldes de respaldo, en plural.** `TURNO_ACTIVO` (`compose.ts:620`), `YA_CONFIRMADO`
       (`:591`), `AVISO_DE_CANCELACION` (`:630`), `CANCELADO` (`:646`) y `YA_TIENE_TURNO` (`:578`)
       hablan de *"el turno"*.
-      *Cubre:* **RF-7.3** del lado del respaldo.
+      *Cubre:* **RF-7.3** del lado del respaldo ✔.
       *Hecho cuando:* con dos turnos, el molde que sale cuando la segunda vuelta falla dice la verdad
-      igual que el del modelo.
+      igual que el del modelo ✔.
+
+      **De los cinco que esta ficha nombraba, tres necesitaban trabajo.** La lista se escribió el
+      2026-12-18 y envejeció: **`YA_TIENE_TURNO` ya no existe** —A18 sacó el freno, que era su único
+      productor, y con él se fue el molde— y **`AVISO_DE_CANCELACION` ya decía la verdad**: nombra el
+      turno con servicio, día y hora, y su *"porque el turno se libera igual"* se refiere a ése. No se
+      lo tocó: cambiar un molde que no miente para cumplir una lista es empeorarlo.
+
+      **El único cambio de fondo es `TURNO_ACTIVO`**, que es el código cuyo trabajo entero es
+      contestar qué turnos tiene. Con dos, el molde nombraba uno y el cliente se iba creyendo que
+      tenía ése. Ahora, con más de uno, escribe un renglón por turno —servicio, día, hora, duración y
+      precio— con el encabezado *"Tenés N turnos:"* y la dirección una sola vez, porque son todos de
+      la misma barbería. **Con uno solo el texto es el de antes, letra por letra**, y hay un test que
+      lo compara entero: el 99 % de las veces hay uno, y un molde que cambia de forma por un caso raro
+      empeora el común.
+
+      **El renglón lleva todo lo que lleva el singular**, y eso fue decisión y no inercia: si con dos
+      turnos desaparecen la duración y el precio, el plural arregla una mentira creando otra. Un molde
+      de respaldo no puede resumir, porque es lo único que le queda al cliente cuando el modelo no
+      pudo escribir. Y el nombre del tercero pasó a su propio renglón: con un turno *"el turno es para
+      Juan"* no tiene ambigüedad, con dos no dice cuál (RF-3.7).
+
+      **Los otros dos eran un artículo, y de a una palabra.** `YA_CONFIRMADO` decía *"ya tenés **el**
+      turno confirmado"* y `CANCELADO` *"cancelé **el** turno"*; con dos en pie los dos afirman que
+      ése es el turno que tiene. Ninguno de los dos lleva la lista —y no la necesita: cada uno nombra
+      el turno sobre el que acaba de actuar—, así que lo único que había que arreglar es lo que
+      insinuaban del resto: *"ese turno ya está confirmado"* y *"cancelé ese turno"*. En `CANCELADO`
+      es donde más pesa, porque es el único mensaje que informa un borrado y el que lo lee deja de
+      mirar la agenda.
+
+      **El test de A17 cambió de expectativa a propósito** (D6). Decía *"el molde todavía nombra uno,
+      ponerlo en plural es A21"* con un `not.toContain('10:00')`: era el precio asumido de que la
+      segunda vuelta al modelo se cayera. Esta tarea lo paga.
+
+      **Y A21 abrió un borde que hay que mirar en A22.** `TURNO_ACTIVO` es el primer molde cuyo largo
+      depende de **cuántos datos** hay y no sólo del texto, así que la propiedad de R20 —ningún molde
+      pasa el techo de 350— se le podía escapar: la tabla de población mide los veintiocho moldes con
+      un turno cada uno. Medido con nombres de servicio largos: **317 caracteres con cuatro turnos y
+      387 con cinco**. Los dos están fijados con un test cada uno, en el describe nuevo de
+      `linea.test.ts`. No es un bug que esta tarea deja —hoy nada frena a alguien que reserve diez,
+      que es justo la primera duda abierta de RF-7—: es **la segunda razón por la que el tope de A22
+      hace falta**, y queda escrita con el número medido en vez de a ojo.
+
+      **11 tests nuevos** (8 del molde plural, 1 de `YA_CONFIRMADO`, 2 de `CANCELADO`) **más 3 del
+      techo**, y 3 que cambiaron de expectativa.
+      **Mutantes:** la rama plural que nunca corre mata 6; la lista que nombra sólo al primero, 5; el
+      renglón sin duración ni precio, 1; el encabezado sin el número, 2; y los dos artículos de vuelta
+      en singular, 4. Ninguno sobrevivió.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **80 pasados** y `npm test` **3.271 pasados en 85
+      archivos** (+14, de 3.257) · typecheck, lint, build y format:check, los cuatro limpios. Sin
+      migración, sin código de resultado nuevo y sin tocar ningún ejecutor: esta tarea es toda del
+      compositor.
 
 - [ ] **A22. El tope de turnos futuros, a la base.** Hoy nada frena a alguien que reserve diez.
+      **Y desde A21 hay una segunda razón, medida:** el molde plural de `TURNO_ACTIVO` escribe un
+      renglón por turno, así que con **cinco** pasa el techo de la redacción (387 contra 350) y se
+      vuelve ilegal por lo que dice el docblock de R20. Con cuatro entra, con 317. Los dos números
+      están fijados con un test en `linea.test.ts`, así que el tope elegido acá tiene que mirarlos.
       *Cubre:* la primera duda abierta de RF-7 y **RNF-3**: va a `Barberia`, **nunca hardcodeado**,
       como los otros doce límites del piloto.
       *Hecho cuando:* el tope está en la base con su migración, el valor del piloto está en

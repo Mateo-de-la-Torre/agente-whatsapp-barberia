@@ -832,6 +832,68 @@ describe('el techo de la redacción contra los moldes de hoy (R20)', () => {
 });
 
 /**
+ * **El molde que crece con los datos** (RF-7.3, A21).
+ *
+ * El de arriba mide los veintiocho moldes con **un** turno cada uno, que es lo
+ * que la tabla de población trae. `TURNO_ACTIVO` dejó de ser de largo fijo en
+ * A21: con varios turnos escribe un renglón por turno, así que es el primer
+ * molde cuyo largo depende de **cuántos datos** hay y no sólo del texto. La
+ * propiedad de arriba —ninguno pasa el techo— por ahí se podía escapar sin que
+ * nadie se enterara.
+ *
+ * **Lo que el test fija son los dos lados, medidos.** Con cuatro turnos de
+ * nombre largo —el peor caso que se puede construir con los servicios del
+ * piloto— el molde entra: **318** caracteres. Con cinco, **388**, y ya no: cada
+ * renglón pesa unos setenta, así que a partir del quinto el molde pasaría el
+ * techo y sería ilegal por la misma razón que dice el docblock de arriba.
+ *
+ * El test mide los dos y no uno: así, el día que alguien alargue el renglón, se
+ * entera por el lado que entra, y el día que alguien suba el techo, por el otro.
+ *
+ * **Y eso es lo que el tope de A22 tiene que sostener**, que es exactamente la
+ * primera duda abierta de RF-7: hoy nada frena a alguien que reserve diez. No
+ * es un bug que A21 deja: es la segunda razón por la que el tope hace falta, y
+ * acá queda escrita con el número medido en vez de a ojo.
+ */
+describe('el molde plural y el techo (RF-7.3, A21)', () => {
+  // Nombres largos a propósito: es el peor caso, no el del piloto.
+  const LARGO = {
+    id: 'srv-x',
+    nombre: 'Corte de pelo y barba completa',
+    precio: 17000,
+    duracionMin: 40,
+  };
+
+  function conTurnos(cuantos: number): string {
+    const turnos = Array.from({ length: cuantos }, (_, i) => ({
+      ...TURNO,
+      id: `turno-${i}`,
+      servicio: LARGO,
+    }));
+
+    return texto({ resultado: 'TURNO_ACTIVO', turno: turnos[0], turnos });
+  }
+
+  it('con cuatro turnos de nombre largo todavía entra en el techo', () => {
+    expect(conTurnos(4).length).toBeLessThanOrEqual(TECHO_DE_CARACTERES_DE_LA_REDACCION);
+  });
+
+  it('y con cinco ya no entra: es el numero que el tope de A22 tiene que sostener', () => {
+    // **No es una expectativa de que esto esté bien.** Es el límite medido,
+    // escrito para que la tarea del tope lo tenga delante en vez de tener que
+    // volver a medirlo —y para que, si alguien acorta el renglón, el test
+    // avise de que el límite se corrió—.
+    expect(conTurnos(5).length).toBeGreaterThan(TECHO_DE_CARACTERES_DE_LA_REDACCION);
+  });
+
+  it('y crece con cada turno, que es por qué el tope de A22 lo sostiene', () => {
+    // Si esto dejara de crecer, el molde estaría resumiendo y perdiendo datos,
+    // que es lo que A21 vino a arreglar.
+    expect(conTurnos(3).length).toBeGreaterThan(conTurnos(2).length);
+  });
+});
+
+/**
  * **El aviso de cancelación tiene dos formas, y la línea las separa** (002,
  * RF-1.2.1, A10).
  *
