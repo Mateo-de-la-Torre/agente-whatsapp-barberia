@@ -20,7 +20,7 @@ import type { MensajeAlCliente } from './mensaje';
  * **Es una pregunta y no una lista de códigos** (D4, DT-2). Lo que la obliga es
  * `CANCELADO`: cae del lado determinista porque **afirma una escritura** —el
  * turno dejó de existir en Postgres— y no porque alguien lo haya anotado en una
- * lista. Una lista de dieciocho entradas no puede expresar el **motivo**: el día
+ * lista. Una lista de diecinueve entradas no puede expresar el **motivo**: el día
  * que un ejecutor nuevo afirme una escritura, la pregunta lo clasifica solo,
  * mientras la lista lo dejaría del lado del modelo hasta que alguien se acuerde
  * de agregarlo. Es la lección de C24 y de la línea de `AGENTS.md` que durante
@@ -41,7 +41,7 @@ import type { MensajeAlCliente } from './mensaje';
  * **Función pura.** Sin base, sin red, sin reloj y sin estado: todo lo que
  * necesita viene en el mensaje que el ciclo ya tiene armado. Es lo que le deja
  * correr en el camino caliente sin costar nada y lo que hace que el test de los
- * dieciocho códigos (R14) pueda clasificarlos a todos sin levantar Postgres.
+ * diecinueve códigos (R14) pueda clasificarlos a todos sin levantar Postgres.
  *
  * **Dónde se usa.** En el ciclo, después de `ejecutar` y antes de `enviar`
  * (R20). Acá no se llama a nadie y nadie de `src/messages/` la llama: el

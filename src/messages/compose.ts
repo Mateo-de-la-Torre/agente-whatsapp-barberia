@@ -451,8 +451,8 @@ function abreLaConversacion(contexto: ContextoDelTexto): boolean {
  * **Condicionarlo a `esDeterminista` sería peor, y se midió antes de decidirlo.**
  * Reabriría T52m justo en el camino de fallo: dos ciclos seguidos con la
  * redacción caída vuelven a mandar el mismo molde, y el cliente vuelve a leer
- * el mismo texto dos veces. De las veintiocho salidas que `linea.test.ts`
- * recorre, **las veintiocho** se repiten letra por letra y **trece** son del
+ * el mismo texto dos veces. De las veintinueve salidas que `linea.test.ts`
+ * recorre, **las veintinueve** se repiten letra por letra y **trece** son del
  * lado del molde, así que esta función no es código muerto: entre ellas está
  * `SIN_TURNO`, que es el caso del 2026-11-19 que la creó.
  *
@@ -460,7 +460,7 @@ function abreLaConversacion(contexto: ContextoDelTexto): boolean {
  * modelo** es dónde vive: en `texto` y en ningún otro campo. La segunda vuelta
  * recibe **los hechos** y devuelve un borrador que reemplaza `texto` entero, así
  * que el prefijo se va con él sin que nadie tenga que acordarse de sacarlo. Hay
- * un test que lo fija sobre las veintiocho.
+ * un test que lo fija sobre las veintinueve.
  *
  * **Lo que sí queda abierto, dicho acá porque es donde se va a buscar.** El
  * texto prefijado sí llega al modelo, pero por el **historial** y no por los
@@ -729,6 +729,31 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
       `Tenés ${turno.servicio.nombre} ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}.`,
       `${duracionTexto(turno.servicio.duracionMin)}, ${enPesos(turno.servicio.precio)}. ${turno.direccion}.`,
       turno.nombreTercero === null ? null : `El turno es para ${turno.nombreTercero}.`,
+    ]);
+  }
+
+  if (salida.resultado === 'TOPE_DE_TURNOS') {
+    // **Un "no", y ninguno se va solo** (RF-7, A22). Tres cosas y en este
+    // orden: por qué no —con el número, que sale de la base y no de acá—,
+    // cuáles tiene con día y hora (RF-7.3), y qué puede hacer. La tercera es la
+    // que lo vuelve algo que se resuelve en un mensaje en vez de una pared, y
+    // es la misma regla que T46b dejó escrita para el horario que no se puede.
+    //
+    // **No dice "listo" ni "confirmado"**, por lo mismo que `CUAL_TURNO`: el
+    // molde de un camino que no escribió nada no puede sonar a uno que sí.
+    const cada = salida.turnos.map(
+      (turno) =>
+        `${turno.servicio.nombre} ${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}`,
+    );
+
+    // **Y corto.** El largo de este molde crece con el tope, igual que el de
+    // `TURNO_ACTIVO` desde A21, así que el preámbulo paga por tres: con el tope
+    // del piloto la primera redacción medía 241 caracteres y rompía la holgura
+    // de 1,5 sobre el techo que fija R20. Lo que se cortó es la vuelta del
+    // encabezado, no un dato.
+    return juntar([
+      `Ya tenés ${salida.tope} turnos, que es el máximo: ${enumerar(cada)}.`,
+      'Cancelá alguno y te busco otro.',
     ]);
   }
 

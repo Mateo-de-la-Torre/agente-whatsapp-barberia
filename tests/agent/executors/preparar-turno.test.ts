@@ -46,6 +46,9 @@ const MARTES_QUE_VIENE = '2026-10-27';
 const DIRECCION = 'Guayacán 2271, Funes';
 const PRECIO_CORTE = 17000;
 
+/** Lo que dice el esquema, y lo que `schema.test.ts` fija (RF-7, A22). */
+const TOPE_DEL_PILOTO = 3;
+
 /** La grilla del piloto para el corte: pausa del mediodía entre 12:00 y 14:00. */
 const MARTES_CORTE = [
   '09:20',
@@ -252,6 +255,14 @@ beforeEach(async () => {
       mudanza: Prisma.DbNull,
       horariosOfrecidos: Prisma.DbNull,
     },
+  });
+  // **Y el tope vuelve a su valor** (A22). Es el mismo defecto que describe el
+  // comentario de arriba, en el campo nuevo: los tests del tope lo bajan a 1
+  // para probar que sale de la base, y sin esto ese 1 se lo lleva puesto todo
+  // lo que corra despues.
+  await prisma.barberia.updateMany({
+    where: { id: { in: barberias } },
+    data: { maxTurnosFuturos: TOPE_DEL_PILOTO },
   });
 });
 
@@ -895,6 +906,129 @@ describe('el cliente ya tiene un turno: ya no lo frena (RF-7.2, A18)', () => {
  * El dato que lo hace posible es `mudanza.inicioViejo`, y es del sistema y no
  * una lectura del modelo, igual que todo lo demás de T52f.
  */
+/**
+ * **El tope de turnos futuros** (RF-7, A22).
+ *
+ * Es la primera duda abierta de RF-7 contestada: hasta A18 el límite era uno y
+ * lo imponía el freno de `preparar_turno`; A18 lo sacó y quedó **ninguno**, así
+ * que nada frenaba a alguien que reservara diez.
+ *
+ * **El aviso llega acá y el candado está en `confirmar_turno`**, que es la misma
+ * repartija que la grilla usa desde T37: éste es el que le ahorra al cliente
+ * elegir un horario para que después le digan que no, y el otro es el que
+ * garantiza que no se escriba de más —entre el resumen y el sí puede entrar otro
+ * turno por otro camino—.
+ */
+describe('el tope de turnos futuros (RF-7, A22)', () => {
+  async function darleTurnos(cuantos: number) {
+    const horas = ['09:00', '11:00', '15:00', '16:00', '17:00'];
+
+    for (const hora of horas.slice(0, cuantos)) {
+      await prisma.turno.create({
+        data: {
+          barberiaId: ids.barberia,
+          clienteId: ids.cliente,
+          servicioId: ids.corte,
+          inicio: new Date(enFunes(SABADO, hora)),
+          fin: new Date(new Date(enFunes(SABADO, hora)).getTime() + 40 * 60 * 1000),
+          precio: PRECIO_CORTE,
+        },
+      });
+    }
+  }
+
+  async function conTope(tope: number) {
+    await prisma.barberia.update({
+      where: { id: ids.barberia },
+      data: { maxTurnosFuturos: tope },
+    });
+  }
+
+  prueba('con el tope alcanzado no prepara nada', async () => {
+    await conTope(3);
+    await darleTurnos(3);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('TOPE_DE_TURNOS');
+  });
+
+  prueba('y no deja ninguna propuesta: no hay nada que confirmar', async () => {
+    // Si quedara guardada, un "dale" posterior la tomaría y el candado de
+    // `confirmar_turno` sería lo único entre el cliente y un cuarto turno.
+    await conTope(3);
+    await darleTurnos(3);
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(await propuestaGuardada()).toBeNull();
+  });
+
+  prueba('la salida dice cuáles tiene y cuál es el tope, para que el mensaje lo diga', async () => {
+    // Las dos cosas que el texto necesita: el número —para explicar por qué
+    // no— y los turnos con día y hora (RF-7.3), para que pueda elegir cuál
+    // cancelar sin tener que preguntar cuáles tiene.
+    await conTope(3);
+    await darleTurnos(3);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'TOPE_DE_TURNOS') throw new Error(salida.resultado);
+    expect(salida.tope).toBe(3);
+    expect(salida.turnos.map((turno) => turno.hora)).toEqual(['09:00', '11:00', '15:00']);
+  });
+
+  prueba('justo debajo del tope sí prepara: el borde todavía entra', async () => {
+    await conTope(3);
+    await darleTurnos(2);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('ok');
+    expect(await propuestaGuardada()).not.toBeNull();
+  });
+
+  prueba('el tope sale de la barbería y no del código: con uno, uno ya frena', async () => {
+    // **RNF-3 y principio 5.** Es el test que falla el día que alguien escriba
+    // el número en `src/`: con el tope en 1 el comportamiento vuelve a ser el
+    // de la 001, y sin tocar una línea de código.
+    await conTope(1);
+    await darleTurnos(1);
+
+    expect(
+      (await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') })).resultado,
+    ).toBe('TOPE_DE_TURNOS');
+  });
+
+  prueba('y con el tope en cinco, tres no frenan', async () => {
+    await conTope(5);
+    await darleTurnos(3);
+
+    expect(
+      (await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') })).resultado,
+    ).toBe('ok');
+  });
+
+  prueba('los turnos de otro cliente no cuentan para su tope', async () => {
+    // El `where` de la lectura lleva el cliente, igual que todas las de A17.
+    await conTope(1);
+    await prisma.turno.create({
+      data: {
+        barberiaId: ids.barberia,
+        clienteId: ids.conocido,
+        servicioId: ids.corte,
+        inicio: new Date(enFunes(SABADO, '09:00')),
+        fin: new Date(new Date(enFunes(SABADO, '09:00')).getTime() + 40 * 60 * 1000),
+        precio: PRECIO_CORTE,
+      },
+    });
+
+    expect(
+      (await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') })).resultado,
+    ).toBe('ok');
+  });
+});
+
 describe('el que se arrepiente del cambio (RF-2.6, A13)', () => {
   /** El cambio que el cliente ya aceptó: soltó el martes a las 14:00. */
   function elCambioAceptado(sobre: Partial<MudanzaPendiente> = {}): MudanzaPendiente {

@@ -597,6 +597,52 @@ describe('el molde dice cuántos turnos tiene (RF-7.3, A21)', () => {
 });
 
 /**
+ * **El tope alcanzado** (RF-7, A22).
+ *
+ * Es un *"no"*, y los *"no"* de este sistema tienen una regla: ninguno se va
+ * solo. Lo que tiene que decir son tres cosas —por qué no, cuáles tiene con día
+ * y hora (RF-7.3), y qué puede hacer— y la tercera es la que lo convierte en
+ * algo que el cliente puede resolver en un mensaje en vez de en una pared.
+ */
+describe('el tope de turnos alcanzado (RF-7, A22)', () => {
+  const EL_LUNES = { ...TURNO_ACTIVO, id: 'turno-2', fecha: '2026-11-02', hora: '10:00' };
+  const EL_MARTES = { ...TURNO_ACTIVO, id: 'turno-3', fecha: '2026-11-03', hora: '16:00' };
+
+  function enElTope(turnos: unknown[], tope = turnos.length): string {
+    return texto({ resultado: 'TOPE_DE_TURNOS', turnos, tope } as SalidaDeUnEjecutor);
+  }
+
+  it('dice cuántos puede tener, que es el porqué del no', () => {
+    // El número sale de la base (RNF-3), así que el texto lo dice con lo que le
+    // llega y no con un literal: con el tope en 2 tiene que decir 2.
+    expect(enElTope([TURNO_ACTIVO, EL_LUNES])).toContain('2');
+    expect(enElTope([TURNO_ACTIVO, EL_LUNES, EL_MARTES])).toContain('3');
+  });
+
+  it('los nombra a todos, con día y hora (RF-7.3)', () => {
+    const t = enElTope([TURNO_ACTIVO, EL_LUNES, EL_MARTES]);
+
+    expect(t).toContain('14:00');
+    expect(t).toContain('10:00');
+    expect(t).toContain('16:00');
+  });
+
+  it('y ofrece cancelar alguno, que es la salida', () => {
+    // Sin esto el mensaje es una pared: el cliente sabe que no puede y no sabe
+    // qué hacer. Es la misma regla que T46b dejó escrita para el horario que no
+    // se puede —ningún "no" se va solo—.
+    expect(enElTope([TURNO_ACTIVO, EL_LUNES, EL_MARTES]).toLowerCase()).toContain('cancel');
+  });
+
+  it('no dice que agendó nada, porque no agendó nada', () => {
+    const t = enElTope([TURNO_ACTIVO, EL_LUNES, EL_MARTES]).toLowerCase();
+
+    expect(t).not.toContain('listo');
+    expect(t).not.toContain('confirmado');
+  });
+});
+
+/**
  * La pregunta de cuál cancelar (RF-7.4, A20).
  *
  * Es el mensaje de un ejecutor que **no escribió nada** porque no podía saber

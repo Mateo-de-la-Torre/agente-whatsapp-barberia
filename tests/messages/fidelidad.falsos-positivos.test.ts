@@ -281,6 +281,15 @@ const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
   TURNO_YA_PASO: [{ resultado: 'TURNO_YA_PASO' }],
   TURNO_ACTIVO: [{ resultado: 'TURNO_ACTIVO', turno: TURNO, turnos: [TURNO] }],
   CUAL_TURNO: [{ resultado: 'CUAL_TURNO', turnos: [TURNO, { ...TURNO, hora: '15:20' }] }],
+  // Tres turnos con el tope en tres: el caso del piloto, que es el que mide de
+  // verdad el largo de este molde contra el techo (A22).
+  TOPE_DE_TURNOS: [
+    {
+      resultado: 'TOPE_DE_TURNOS',
+      turnos: [TURNO, { ...TURNO, hora: '15:20' }, { ...TURNO, hora: '16:40' }],
+      tope: 3,
+    },
+  ],
   AVISO_DE_CANCELACION: [
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: PENALIDAD },
     { resultado: 'AVISO_DE_CANCELACION', turno: TURNO, penalidad: SIN_CARGO },
@@ -311,13 +320,13 @@ const CON_NOMBRE: Array<[string, SalidaDeUnEjecutor]> = Object.entries(LAS_SALID
 );
 
 /** Los veintiocho mensajes de R14, compuestos y pasados por el guardia. */
-const LOS_VEINTIOCHO: Mirado[] = CON_NOMBRE.map(([nombre, salida]) => {
+const LOS_VEINTINUEVE: Mirado[] = CON_NOMBRE.map(([nombre, salida]) => {
   const mensaje = componer(salida, CONTEXTO);
 
   return mirar(nombre, mensaje.texto, mensaje.datos, !esDeterminista(mensaje));
 });
 
-const LOS_QUE_MIRA = LOS_VEINTIOCHO.filter((mirado) => mirado.alModelo);
+const LOS_QUE_MIRA = LOS_VEINTINUEVE.filter((mirado) => mirado.alModelo);
 
 /** Las formas que quedaron sin respaldo en un mensaje, leídas de la clave. */
 function formasDe(mirado: Mirado): Set<string> {
@@ -326,8 +335,8 @@ function formasDe(mirado: Mirado): Set<string> {
 
 describe('la tasa sobre los dieciocho códigos: la población completa (RF-3.2)', () => {
   it('veintiocho mensajes, y quince los mira el guardia', () => {
-    expect(LOS_VEINTIOCHO).toHaveLength(28);
-    expect(LOS_QUE_MIRA).toHaveLength(15);
+    expect(LOS_VEINTINUEVE).toHaveLength(29);
+    expect(LOS_QUE_MIRA).toHaveLength(16);
   });
 
   // Sin esto el número no significa nada: un guardia que no mirara ninguna
@@ -340,8 +349,8 @@ describe('la tasa sobre los dieciocho códigos: la población completa (RF-3.2)'
 
   it('la tasa es uno en quince, y queda por debajo del umbral', () => {
     expect(rechazados(LOS_QUE_MIRA)).toHaveLength(1);
-    expect(tasa(LOS_VEINTIOCHO)).toBeCloseTo(1 / 15, 5);
-    expect(tasa(LOS_VEINTIOCHO)).toBeLessThanOrEqual(UMBRAL);
+    expect(tasa(LOS_VEINTINUEVE)).toBeCloseTo(1 / 16, 5);
+    expect(tasa(LOS_VEINTINUEVE)).toBeLessThanOrEqual(UMBRAL);
   });
 
   /**
@@ -352,7 +361,7 @@ describe('la tasa sobre los dieciocho códigos: la población completa (RF-3.2)'
    * `losQueCaenMal`.
    */
   it('la tasa se cuenta sobre los que el guardia mira y no sobre los veintiocho', () => {
-    const deterministas = LOS_VEINTIOCHO.filter((mirado) => !mirado.alModelo);
+    const deterministas = LOS_VEINTINUEVE.filter((mirado) => !mirado.alModelo);
 
     expect(deterministas).toHaveLength(13);
     expect(rechazados(deterministas)).toHaveLength(2);
@@ -375,7 +384,7 @@ describe('la tasa sobre los dieciocho códigos: la población completa (RF-3.2)'
    * test que la ata está en `fidelidad.test.ts`.
    */
   it('los dos rechazos deterministas quedan fuera del denominador', () => {
-    const delMolde = rechazados(LOS_VEINTIOCHO.filter((mirado) => !mirado.alModelo));
+    const delMolde = rechazados(LOS_VEINTINUEVE.filter((mirado) => !mirado.alModelo));
 
     expect(delMolde.map((mirado) => mirado.nombre)).toEqual(['ok #2', 'ok #3']);
     expect(delMolde.flatMap((mirado) => mirado.veredicto.sinRespaldo)).toEqual([

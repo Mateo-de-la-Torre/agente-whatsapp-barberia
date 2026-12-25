@@ -51,6 +51,9 @@ Son once para ocho servicios, así que entra uno por servicio y sobran tres. **P
 
 Cuando conteste, son ocho `UPDATE` sobre `Servicio.colorId` y nada más: no hace falta tocar código ni volver a desplegar. Y si carga un valor que Google no acepta, el evento se escribe **igual** y sin color, con un aviso en el log: un color mal cargado no puede costarle el evento.
 
+**Q9. ¿Cuántos turnos por delante le parece bien que tenga un cliente?** *(No bloquea nada; el valor ya está puesto y es configurable.)*
+Hasta la 002 el agente permitía **uno solo**, y no por decisión suya: era un efecto del freno que `preparar_turno` tenía puesto. RF-7 lo levantó —ahora un cliente puede tener varios— y con eso hizo falta elegir un tope, que quedó en **3** (`Barberia.maxTurnosFuturos`, A22). El 3 sale de dos cosas y ninguna es suya: que un cliente con tres cortes por delante ya es raro, y que arriba de cuatro el mensaje que se los nombra se pasa de largo. Lo que hay que preguntarle es si tres le cierra para su clientela —al que corta cada quince días y quiere dejar el mes armado le quedan cortos—, y sobre todo **si le molesta que alguien le ocupe tres lugares de la agenda a la vez**, que es el riesgo real de subirlo. Cambiarlo es una fila en la base, no código.
+
 ## Borrador de mensaje
 
 > Che [nombre], me quedaron siete cosas:

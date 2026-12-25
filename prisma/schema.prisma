@@ -33,6 +33,23 @@ model Barberia {
   pctPenalidadCancelacion  Int @default(50)
   pctPenalidadNoShow       Int @default(100)
 
+  // Cuántos turnos futuros puede tener un cliente a la vez (RF-7 de la 002).
+  // Hasta A18 el límite era **uno** y lo imponía el freno de `preparar_turno`;
+  // cuando ese freno se fue, no quedó ninguno y nada frenaba a alguien que
+  // reservara diez.
+  //
+  // **Por qué 3, y no es una preferencia.** Arriba de cuatro, el molde de
+  // respaldo de `TURNO_ACTIVO` —que desde A21 escribe un renglón por turno—
+  // pasa el techo de la redacción de 350 caracteres y se vuelve ilegal: medido,
+  // 317 con cuatro turnos y 387 con cinco (`linea.test.ts` fija los dos). Tres
+  // deja el molde cómodo y es además una regla de negocio plausible: un cliente
+  // con tres cortes por delante ya es raro.
+  //
+  // Es por barbería y nunca una constante en `src/` (RNF-3, principio 5), como
+  // los otros doce límites del piloto. **Si alguien lo sube arriba de cuatro,
+  // lo que se rompe es el molde, no esto.**
+  maxTurnosFuturos Int @default(3)
+
   // Conversación
   horasDerivacion Int @default(12)
   maxRepreguntas  Int @default(10)

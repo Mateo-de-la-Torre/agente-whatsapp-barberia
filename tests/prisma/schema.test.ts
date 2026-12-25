@@ -80,10 +80,25 @@ describe('Barberia', () => {
     ['horasDerivacion', 12],
     ['maxRepreguntas', 10],
     ['atrasoMaximoMin', 10],
+    ['maxTurnosFuturos', 3],
     ['sincronizacionSegundos', 120],
     ['ventanaSincronizacionDias', 15],
   ])('%s es configurable por barbería, con %i de valor por defecto', (campo, porDefecto) => {
     expect(barberia).toMatch(new RegExp(`${campo}\\s+Int\\s+@default\\(${porDefecto}\\)`));
+  });
+
+  /**
+   * **El tope de turnos futuros** (RF-7, A22), y por qué el comentario importa.
+   *
+   * El número no es una preferencia: tiene un motivo medido que el próximo que
+   * lo toque no tiene por qué adivinar —el molde plural de `TURNO_ACTIVO` pasa
+   * el techo de la redacción a partir del quinto turno, A21—. Un `@default(3)`
+   * pelado se cambia a 5 un martes sin que nadie se entere de que eso rompe una
+   * propiedad de otro archivo.
+   */
+  it('el tope de turnos dice en el schema por qué es ese número (RF-7, A22)', () => {
+    expect(barberia).toMatch(/maxTurnosFuturos/);
+    expect(barberia).toMatch(/techo de la redacción|A21/);
   });
 
   it('la zona horaria es un dato del inquilino, no del servidor', () => {

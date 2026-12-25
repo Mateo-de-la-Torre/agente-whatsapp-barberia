@@ -180,7 +180,7 @@ Las dos cosas se cruzan con algo que el agente ya tiene decidido y conviene verl
 - Ventana de reserva: desde 1 hora después del momento actual hasta 14 días adelante.
 - Tiempo que una derivación queda abierta antes de levantarse sola: 12 horas.
 - Intercambios sin avanzar antes de derivar (`maxRepreguntas`, RF-6.2): 10. *(La base y `prisma/seed.ts` todavía dicen 2; se corrige con T48, y hoy no lo lee nadie.)*
-- Turnos futuros activos por cliente: 1.
+- Turnos futuros activos por cliente (`maxTurnosFuturos`, RF-7 de la 002): **3**. *(Era 1 hasta la 002: ese límite lo imponía el freno de `preparar_turno` y A18 lo sacó. El 3 tiene un motivo medido además del de negocio: arriba de cuatro, el molde de respaldo que nombra los turnos pasa el techo de 350 caracteres de la redacción —317 con cuatro, 387 con cinco—. Falta confirmarlo con el barbero: es Q9 en `preguntas-barbero.md`.)*
 
 ## Pendientes
 Ver `preguntas-barbero.md`. Ninguno bloquea la spec 001: falta la cuenta de Google (bloquea la 003), si cobra el 50 % en la práctica (afecta un texto, no la lógica) y el volumen de turnos por día.

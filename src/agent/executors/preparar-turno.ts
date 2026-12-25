@@ -195,6 +195,19 @@ export type SalidaPrepararTurno =
       /** El que soltó y ya no está: la otra mitad de RF-2.6 (A13). */
       vuelveAlViejo?: boolean;
     }
+  /**
+   * **Ya tiene todos los turnos que puede tener** (RF-7, A22).
+   *
+   * Es la primera duda abierta de RF-7 contestada. Hasta A18 el límite era uno y
+   * lo imponía el freno de este mismo ejecutor; cuando ese freno se fue no quedó
+   * ninguno, y nada frenaba a alguien que reservara diez.
+   *
+   * Lleva **las dos cosas que el mensaje necesita**: el número —para explicar
+   * por qué no, y sale de `Barberia`, nunca de una constante (RNF-3)— y los
+   * turnos con día y hora (RF-7.3), para que pueda elegir cuál cancelar sin
+   * tener que preguntar antes cuáles tiene.
+   */
+  | { resultado: 'TOPE_DE_TURNOS'; turnos: TurnoVigente[]; tope: number }
   | { resultado: 'SERVICIO_INEXISTENTE' }
   | { resultado: 'NEGOCIO_SIN_CONFIGURAR' };
 
@@ -233,6 +246,16 @@ export interface AgendaDelServicio {
   bloqueMinutos: number;
   direccion: string;
   politica: Politica;
+  /**
+   * Cuántos turnos futuros puede tener un cliente a la vez (RF-7, A22).
+   *
+   * **No es un parámetro de la agenda** y por eso no está en `parametros`: no
+   * depende del servicio ni de la grilla, es una regla sobre el cliente. Viaja
+   * acá porque ésta es la lectura que los dos ejecutores que agendan ya hacen y
+   * ya lee `Barberia`, así que no cuesta una consulta. Nunca una constante en
+   * `src/` (RNF-3, principio 5).
+   */
+  maxTurnosFuturos: number;
   parametros: ParametrosAgenda;
   servicio: ServicioPropuesto;
   /** Los bloques y la grilla, como los quiere el dominio. */
@@ -270,6 +293,7 @@ export async function leerAgendaDelServicio(
       horasCancelacionSinCargo: true,
       pctPenalidadCancelacion: true,
       pctPenalidadNoShow: true,
+      maxTurnosFuturos: true,
     },
   });
 
@@ -306,6 +330,11 @@ export async function leerAgendaDelServicio(
       zona: barberia.zonaHoraria,
       bloqueMinutos: barberia.bloqueMinutos,
       direccion: barberia.direccion,
+      // El tope de turnos futuros por cliente (RF-7, A22). Viaja con esta
+      // lectura porque es la que los dos ejecutores que agendan ya hacen, y
+      // ésta ya lee `Barberia`: ponerlo acá no cuesta una consulta, y ponerlo
+      // además en `DatosDelNegocio` dejaría dos fuentes para el mismo número.
+      maxTurnosFuturos: barberia.maxTurnosFuturos,
       politica: {
         horasCancelacionSinCargo: barberia.horasCancelacionSinCargo,
         pctPenalidadCancelacion: barberia.pctPenalidadCancelacion,
@@ -517,6 +546,40 @@ async function elHorarioQueNoExiste(
   };
 }
 
+/**
+ * Los turnos que el cliente ya tiene, en la hora de la barbería (RF-7.2, A22).
+ *
+ * Estaba escrito adentro de la rama de `ok` hasta A22. Salió afuera porque ahora
+ * lo leen dos cosas —el tope y el resumen— y la conversión a hora local tiene
+ * que ser la misma para las dos: un `aLocal` de más o de menos no se ve en los
+ * tipos y sale por el lado del cliente, que lee una hora en UTC.
+ */
+export async function turnosFuturosDelCliente(
+  db: BaseDePreparacion,
+  contexto: { barberiaId: string; clienteId: string; ahora: Date },
+  zona: string,
+): Promise<TurnoVigente[]> {
+  const suyos = await turnosFuturosActivos(db, {
+    barberiaId: contexto.barberiaId,
+    clienteId: contexto.clienteId,
+    ahora: contexto.ahora,
+  });
+
+  return suyos.map((turno) => {
+    const suyo = aLocal(turno.inicio, zona);
+
+    return {
+      id: turno.id,
+      inicio: turno.inicio,
+      fecha: suyo.fecha,
+      hora: suyo.hora,
+      // El precio del turno que ya tiene, no el de la lista de hoy.
+      servicio: { ...turno.servicio, precio: turno.precio },
+      nombreTercero: turno.nombreTercero,
+    };
+  });
+}
+
 export async function prepararTurno(
   db: BaseDePreparacion,
   contexto: ContextoPrepararTurno,
@@ -529,6 +592,26 @@ export async function prepararTurno(
   }
 
   const datos = lectura.datos;
+
+  // **Cuáles tiene, leídos una sola vez y usados por dos cosas** (A22). Hasta
+  // acá esta consulta vivía abajo, con la propuesta ya decidida, porque lo
+  // único que la necesitaba era el resumen. El tope la necesita **antes** de
+  // proponer nada, así que subió; y como es la misma lectura, sigue siendo una
+  // sola consulta. Lo que se paga es que ahora también corre en los caminos que
+  // no terminan en un resumen —el horario que no existe, el ocupado—, y es un
+  // precio barato: son los caminos del error, no el de siempre.
+  const suyos = await turnosFuturosDelCliente(db, contexto, datos.zona);
+
+  // **Y el tope va primero de todo** (RF-7, A22). Antes que la grilla a
+  // propósito: al que ya no puede sacar otro, decirle *"ese horario no lo
+  // tengo"* lo manda a elegir una hora para después negarle el turno igual.
+  // Son dos mensajes para un solo "no".
+  if (suyos.length >= datos.maxTurnosFuturos) {
+    // No se olvida ninguna propuesta vieja y no se escribe ninguna nueva: este
+    // camino no deja nada que confirmar, que es lo que lo vuelve un tope de
+    // verdad y no un cartel.
+    return { resultado: 'TOPE_DE_TURNOS', turnos: suyos, tope: datos.maxTurnosFuturos };
+  }
 
   const inicio = new Date(argumentos.inicio);
   const legible = !Number.isNaN(inicio.getTime());
@@ -682,35 +765,11 @@ export async function prepararTurno(
   // atrás decidió no mudarse, y el cambio se cierra igual.
   await guardarMudanza(db, contexto.conversacionId, null);
 
-  // **Y cuáles tiene ya** (RF-7.2). Se consulta recién acá, con la propuesta
-  // decidida: los caminos que no terminan en un resumen no lo nombran, así que
-  // preguntarlo arriba sería una consulta de más en todos ellos. Viaja solo
-  // cuando hay alguno, que es el caso raro.
-  const suyos = await turnosFuturosActivos(db, {
-    barberiaId: contexto.barberiaId,
-    clienteId: contexto.clienteId,
-    ahora: contexto.ahora,
-  });
-
+  // **Y cuáles tiene ya** (RF-7.2): los mismos que leyó el tope allá arriba, sin
+  // una segunda consulta. Viaja solo cuando hay alguno, que es el caso raro.
   return {
     resultado: 'ok',
-    ...(suyos.length === 0
-      ? {}
-      : {
-          turnos: suyos.map((turno) => {
-            const suyo = aLocal(turno.inicio, datos.zona);
-
-            return {
-              id: turno.id,
-              inicio: turno.inicio,
-              fecha: suyo.fecha,
-              hora: suyo.hora,
-              // El precio del turno que ya tiene, no el de la lista de hoy.
-              servicio: { ...turno.servicio, precio: turno.precio },
-              nombreTercero: turno.nombreTercero,
-            };
-          }),
-        }),
+    ...(suyos.length === 0 ? {} : { turnos: suyos }),
     propuesta: {
       servicio: datos.servicio,
       inicio,

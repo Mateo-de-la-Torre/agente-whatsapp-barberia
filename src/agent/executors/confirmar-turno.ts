@@ -13,9 +13,11 @@ import {
   leerAgendaDelServicio,
   olvidarPropuesta,
   preferenciaDeAlternativas,
+  turnosFuturosDelCliente,
   type BaseDePreparacion,
   type PorqueNoValido,
   type ServicioPropuesto,
+  type TurnoVigente,
 } from './preparar-turno';
 
 /**
@@ -138,6 +140,16 @@ export type SalidaConfirmarTurno =
       horarios: HorarioOfrecido[];
       alQueApuntaba: null;
     }
+  /**
+   * **El tope, del lado que escribe** (RF-7, A22).
+   *
+   * El aviso vive en `preparar_turno`, que es donde al cliente le sirve. Este es
+   * el candado, y hace falta por lo mismo que la revalidación de la grilla de
+   * T37: entre el resumen y el sí puede entrar otro turno por otro camino —un
+   * botón, otra conversación, el barbero cargándolo a mano— y el que decide si
+   * se escribe tiene que ser el que escribe. Sin esto el tope sería un cartel.
+   */
+  | { resultado: 'TOPE_DE_TURNOS'; turnos: TurnoVigente[]; tope: number }
   | { resultado: 'SERVICIO_INEXISTENTE' }
   | { resultado: 'NEGOCIO_SIN_CONFIGURAR' };
 
@@ -241,6 +253,21 @@ export async function confirmarTurno(
       ),
       alQueApuntaba: null,
     };
+  }
+
+  // **El tope** (RF-7, A22), acá y no más arriba por la misma regla que la
+  // llamada al calendario: va después de la revalidación local, porque lo que
+  // ya no se va a confirmar no necesita esta consulta.
+  //
+  // **Y la propuesta no se olvida**, que es lo que distingue a este "no" de los
+  // otros de este ejecutor. Cuando el horario venció o se lo ganaron, guardarla
+  // sería prometer algo que no está; acá el horario sigue libre y lo que falta
+  // es lugar, así que si cancela uno el sí que ya dio sigue sirviendo y no tiene
+  // que volver a elegir la hora.
+  const suyos = await turnosFuturosDelCliente(db, contexto, datos.zona);
+
+  if (suyos.length >= datos.maxTurnosFuturos) {
+    return { resultado: 'TOPE_DE_TURNOS', turnos: suyos, tope: datos.maxTurnosFuturos };
   }
 
   // RF-6.2: la última pregunta antes de escribir, y la única que sale de

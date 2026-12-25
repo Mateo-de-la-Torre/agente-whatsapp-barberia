@@ -194,12 +194,21 @@ beforeEach(async () => {
     where: { barberiaId: { in: barberias } },
     data: { propuesta: Prisma.DbNull },
   });
+  // El tope vuelve a su valor: los tests de A22 lo mueven para probar que sale
+  // de la base, y sin esto ese valor se lo lleva puesto lo que corra despues.
+  await prisma.barberia.updateMany({
+    where: { id: { in: barberias } },
+    data: { maxTurnosFuturos: TOPE_DEL_PILOTO },
+  });
 });
 
 afterAll(async () => {
   if (hayBase) await borrarBarberias([ids.barberia, ids.otra]);
   await prisma.$disconnect().catch(() => undefined);
 });
+
+/** Lo que dice el esquema, y lo que `schema.test.ts` fija (RF-7, A22). */
+const TOPE_DEL_PILOTO = 3;
 
 function prueba(nombre: string, fn: () => Promise<void>) {
   it(nombre, async (ctx) => {
@@ -455,6 +464,119 @@ describe('sin propuesta pero con turno: YA_CONFIRMADO', () => {
 
     expect(devuelta.resultado).toBe('SIN_PROPUESTA');
   });
+});
+
+/**
+ * **El candado del tope** (RF-7, A22).
+ *
+ * El aviso vive en `preparar_turno` —ahí es donde al cliente le sirve—, pero el
+ * candado tiene que estar acá, que es el único lugar del sistema que agenda. Es
+ * la misma repartija que la grilla usa desde T37, y por la misma razón: entre el
+ * resumen y el sí puede entrar otro turno por otro camino —un botón, otra
+ * conversación, el barbero cargándolo a mano— y el que decide si se escribe es
+ * el que escribe.
+ *
+ * **Sin esto el tope no sería un tope**, sería un cartel.
+ */
+describe('el tope de turnos, del lado que escribe (RF-7, A22)', () => {
+  async function darleTurnos(cuantos: number) {
+    for (const hora of ['09:20', '10:00', '10:40'].slice(0, cuantos)) {
+      await prisma.turno.create({
+        data: {
+          barberiaId: ids.barberia,
+          clienteId: ids.cliente,
+          servicioId: ids.corte,
+          inicio: enFunes(MARTES, hora),
+          fin: new Date(enFunes(MARTES, hora).getTime() + 40 * 60 * 1000),
+          precio: 17000,
+        },
+      });
+    }
+  }
+
+  prueba('con el tope alcanzado entre el resumen y el sí, no escribe el turno', async () => {
+    // La propuesta se hizo cuando todavía había lugar; los turnos entran
+    // después, que es justo el caso que `preparar_turno` no puede cubrir.
+    await darleTurnos(3);
+
+    const salida = await confirmar({
+      propuesta: propuestaDe({ inicio: enFunes(MARTES, '14:00') }),
+    });
+
+    expect(salida.resultado).toBe('TOPE_DE_TURNOS');
+    expect(await prisma.turno.count({ where: { inicio: enFunes(MARTES, '14:00') } })).toBe(0);
+  });
+
+  prueba('y la propuesta queda en pie: si cancela uno, el sí sigue sirviendo', async () => {
+    // **No se la olvida, y es distinto de los otros "no" de este ejecutor.**
+    // Cuando el horario venció o se lo ganaron, la propuesta ya no vale y
+    // guardarla sería prometer algo que no está. Acá el horario sigue libre:
+    // lo que falta es lugar, y eso el cliente lo arregla en un mensaje. Que
+    // la propuesta sobreviva es lo que le ahorra volver a elegir el horario.
+    await darleTurnos(3);
+    // Sembrada en la fila, que es donde el despachador la deja: el helper de
+    // aca la pasa por el contexto, asi que sin esto no hay nada que sobreviva.
+    await prisma.conversacion.update({
+      where: { id: ids.conversacion },
+      data: {
+        propuesta: {
+          servicioId: ids.corte,
+          inicio: enFunes(MARTES, '14:00').toISOString(),
+          expiraEn: new Date(AHORA.getTime() + 6 * HORA_MS).toISOString(),
+        },
+      },
+    });
+
+    await confirmar({ propuesta: propuestaDe({ inicio: enFunes(MARTES, '14:00') }) });
+
+    expect(await propuestaGuardada()).not.toBeNull();
+  });
+
+  prueba('dice cuáles tiene y cuál es el tope, igual que del lado del aviso', async () => {
+    await darleTurnos(3);
+
+    const salida = await confirmar({
+      propuesta: propuestaDe({ inicio: enFunes(MARTES, '14:00') }),
+    });
+
+    if (salida.resultado !== 'TOPE_DE_TURNOS') throw new Error(salida.resultado);
+    expect(salida.tope).toBe(3);
+    expect(salida.turnos.map((turno) => turno.hora)).toEqual(['09:20', '10:00', '10:40']);
+  });
+
+  prueba('justo debajo del tope escribe el turno, como siempre', async () => {
+    await darleTurnos(2);
+
+    const salida = await confirmar({
+      propuesta: propuestaDe({ inicio: enFunes(MARTES, '14:00') }),
+    });
+
+    expect(salida.resultado).toBe('ok');
+  });
+
+  prueba('y el tope sale de la barbería también acá (RNF-3)', async () => {
+    await prisma.barberia.update({ where: { id: ids.barberia }, data: { maxTurnosFuturos: 1 } });
+    await darleTurnos(1);
+
+    expect(
+      (await confirmar({ propuesta: propuestaDe({ inicio: enFunes(MARTES, '14:00') }) })).resultado,
+    ).toBe('TOPE_DE_TURNOS');
+  });
+
+  prueba(
+    'no cuenta el turno que se está por crear: con el tope en uno y cero turnos, agenda',
+    async () => {
+      // El borde del `>=`: con cero turnos y el tope en uno, el primero tiene
+      // que entrar. Un `>` mal puesto dejaría la barbería sin poder agendar
+      // nada, y un `>=` sobre la cuenta equivocada también.
+      await prisma.barberia.update({ where: { id: ids.barberia }, data: { maxTurnosFuturos: 1 } });
+
+      expect(
+        (await confirmar({ propuesta: propuestaDe({ inicio: enFunes(MARTES, '14:00') }) }))
+          .resultado,
+      ).toBe('ok');
+    },
+  );
 });
 
 describe('el recorrido completo crea el turno y sus bloques (RF-3.2)', () => {

@@ -1470,15 +1470,75 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       migración, sin código de resultado nuevo y sin tocar ningún ejecutor: esta tarea es toda del
       compositor.
 
-- [ ] **A22. El tope de turnos futuros, a la base.** Hoy nada frena a alguien que reserve diez.
+- [x] **A22. El tope de turnos futuros, a la base.** Hoy nada frena a alguien que reserve diez.
       **Y desde A21 hay una segunda razón, medida:** el molde plural de `TURNO_ACTIVO` escribe un
       renglón por turno, así que con **cinco** pasa el techo de la redacción (387 contra 350) y se
       vuelve ilegal por lo que dice el docblock de R20. Con cuatro entra, con 317. Los dos números
       están fijados con un test en `linea.test.ts`, así que el tope elegido acá tiene que mirarlos.
       *Cubre:* la primera duda abierta de RF-7 y **RNF-3**: va a `Barberia`, **nunca hardcodeado**,
       como los otros doce límites del piloto.
-      *Hecho cuando:* el tope está en la base con su migración, el valor del piloto está en
-      `docs/datos-barberia.md`, y pasado el tope el cliente recibe un mensaje y no un error.
+      *Hecho cuando:* el tope está en la base con su migración ✔, el valor del piloto está en
+      `docs/datos-barberia.md` ✔, y pasado el tope el cliente recibe un mensaje y no un error ✔.
+
+      **El número es 3, y es la decisión de la tarea.** Sale de dos cosas que se cruzan y ninguna es
+      arbitraria: un cliente con tres cortes por delante ya es raro, y **arriba de cuatro el molde que
+      los nombra pasa el techo** —el número que A21 dejó medido—. Tres deja el molde cómodo y la regla
+      plausible. **Falta confirmarlo con el barbero**: quedó como **Q9** en `preguntas-barbero.md`, y
+      lo que hay que preguntarle no es el número sino si le molesta que alguien le ocupe tres lugares
+      de la agenda a la vez. Cambiarlo es una fila en la base, no código.
+
+      **Va a `Barberia.maxTurnosFuturos`** (RNF-3, principio 5), con migración y con el porqué escrito
+      en el comentario del schema: un `@default(3)` pelado se sube a 5 un martes sin que nadie se
+      entere de que eso rompe una propiedad de otro archivo. Hay un test de `schema.test.ts` que
+      exige que ese comentario siga ahí.
+
+      **El aviso y el candado son dos, y están en dos lugares distintos.** El aviso vive en
+      `preparar_turno`, que es donde al cliente le sirve —no tiene sentido hacerlo elegir un horario
+      para después negarle el turno—, y **va primero de todo, antes que la grilla**: al que ya no
+      puede sacar otro, decirle *"ese horario no lo tengo"* lo manda a elegir una hora para negarle el
+      turno igual, que son dos mensajes para un solo "no". El candado está en `confirmar_turno`, que
+      es el único lugar del sistema que agenda, y hace falta por lo mismo que la revalidación de la
+      grilla de T37: entre el resumen y el sí puede entrar otro turno por otro camino —un botón, otra
+      conversación, el barbero cargándolo a mano—. **Sin el segundo, el tope sería un cartel.**
+
+      **Y la propuesta no se olvida cuando el tope frena en `confirmar_turno`**, que es lo que
+      distingue a este "no" de los otros de ese ejecutor. Cuando el horario venció o se lo ganaron,
+      guardarla sería prometer algo que no está; acá el horario sigue libre y lo que falta es lugar,
+      así que si cancela uno el sí que ya dio sigue sirviendo y no tiene que volver a elegir la hora.
+
+      **La lectura de los turnos del cliente subió y no se duplicó.** Vivía abajo de `preparar_turno`,
+      con la propuesta ya decidida, porque lo único que la necesitaba era el resumen; el tope la
+      necesita antes de proponer nada. Es la misma consulta, salió a una función —
+      `turnosFuturosDelCliente`— que ahora usan los dos ejecutores, y con eso la conversión a hora
+      local quedó en un solo lugar: un `aLocal` de más o de menos no se ve en los tipos y sale por el
+      lado del cliente. Lo que se paga es que esa consulta ahora también corre en los caminos que no
+      terminan en resumen, y es barato: son los del error.
+
+      **El código nuevo es `TOPE_DE_TURNOS`** y lleva los turnos y el tope. Es un *"no"*, y ninguno se
+      va solo (T46b): dice por qué no —con el número, que sale de la base—, cuáles tiene con día y
+      hora (RF-7.3) y qué puede hacer. Sin la tercera parte el mensaje es una pared.
+
+      **Y el molde se acortó por una medición, no por gusto.** La primera redacción medía **241**
+      caracteres con el tope del piloto y rompía la holgura de 1,5 sobre el techo que fija R20 —241 ×
+      1,5 = 361 contra 350—. Quedó en **181**. De paso, el fixture de la tabla de población pasó a
+      llevar **tres turnos con el tope en tres**, que es el caso del piloto: con dos, el test medía un
+      molde que nadie iba a ver y la propiedad quedaba sin verificar de verdad.
+
+      Las cuentas subieron con el código nuevo: **20 valores de resultado, 19 códigos con nombre, 29
+      salidas y 16 que mira el guardia**, con la misma tasa de un falso positivo.
+
+      **20 tests nuevos** (2 del esquema, 7 del aviso, 6 del candado, 4 del molde, y la fila nueva en
+      las dos tablas de población), más el `beforeEach` de los dos ejecutores, que ahora devuelve el
+      tope a su valor: los tests lo bajan a 1 para probar que sale de la base, y sin eso ese 1 se lo
+      lleva puesto todo lo que corra después —el mismo defecto que A2 descubrió con
+      `horariosOfrecidos`—.
+      **Mutantes:** el `>=` convertido en `>` mata 4; el candado de `confirmar_turno` apagado, 4; el
+      tope cableado en el código, 3; el *"no"* sin salida, 1; y la propuesta olvidada al frenar, 1.
+      Ninguno sobrevivió.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **82 pasados** (+2, de 80) y `npm test` **3.291
+      pasados en 85 archivos** (+20, de 3.271) · typecheck, lint, build y format:check, los cuatro
+      limpios. Con migración: `20261225090147_barberia_tope_de_turnos_futuros`.
 
 - [ ] **A23. Dos turnos que se solapan.** `BloqueOcupado` ya lo impide; falta el mensaje.
       *Cubre:* la tercera duda abierta de RF-7.
