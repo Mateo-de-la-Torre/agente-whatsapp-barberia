@@ -1726,11 +1726,100 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
 
 ## Fase 4 — Cierre
 
-- [ ] **A25. El recorrido del anexo, repetido entero.** Las cuatro confirmaciones del 2026-11-19, el
-      recorrido del 21 y el del 24, corridos de punta a punta.
+- [x] **A25. El recorrido del anexo, repetido entero.** *(2026-12-25)* Los tres recorridos medidos
+      —el del **2026-11-19**, el del **21** y el del **24**— vueltos a correr con los mismos
+      argumentos, en `tests/agent/executors/anexo.test.ts`. **No hizo falta tocar una línea de
+      `src/`:** los tres criterios del *Hecho cuando* ya se cumplían, y lo que faltaba era medirlos.
       *Cubre:* los criterios de finalización que se verifican sin gente.
       *Hecho cuando:* ningún recorrido vuelve a pedir cuatro confirmaciones, ninguna hora inexistente
       se contesta con una pregunta sobre el turno vigente, y el saludo llega con los servicios.
+
+      **Por qué un archivo nuevo y no tests más en los nueve que ya existen.** Cada requisito tiene
+      sus tests en la tarea que lo escribió y los 3.321 pasaban; lo que ninguno contestaba es la
+      pregunta del criterio, que no es sobre una rama sino sobre un **recorrido**: cuántas veces le
+      preguntamos al cliente algo antes de que su turno se mueva. Es el mismo motivo que levantó
+      `mudanza.test.ts` el 2026-11-14 —los cuatro pasos salían bien por separado y lo que se rompía
+      era la cadena—, y la diferencia con aquel archivo es por dónde entran los pasos: allá por los
+      ejecutores, porque lo que se prueba es la mudanza; **acá por el despachador**, que es el que
+      usa el ciclo. Con él viajan el `turnoDelQueHablamos` que decide cuál se cancela (A19, A20), la
+      mitad del cambio que se cierra al cancelar (A24) y el historial que evita el *"Te decía:"*
+      (T52m). Un recorrido medido contra ejecutores sueltos no es el recorrido.
+
+      **La grilla del fixture es la del piloto, literal de `datos-barberia.md`**, con los tres
+      servicios del Anexo 3 y sus precios —dos de $17.000 y el de $19.000—. No es prolijidad: las dos
+      horas que los recorridos piden y no existen son las **17:00 de un martes** y las **20:00 de un
+      viernes**, y las dos salen de asimetrías reales de esa grilla —el bloque de 40 minutos arranca
+      a las 09:20, y el corte + barba termina un bloque antes a la tarde por preferencia del
+      barbero—. Con una grilla inventada el recorrido no mide nada.
+
+      **La medición, que es para lo que existe la tarea.** La unidad es *"un mensaje que no deja
+      avanzar hasta que el cliente conteste"*, deducida del mensaje y no anotada a mano —un test que
+      contara su propia contabilidad no mediría nada—: los **botones**, que salen exactamente donde
+      hay una decisión que tomar; el **aviso que abre la conversación**, que sale sin botones a
+      propósito (RF-1.2.1) y pregunta igual; y el **`CANCELADO` que ofrece el turno nuevo**, que el
+      builder dio por bueno pero cuesta una respuesta. Los cuatro renglones de la tabla del `22:07`
+      caen en los tres.
+
+      | Recorrido | Confirmaciones entonces | Hoy | Mensajes del cliente |
+      | :-- | --: | --: | :-- |
+      | 2026-11-19, el cambio de día | **4** | **2** | 6 → 5 |
+      | 2026-11-21, con la hora imposible | 4 *(y uno de más: "y tengo turno?")* | **3** | — |
+
+      Las dos que quedan en el primero **no son las que el builder señaló**: el resumen es RF-2.3 —la
+      única pantalla donde ve día, hora, precio y política juntos— y el aviso es RF-2.2 —el cargo, acá
+      cero, que no se cancela sin mostrar—. La que se fue es la primera, el `YA_TIENE_TURNO` del
+      `22:07:08` que preguntaba *"¿lo querés cambiar por este?"*: RF-7.2 le sacó el freno y hoy ese
+      mismo pedido devuelve el resumen, con la lista de los turnos que tiene (RF-7.3). Y la tercera
+      —el `CANCELADO` ofreciendo el de mañana— ya no hace falta, porque el turno nuevo se toma
+      **antes** de soltar el viejo.
+
+      **Lo que todavía no alcanza, medido y con su renglón de test.** El primer criterio de
+      finalización pide que un cambio sin penalidad se complete con **dos** mensajes del cliente: el
+      pedido y la confirmación final. Se cumple para la mitad que **toma** el turno nuevo —*"dale"* y
+      *"Confirmar"*— y **no** para la que **suelta** el viejo, que cuesta otros dos. La causa es la
+      que A24 dejó escrita: el cambio común no pisa ningún turno, así que no hay de dónde saber que
+      el pedido era un cambio y la mudanza se queda sin quien la escriba. El test lo fija en dos
+      renglones —las dos mitades, de a dos mensajes— para que el día que se resuelva **falle acá**,
+      que es lo que tiene que pasar.
+
+      **Y la pregunta que A24 le dejó a esta tarea, contestada con la medición delante.** Era: cuál
+      sería la prueba de *"ya aceptó el cambio"* en un cambio sin pisada. El recorrido del 19 deja
+      una candidata a la vista: el cliente **tocó "Cambiar el horario"** en el aviso, que es un botón
+      que el sistema mismo le ofreció, sobre un turno que el sistema nombró y con el cargo ya
+      mostrado. **No se implementa acá, y a propósito**: sería un productor nuevo de mudanzas y
+      ninguna línea de la spec lo define, así que escribirlo sería inventar una política (principio
+      3). Queda anotado como lo que es —una duda abierta con una respuesta plausible— y no como un
+      pendiente disfrazado. Hay además un detalle que habría que resolver antes: `shortcuts.ts` **no
+      resuelve `mover`** —el toque cae al modelo, por la decisión del 2026-11-04 de que un botón
+      viejo no cancele solo—, así que el dato tendría que entrar por otro lado que el atajo.
+
+      **Dos expectativas mías que la corrida corrigió**, y las dos quedaron escritas en el test con su
+      motivo. (1) El aviso del `22:03` **sale sin botones**, y está bien: ese era el primer mensaje
+      de la conversación y los botones nunca la abren (RF-1.2.1), así que el texto y los hechos
+      —`sePuedeMover`— son lo único que tiene. Los botones se miden en el aviso que llega en el
+      medio, que es el del paso (4). (2) A las 17:00 de un martes la hora de al lado es **16:40 y no
+      17:20**: están a veinte minutos las dos y el empate lo gana la más temprana
+      (`horarioAlQueApuntaba`).
+
+      **Seis mutantes, seis muertos**, cada uno aplicado con `mutar.py`, corrido y restituido
+      —verificado con `git status`, que al final mostraba solo el archivo nuevo—: meter
+      `registrar_nombre` en `SIN_CATALOGO` (el saludo pierde los servicios); ignorar el horario que el
+      cliente nombró al cancelar (**cancela el turno que quería conservar**, que es el peor de todos);
+      devolver la grilla en vez de la hora pedida (el síntoma exacto del anexo); darle botones al aviso
+      que abre la conversación; sacar los `turnos` del resumen; y dar por aceptado el cambio siempre
+      (desaparece la confirmación de la cancelación, y con ella un renglón de la cuenta).
+
+      **Las puertas:** `npx vitest run tests/prisma/schema.test.ts` → **82**; `npm test` → **3.328 en
+      86 archivos** (eran 3.321 en 85), y las otras cuatro limpias. **Cero tokens**: los tres
+      recorridos son deterministas y el único que gasta es el corpus de A7.
+
+      **De los doce criterios de finalización, los diez que no necesitan gente están cubiertos**:
+      cuatro acá (las confirmaciones, la hora puntual, la hora inexistente y el saludo), dos acá
+      también por el camino (el segundo turno con la lista de los suyos, y cancelar sin un id del
+      modelo), el de las 30 redacciones del aviso en A7 (`src/eval/casos-no-voy-a-poder.ts`), el del
+      cambio **con** penalidad en A12, el del arrepentido en A13 y `mudanza.test.ts`, y el de no tener
+      que preguntar por el turno preparado acá. El primero —los dos mensajes— es el único que queda
+      corto, y está dicho arriba. Los dos que faltan son **A26** y **A27**, y los dos son con gente.
 
 - [ ] **A26. El recorrido cronometrado con una persona ajena al desarrollo** (§10.1, era T53 de la
       001).
