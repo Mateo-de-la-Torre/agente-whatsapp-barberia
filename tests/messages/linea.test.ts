@@ -473,7 +473,7 @@ describe('la invariante: nada que se toque o que afirme una escritura va al mode
   });
 });
 
-/** Los veinte valores que `resultado` puede tomar, leídos del tipo. */
+/** Los veintiún valores que `resultado` puede tomar, leídos del tipo. */
 type CodigoDeResultado = SalidaDeUnEjecutor['resultado'];
 
 const HORARIOS = [LAS_ONCE, { ...LAS_ONCE, hora: '11:40' }];
@@ -523,6 +523,11 @@ const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
     },
   ],
   SLOT_OCUPADO: [{ resultado: 'SLOT_OCUPADO', servicio: CORTE, horarios: HORARIOS }],
+  // El mismo horario ocupado, pero por un turno **suyo** (A23): es otro mensaje
+  // porque es otra causa, y el molde lo nombra.
+  SE_PISA_CON_EL_SUYO: [
+    { resultado: 'SE_PISA_CON_EL_SUYO', turno: TURNO, servicio: CORTE, horarios: HORARIOS },
+  ],
   SIN_PROPUESTA: [{ resultado: 'SIN_PROPUESTA' }],
   YA_CONFIRMADO: [{ resultado: 'YA_CONFIRMADO', turno: TURNO }],
   PROPUESTA_VENCIDA: [{ resultado: 'PROPUESTA_VENCIDA', servicio: CORTE, horarios: HORARIOS }],
@@ -551,12 +556,12 @@ const LAS_SALIDAS: Record<CodigoDeResultado, SalidaDeUnEjecutor[]> = {
 };
 
 /**
- * Las veintinueve salidas con su nombre, **derivado** del código y no escrito a
+ * Las treinta salidas con su nombre, **derivado** del código y no escrito a
  * mano: una lista de nombres al lado de la de salidas es otra lista que
  * envejece.
  *
  * Está en el módulo y no adentro de un describe porque la recorren **dos**: el
- * de los diecisiete códigos (R14) y el del prefijo de la repetición (R15), que
+ * de los veintiún códigos (R14) y el del prefijo de la repetición (R15), que
  * necesita las salidas y no los mensajes ya compuestos —compone cada una dos
  * veces, con otro contexto—.
  */
@@ -569,7 +574,7 @@ const CON_NOMBRE: Array<[string, SalidaDeUnEjecutor]> = Object.entries(LAS_SALID
 );
 
 /**
- * **Los diecisiete códigos, clasificados por la función y no por una lista
+ * **Los veintiún códigos, clasificados por la función y no por una lista
  * escrita acá** (RF-2.2, D4). Es el patrón de C24: se verifica, no se promete.
  *
  * **El candado es el tipo, y es lo que vuelve esto una verificación y no una
@@ -592,7 +597,7 @@ const CON_NOMBRE: Array<[string, SalidaDeUnEjecutor]> = Object.entries(LAS_SALID
  * exige que caigan exactamente los siete que tienen forma o escritura. Sin ese
  * test, el de arriba podría estar verde por vacío.
  */
-describe('los diecinueve códigos (RF-2.2, D4)', () => {
+describe('los veintiún códigos (RF-2.2, D4)', () => {
   const TODOS: Array<[string, MensajeClasificable]> = CON_NOMBRE.map(([nombre, salida]) => [
     nombre,
     mensaje(salida),
@@ -621,13 +626,13 @@ describe('los diecinueve códigos (RF-2.2, D4)', () => {
   const DEL_MOLDE = TODOS.filter(([, compuesto]) => esDeterminista(compuesto)).map(([n]) => n);
   const DEL_MODELO = TODOS.filter(([, compuesto]) => !esDeterminista(compuesto)).map(([n]) => n);
 
-  it('están los diecinueve valores de `resultado`, y ninguno sin salida', () => {
+  it('están los veintiún valores de `resultado`, y ninguno sin salida', () => {
     const codigos = Object.keys(LAS_SALIDAS);
 
-    // Diecinueve con nombre más `ok`. El número va con el literal **y** con la
+    // Veinte con nombre más `ok`. El número va con el literal **y** con la
     // cuenta, porque comparar la cuenta contra sí misma pasa con cualquier valor.
-    expect(codigos).toHaveLength(20);
-    expect(codigos.filter((codigo) => codigo !== 'ok')).toHaveLength(19);
+    expect(codigos).toHaveLength(21);
+    expect(codigos.filter((codigo) => codigo !== 'ok')).toHaveLength(20);
 
     // El `Record` exige la clave; que la lista no esté vacía lo exige esto.
     for (const [codigo, salidas] of Object.entries(LAS_SALIDAS)) {
@@ -635,8 +640,8 @@ describe('los diecinueve códigos (RF-2.2, D4)', () => {
     }
   });
 
-  it('las veintinueve salidas componen un mensaje de verdad', () => {
-    expect(TODOS).toHaveLength(29);
+  it('las treinta salidas componen un mensaje de verdad', () => {
+    expect(TODOS).toHaveLength(30);
 
     for (const [nombre, compuesto] of TODOS) {
       expect(compuesto.resultado, `${nombre} compuso un mensaje vacío`).not.toBe('');
@@ -648,7 +653,7 @@ describe('los diecinueve códigos (RF-2.2, D4)', () => {
     }
   });
 
-  // La invariante de RF-2.2, sobre los diecisiete códigos y no sobre una muestra.
+  // La invariante de RF-2.2, sobre los veintiún códigos y no sobre una muestra.
   it('ninguno con botones, lista, contacto o escrituraConfirmada cae del lado del modelo', () => {
     expect(losQueCaenMal(TODOS, esDeterminista)).toEqual([]);
   });
@@ -710,6 +715,7 @@ describe('los diecinueve códigos (RF-2.2, D4)', () => {
       'SLOT_NO_VALIDO #1',
       'SLOT_NO_VALIDO #2',
       'SLOT_OCUPADO',
+      'SE_PISA_CON_EL_SUYO',
       'YA_CONFIRMADO',
       'PROPUESTA_VENCIDA',
       'TURNO_ACTIVO',
@@ -718,7 +724,7 @@ describe('los diecinueve códigos (RF-2.2, D4)', () => {
       'AVISO_DE_CANCELACION #1',
       'AVISO_DE_CANCELACION #2',
     ]);
-    expect(DEL_MOLDE.length + DEL_MODELO.length).toBe(29);
+    expect(DEL_MOLDE.length + DEL_MODELO.length).toBe(30);
   });
 
   // `CANCELADO` es el caso que obliga a que la línea pregunte y no consulte una
@@ -748,7 +754,7 @@ describe('los diecinueve códigos (RF-2.2, D4)', () => {
   });
 
   /**
-   * El código veinte, que es D4 entero.
+   * El código veintiuno, que es D4 entero.
    *
    * Un código que no existe en ningún ejecutor y que lleva botones queda del
    * lado determinista **sin que nadie lo anote en ninguna parte**, porque la
@@ -756,7 +762,7 @@ describe('los diecinueve códigos (RF-2.2, D4)', () => {
    * modelo hasta que alguien se acordara de agregarlo, que es el bug que esta
    * decisión evita.
    */
-  it('un código veinte con botones queda del lado determinista sin que nadie lo anote', () => {
+  it('un código veintiuno con botones queda del lado determinista sin que nadie lo anote', () => {
     const inventado: MensajeClasificable = {
       resultado: 'TURNO_MOVIDO',
       botones: [{ id: 'confirmar', titulo: 'Confirmar' }],
@@ -794,7 +800,7 @@ describe('los diecinueve códigos (RF-2.2, D4)', () => {
  *
  * **Lo que este describe contesta es la duda abierta de la spec** —*"¿se borran
  * o se quedan?"*— y la contesta con el dato: se compone cada una de las
- * veintisiete salidas **dos veces**, la segunda con lo primero ya leído, y se
+ * treinta salidas **dos veces**, la segunda con lo primero ya leído, y se
  * cuenta de qué lado de la línea caen las que se prefijan.
  *
  * **Y `sinRepetir` no se condiciona a la línea, que es la decisión fina de esta
@@ -807,7 +813,7 @@ describe('los diecinueve códigos (RF-2.2, D4)', () => {
  */
 /**
  * El techo de caracteres de la redacción (R20), medido **acá** porque es acá
- * donde están los veintinueve moldes.
+ * donde están los treinta moldes.
  *
  * **La propiedad: ningún molde de hoy pasa el techo.** Si uno lo pasara, el
  * código estaría escribiendo algo que a la redacción le estaría prohibido
@@ -844,7 +850,7 @@ describe('el techo de la redacción contra los moldes de hoy (R20)', () => {
 /**
  * **El molde que crece con los datos** (RF-7.3, A21).
  *
- * El de arriba mide los veintinueve moldes con **un** turno cada uno, que es lo
+ * El de arriba mide los treinta moldes con **un** turno cada uno, que es lo
  * que la tabla de población trae. `TURNO_ACTIVO` dejó de ser de largo fijo en
  * A21: con varios turnos escribe un renglón por turno, así que es el primer
  * molde cuyo largo depende de **cuántos datos** hay y no sólo del texto. La
@@ -991,17 +997,17 @@ describe('el prefijo de la repetición, detrás de la línea (RF-5.3)', () => {
   ).map(([nombre]) => nombre);
 
   // `componer` es pura, así que el mismo contexto compone el mismo texto: los
-  // veintinueve se repiten letra por letra y el prefijo les aplica a todos. Es
+  // treinta se repiten letra por letra y el prefijo les aplica a todos. Es
   // lo que ya decía la cura de T52m —*"también tapa los textos con datos
-  // adentro"*— ahora medido sobre los dieciocho códigos.
-  it('los veintiocho moldes se repiten letra por letra, así que el prefijo les aplica a todos', () => {
-    expect(SE_PREFIJAN).toHaveLength(29);
+  // adentro"*— ahora medido sobre los veintiún códigos.
+  it('los treinta moldes se repiten letra por letra, así que el prefijo les aplica a todos', () => {
+    expect(SE_PREFIJAN).toHaveLength(30);
   });
 
   /**
    * **La duda abierta, contestada: `sinRepetir` se queda.**
    *
-   * Del lado determinista el prefijo aparece en **quince** de los veintiocho,
+   * Del lado determinista el prefijo aparece en **quince** de los treinta,
    * así que no es código muerto y no se borra. La spec lo dejaba atado a este
    * dato: *"si del lado determinista tampoco aparecen nunca, el código se va"*.
    *
@@ -1035,9 +1041,9 @@ describe('el prefijo de la repetición, detrás de la línea (RF-5.3)', () => {
    * La segunda vuelta recibe **los hechos** (R19) y devuelve un borrador que
    * reemplaza `texto` entero (R20). Si el prefijo viajara en los hechos, el
    * modelo podría copiarlo de ahí y el *"Te decía:"* saldría sobre un texto que
-   * nadie repitió. No viaja, y esto lo fija sobre las veintisiete.
+   * nadie repitió. No viaja, y esto lo fija sobre las treinta.
    */
-  it('no viaja en los hechos de ninguna de las veintisiete', () => {
+  it('no viaja en los hechos de ninguna de las treinta', () => {
     for (const [nombre, salida] of CON_NOMBRE) {
       const compuesto = repetido(salida);
 

@@ -1029,6 +1029,151 @@ describe('el tope de turnos futuros (RF-7, A22)', () => {
   });
 });
 
+/**
+ * **Dos turnos que se solapan** (RF-7, A23).
+ *
+ * La tercera duda abierta de RF-7, y la agenda ya la tenía contestada por el
+ * lado que importa: `BloqueOcupado` tiene su índice único por barbería y
+ * horario, así que dos turnos en el mismo bloque **no se pueden escribir**. Lo
+ * que faltaba era el mensaje. Hasta acá el cliente que pedía la hora de su
+ * propio turno leía *"justo me lo ganaron"*, que es falso dos veces: no se lo
+ * ganó nadie, y lo que ocupa esa hora es suyo.
+ *
+ * **El caso nació con A18.** Mientras tener un turno frenaba el segundo, pedir
+ * la hora del propio no llegaba nunca hasta esta rama: contestaba el freno.
+ * Desde que el freno se fue, llega.
+ *
+ * **Quién ocupa el bloque lo contesta `BloqueOcupado.turnoId`, y no una cuenta
+ * de duraciones.** Es la misma fila que hizo decir "ocupado", así que las dos
+ * respuestas no se pueden contradecir. Con `duracionMin` habría que suponer que
+ * los bloques de un servicio son `ceil(duración / bloque)`, y el barbero puede
+ * declarar dos bloques para cuarenta minutos.
+ */
+describe('dos turnos que se solapan (RF-7, A23)', () => {
+  /** Un turno suyo de verdad: la fila y los bloques que ocupa en la agenda. */
+  async function darleUnTurno(hora: string, sobre: { de?: string; bloques?: number } = {}) {
+    const inicio = new Date(enFunes(MARTES, hora));
+    const turno = await prisma.turno.create({
+      data: {
+        barberiaId: ids.barberia,
+        clienteId: sobre.de ?? ids.cliente,
+        servicioId: ids.corte,
+        inicio,
+        fin: new Date(inicio.getTime() + 40 * 60 * 1000),
+        precio: PRECIO_CORTE,
+      },
+    });
+
+    await prisma.bloqueOcupado.createMany({
+      data: Array.from({ length: sobre.bloques ?? 1 }, (_, k) => ({
+        barberiaId: ids.barberia,
+        inicio: new Date(inicio.getTime() + k * 40 * 60 * 1000),
+        turnoId: turno.id,
+      })),
+    });
+
+    return turno;
+  }
+
+  prueba('pedir la hora del turno que ya tiene no es "me lo ganaron"', async () => {
+    await darleUnTurno('14:00');
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('SE_PISA_CON_EL_SUYO');
+  });
+
+  prueba('y la salida dice cuál es el turno que está en el medio (RF-7.3)', async () => {
+    // Sin esto el mensaje no se puede escribir: *"se te pisa con uno que
+    // tenés"* sin decir con cuál le deja al cliente el mismo trabajo que antes.
+    await darleUnTurno('14:00');
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'SE_PISA_CON_EL_SUYO') throw new Error(salida.resultado);
+    expect(salida.turno.fecha).toBe(MARTES);
+    expect(salida.turno.hora).toBe('14:00');
+    expect(salida.turno.servicio.nombre).toBe('Corte de pelo');
+  });
+
+  prueba('ofrece alternativas igual: ningún "no" se va solo', async () => {
+    await darleUnTurno('14:00');
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'SE_PISA_CON_EL_SUYO') throw new Error(salida.resultado);
+    expect(salida.horarios.length).toBeGreaterThan(0);
+    // Y nunca la que se pisa: esa hora no está libre para nadie.
+    expect(salida.horarios.map((horario) => horario.hora)).not.toContain('14:00');
+  });
+
+  prueba('y borra la propuesta anterior, como todo camino que no propone', async () => {
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '15:20') });
+    await darleUnTurno('14:00');
+
+    await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(await propuestaGuardada()).toBeNull();
+  });
+
+  prueba('el solapamiento parcial también: alcanza con que se pise un bloque', async () => {
+    // **El caso que una comparación de horas de inicio no ve.** El turno suyo
+    // es a las 10:00 y lo que pide arranca a las 09:20: el primer bloque está
+    // libre y el segundo es el suyo (RF-2.7).
+    await darleUnTurno('10:00');
+
+    const salida = await preparar({ servicio_id: ids.tintura, inicio: enFunes(MARTES, '09:20') });
+
+    if (salida.resultado !== 'SE_PISA_CON_EL_SUYO') throw new Error(salida.resultado);
+    expect(salida.turno.hora).toBe('10:00');
+  });
+
+  prueba('con varios turnos nombra el que se pisa, no el primero que tiene', async () => {
+    // **El turno que está en el medio y no uno cualquiera suyo.** Con el tope
+    // en tres puede tener dos por delante, así que *"se te pisa con un turno
+    // que tenés"* tiene que señalar el de esa hora: nombrar el más próximo le
+    // haría cancelar el que no era.
+    await darleUnTurno('09:20');
+    await darleUnTurno('14:00');
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    if (salida.resultado !== 'SE_PISA_CON_EL_SUYO') throw new Error(salida.resultado);
+    expect(salida.turno.hora).toBe('14:00');
+  });
+
+  prueba('el turno de otro cliente sigue siendo ocupado y no suyo', async () => {
+    // El aislamiento de siempre: quién ocupa esa hora no es asunto suyo, y
+    // decirle que es su turno sería contarle que otro tiene uno.
+    await darleUnTurno('14:00', { de: ids.conocido });
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+  });
+
+  prueba('la ocupación externa también sigue siendo ocupado', async () => {
+    // Fresha o el propio barbero, que entran sin `turnoId` (spec 003): ahí sí
+    // *"justo me lo ganaron"* es la verdad.
+    await ocupar([enFunes(MARTES, '14:00')]);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+  });
+
+  prueba('tener turnos no alcanza: lo que decide es cuál ocupa ese bloque', async () => {
+    // El que tiene un turno a las 09:20 y pide las 14:00, que se las ganó
+    // alguien de afuera, lee lo mismo que cualquiera.
+    await darleUnTurno('09:20');
+    await ocupar([enFunes(MARTES, '14:00')]);
+
+    const salida = await preparar({ servicio_id: ids.corte, inicio: enFunes(MARTES, '14:00') });
+
+    expect(salida.resultado).toBe('SLOT_OCUPADO');
+  });
+});
+
 describe('el que se arrepiente del cambio (RF-2.6, A13)', () => {
   /** El cambio que el cliente ya aceptó: soltó el martes a las 14:00. */
   function elCambioAceptado(sobre: Partial<MudanzaPendiente> = {}): MudanzaPendiente {

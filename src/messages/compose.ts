@@ -451,8 +451,8 @@ function abreLaConversacion(contexto: ContextoDelTexto): boolean {
  * **Condicionarlo a `esDeterminista` sería peor, y se midió antes de decidirlo.**
  * Reabriría T52m justo en el camino de fallo: dos ciclos seguidos con la
  * redacción caída vuelven a mandar el mismo molde, y el cliente vuelve a leer
- * el mismo texto dos veces. De las veintinueve salidas que `linea.test.ts`
- * recorre, **las veintinueve** se repiten letra por letra y **trece** son del
+ * el mismo texto dos veces. De las treinta salidas que `linea.test.ts`
+ * recorre, **las treinta** se repiten letra por letra y **trece** son del
  * lado del molde, así que esta función no es código muerto: entre ellas está
  * `SIN_TURNO`, que es el caso del 2026-11-19 que la creó.
  *
@@ -460,7 +460,7 @@ function abreLaConversacion(contexto: ContextoDelTexto): boolean {
  * modelo** es dónde vive: en `texto` y en ningún otro campo. La segunda vuelta
  * recibe **los hechos** y devuelve un borrador que reemplaza `texto` entero, así
  * que el prefijo se va con él sin que nadie tenga que acordarse de sacarlo. Hay
- * un test que lo fija sobre las veintinueve.
+ * un test que lo fija sobre las treinta.
  *
  * **Lo que sí queda abierto, dicho acá porque es donde se va a buscar.** El
  * texto prefijado sí llega al modelo, pero por el **historial** y no por los
@@ -659,6 +659,27 @@ function aTexto(salida: SalidaDeUnEjecutor, contexto: ContextoDelTexto): string 
         : 'Justo me lo ganaron.';
 
     return `${aviso} ${conLoQueHay(salida.horarios, contexto)}`;
+  }
+
+  if (salida.resultado === 'SE_PISA_CON_EL_SUYO') {
+    // **El horario que ocupa un turno suyo** (RF-7, A23). Es el mismo `OCUPADO`
+    // del molde de arriba, y por eso hasta acá era el mismo mensaje; lo que lo
+    // parte en dos es que *"justo me lo ganaron"*, dicho sobre el propio turno
+    // del cliente, es falso dos veces: no se lo ganó nadie y el que está a esa
+    // hora es él.
+    //
+    // **Nombra cuál**, con día y hora (RF-7.3), porque es lo único con lo que
+    // el cliente puede resolverlo —cancelar ése, moverlo, o pedir otra hora—.
+    // Y el día y la hora son los **del turno** y no los que pidió: cuando lo
+    // que se pisa es el segundo bloque, el turno empieza más tarde que lo que
+    // escribió, y decirle su propia hora le contestaría otra cosa.
+    const { turno } = salida;
+
+    return (
+      `Ese horario se te pisa con un turno que ya tenés: ${turno.servicio.nombre} ` +
+      `${diaEnPalabras(turno.fecha, contexto)} a las ${turno.hora}. ` +
+      conLoQueHay(salida.horarios, contexto)
+    );
   }
 
   if (salida.resultado === 'SIN_PROPUESTA') {

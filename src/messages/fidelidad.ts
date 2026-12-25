@@ -44,7 +44,7 @@ import type { DatosDeLaLlamada } from './datos-de-la-salida';
  * la lista blanca con ese único propósito. Sin leer el porcentaje, el aviso de
  * cancelación —el mensaje que D9 dejó sin término de la línea, y que la 002 va a
  * mandar **sin botones**— tendría el monto cuidado y el porcentaje libre.
- * Medido sobre los veintinueve mensajes de R14, leerlo no cuesta nada del lado
+ * Medido sobre los treinta mensajes de R14, leerlo no cuesta nada del lado
  * que el guardia mira: rechaza dos moldes más, la propuesta y el turno
  * confirmado, y los dos son **deterministas** (ver `linea.ts`).
  *

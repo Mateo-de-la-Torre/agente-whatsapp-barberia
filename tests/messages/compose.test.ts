@@ -643,6 +643,73 @@ describe('el tope de turnos alcanzado (RF-7, A22)', () => {
 });
 
 /**
+ * **El horario que se pisa con el suyo** (RF-7, A23).
+ *
+ * La tercera duda abierta de RF-7 era un mensaje y nada más: que dos turnos no
+ * se solapen ya lo garantiza el índice único de `BloqueOcupado`. Lo que el
+ * cliente leía hasta acá era *"justo me lo ganaron"*, y para su propio turno eso
+ * es falso dos veces —no se lo ganó nadie, y el que ocupa esa hora es él—, así
+ * que lo dejaba sin lo único que necesita para resolverlo: cuál de sus turnos
+ * está en el medio.
+ */
+describe('el horario que se pisa con su propio turno (RF-7, A23)', () => {
+  function pisando(turno: unknown, horarios: unknown[] = HORARIOS): string {
+    return texto({
+      resultado: 'SE_PISA_CON_EL_SUYO',
+      turno,
+      servicio: CORTE,
+      horarios,
+    } as SalidaDeUnEjecutor);
+  }
+
+  it('nombra el turno que ya tiene, con día y hora (RF-7.3)', () => {
+    expect(pisando(TURNO_ACTIVO)).toContain('Corte de pelo mañana a las 14:00');
+  });
+
+  it('no dice que se lo ganó otro, porque el que lo tiene es él', () => {
+    // El texto genérico de ocupado, que es justo lo que esta tarea vino a sacar
+    // de este camino.
+    expect(pisando(TURNO_ACTIVO)).not.toMatch(/ganaron|agarró/i);
+  });
+
+  it('y ofrece lo que hay cerca: ningún "no" se va solo', () => {
+    expect(pisando(TURNO_ACTIVO)).toContain('14:40');
+  });
+
+  it('no dice que agendó ni que canceló nada, porque no tocó nada', () => {
+    const t = pisando(TURNO_ACTIVO).toLowerCase();
+
+    expect(t).not.toContain('listo');
+    expect(t).not.toContain('cancelé');
+  });
+
+  it('los hechos llevan ese turno, que es desde donde se redacta', () => {
+    // Cae del lado del modelo —no hay botones ni escritura afirmada—, así que
+    // el turno que no viaje en los hechos es uno que la redacción no puede
+    // nombrar (RF-7.3).
+    const mensaje = componer(
+      {
+        resultado: 'SE_PISA_CON_EL_SUYO',
+        turno: TURNO_ACTIVO,
+        servicio: CORTE,
+        horarios: HORARIOS,
+      } as SalidaDeUnEjecutor,
+      CONTEXTO,
+    );
+
+    expect(mensaje.datos?.turno?.hora).toBe('14:00');
+    expect(mensaje.datos?.escrituraConfirmada).toBe(false);
+  });
+
+  it('y sin nada cerca igual explica por qué, y deja la puerta abierta', () => {
+    const t = pisando(TURNO_ACTIVO, []);
+
+    expect(t).toContain('Corte de pelo mañana a las 14:00');
+    expect(t).toMatch(/no me queda nada cerca/i);
+  });
+});
+
+/**
  * La pregunta de cuál cancelar (RF-7.4, A20).
  *
  * Es el mensaje de un ejecutor que **no escribió nada** porque no podía saber

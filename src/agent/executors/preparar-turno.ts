@@ -196,6 +196,32 @@ export type SalidaPrepararTurno =
       vuelveAlViejo?: boolean;
     }
   /**
+   * **Ese horario lo ocupa un turno del propio cliente** (RF-7, A23).
+   *
+   * La tercera duda abierta de RF-7 contestada, y es la más chica de las tres:
+   * que dos turnos no se solapen ya lo garantiza el índice único de
+   * `BloqueOcupado`, así que lo único que faltaba era el mensaje. Hasta acá
+   * este caso salía por `SLOT_OCUPADO` y el cliente leía *"justo me lo
+   * ganaron"*, que sobre su propio turno es falso dos veces: no se lo ganó
+   * nadie, y el que está a esa hora es él.
+   *
+   * **Es un código aparte y no una marca sobre `SLOT_OCUPADO`** —como sí lo es
+   * `vuelveAlViejo`—, porque no es el mismo hecho contado con un detalle más:
+   * allá el horario se perdió y acá no se perdió nada. Y las dos marcas se
+   * excluyen: el horario que soltó para mudarse no lo puede estar ocupando un
+   * turno suyo.
+   *
+   * Lleva **el turno que está en el medio** con día y hora (RF-7.3) —sin eso el
+   * mensaje le deja al cliente el mismo trabajo que antes— y las alternativas
+   * de siempre, porque ningún *"no"* de este sistema se va solo.
+   */
+  | {
+      resultado: 'SE_PISA_CON_EL_SUYO';
+      turno: TurnoVigente;
+      servicio: ServicioPropuesto;
+      horarios: HorarioOfrecido[];
+    }
+  /**
    * **Ya tiene todos los turnos que puede tener** (RF-7, A22).
    *
    * Es la primera duda abierta de RF-7 contestada. Hasta A18 el límite era uno y
@@ -378,6 +404,69 @@ export async function bloquesDelCandidato(
   });
 
   return ocupados.map((bloque) => bloque.inicio);
+}
+
+/**
+ * El turno **del propio cliente** que ocupa alguno de los bloques que este
+ * candidato necesita, o `null` (RF-7, A23).
+ *
+ * No contesta si el horario se puede tomar —eso ya lo dijo `revisarInicio`—
+ * sino **quién lo tiene**, que es lo único que separa *"justo me lo ganaron"*
+ * de *"ese horario se te pisa con el tuyo"*. Los dos salen del mismo `OCUPADO`,
+ * y el primero, dicho a alguien que tiene el turno, es falso.
+ *
+ * **Lo contesta `BloqueOcupado` y no una cuenta de duraciones**, y de eso
+ * depende que las dos respuestas no se puedan contradecir: es la misma tabla,
+ * el mismo rango de bloques y la misma barbería que produjeron el veredicto.
+ * Con `servicio.duracionMin` habría que suponer que un servicio ocupa
+ * `ceil(duración / bloque)` bloques, y el barbero puede declarar dos bloques
+ * para cuarenta minutos: ahí el ejecutor diría *"no es tuyo"* sobre un bloque
+ * que sí lo es.
+ *
+ * El filtro va por la **relación** y no por `turnoId`: la ocupación externa
+ * —Fresha, el rato que el barbero se bloqueó— no tiene turno (spec 003) y queda
+ * afuera sola, y el turno de otro cliente tampoco entra, que es el aislamiento
+ * de siempre.
+ *
+ * **Corre solo en el camino del error y solo si tiene turnos.** Sin turnos no
+ * hay nada que pisar y se contesta sin preguntarle nada a la base; con turnos,
+ * es una consulta por índice en la rama que ya paga la búsqueda de
+ * alternativas.
+ *
+ * El `turnoId` se resuelve contra los turnos que el ejecutor **ya leyó** y no
+ * contra la base otra vez: lo que el mensaje necesita —día, hora y servicio—
+ * está ahí. Un bloque suyo que no esté entre ellos hoy no existe —cancelar
+ * borra los bloques y el candidato es futuro—, y si existiera, contestar `null`
+ * deja el mensaje genérico, que es lo peor que puede pasar y no una mentira.
+ */
+export async function elTurnoSuyoQuePisa(
+  db: BaseDePreparacion,
+  contexto: { barberiaId: string; clienteId: string },
+  inicio: Date,
+  datos: AgendaDelServicio,
+  suyos: TurnoVigente[],
+): Promise<TurnoVigente | null> {
+  if (suyos.length === 0) return null;
+
+  const ultimo = new Date(
+    inicio.getTime() + (datos.agenda.bloques - 1) * datos.bloqueMinutos * MINUTO_MS,
+  );
+  const pisados = await db.bloqueOcupado.findMany({
+    where: {
+      barberiaId: contexto.barberiaId,
+      inicio: { gte: inicio, lte: ultimo },
+      turno: { clienteId: contexto.clienteId },
+    },
+    select: { turnoId: true },
+    orderBy: { inicio: 'asc' },
+  });
+
+  for (const bloque of pisados) {
+    const suyo = suyos.find((turno) => turno.id === bloque.turnoId);
+    if (suyo !== undefined) return suyo;
+  }
+
+  return null;
 }
 
 /**
@@ -734,14 +823,31 @@ export async function prepararTurno(
     await olvidarPropuesta(db, contexto.conversacionId);
 
     const local = aLocal(inicio, datos.zona);
+    const horarios = await alternativasA(db, contexto, datos.servicio.id, {
+      fecha_preferida: local.fecha,
+      hora_preferida: local.hora,
+    });
+
+    // **Y quién tiene ese bloque** (RF-7, A23). La pregunta va acá abajo, con
+    // el "no" ya decidido: lo que cambia no es si el horario se puede tomar
+    // sino cuál de los dos "no" se le dice. Se pregunta **antes** que
+    // `vuelveAlViejo` porque lo que el cliente tiene le gana a lo que hizo
+    // cualquier otro: si el bloque es de un turno suyo, no se lo ganó nadie.
+    const elSuyo = await elTurnoSuyoQuePisa(db, contexto, inicio, datos, suyos);
+
+    if (elSuyo !== null) {
+      return {
+        resultado: 'SE_PISA_CON_EL_SUYO',
+        turno: elSuyo,
+        servicio: datos.servicio,
+        horarios,
+      };
+    }
 
     return {
       resultado: 'SLOT_OCUPADO',
       servicio: datos.servicio,
-      horarios: await alternativasA(db, contexto, datos.servicio.id, {
-        fecha_preferida: local.fecha,
-        hora_preferida: local.hora,
-      }),
+      horarios,
       vuelveAlViejo,
     };
   }

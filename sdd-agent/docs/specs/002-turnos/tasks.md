@@ -1540,10 +1540,75 @@ Línea base al abrir esta spec: **3.009 pasados en 84 archivos**, `tests/prisma/
       pasados en 85 archivos** (+20, de 3.271) · typecheck, lint, build y format:check, los cuatro
       limpios. Con migración: `20261225090147_barberia_tope_de_turnos_futuros`.
 
-- [ ] **A23. Dos turnos que se solapan.** `BloqueOcupado` ya lo impide; falta el mensaje.
+- [x] **A23. Dos turnos que se solapan.** `BloqueOcupado` ya lo impide; falta el mensaje.
       *Cubre:* la tercera duda abierta de RF-7.
-      *Hecho cuando:* el intento devuelve algo que el cliente entiende, y no el texto genérico de
-      ocupado.
+      *Hecho cuando:* el intento devuelve algo que el cliente entiende ✔, y no el texto genérico de
+      ocupado ✔.
+
+      **La duda era la más chica de las tres, y el enunciado ya lo decía.** Que dos turnos no se
+      solapen lo garantiza el índice único `(barberiaId, inicio)` de `BloqueOcupado`, así que acá no
+      se agregó ninguna regla: lo único que faltaba era **el mensaje**. Hasta esta tarea el cliente
+      que pedía la hora de su propio turno leía *"Justo me lo ganaron."*, que sobre su propio turno es
+      falso dos veces —no se lo ganó nadie, y el que está a esa hora es él— y encima le escondía lo
+      único con lo que podía resolverlo.
+
+      **El caso nació con A18 y no existía antes.** Mientras tener un turno frenaba el segundo, pedir
+      la hora del propio no llegaba nunca hasta la rama del ocupado: contestaba el freno. Es la
+      tercera cuenta que RF-7.2 dejó abierta —el tope fue la primera (A22) y cuál se cancela, la
+      segunda (A20 + A20b)—.
+
+      **El código nuevo es `SE_PISA_CON_EL_SUYO`**, y es un código y no una marca sobre
+      `SLOT_OCUPADO` —como sí lo es `vuelveAlViejo`—, porque no es el mismo hecho con un detalle más:
+      allá el horario **se perdió** y acá no se perdió nada. Las dos marcas, además, se excluyen: el
+      horario que soltó para mudarse no lo puede estar ocupando un turno suyo. Lleva el turno que está
+      en el medio con día y hora (RF-7.3) y las alternativas de siempre, porque ningún *"no"* se va
+      solo (T46b).
+
+      **Quién ocupa el bloque lo contesta `BloqueOcupado.turnoId`, y eso es la decisión técnica de la
+      tarea.** La alternativa era calcularlo con los turnos ya leídos y `duracionMin`, sin consultar
+      nada; se descartó porque obligaría a suponer que un servicio ocupa `ceil(duración / bloque)`
+      bloques, y el barbero puede declarar dos bloques para cuarenta minutos. Preguntarle a la misma
+      tabla, con el mismo rango y la misma barbería que produjeron el veredicto, es lo que vuelve
+      imposible que las dos respuestas se contradigan —que el ejecutor diga *"no es tuyo"* sobre un
+      bloque que sí lo es—. La consulta corre **solo en el camino del error y solo si tiene turnos**,
+      en la rama que ya paga la búsqueda de alternativas.
+
+      **El mensaje nombra el turno y no la hora que pidió**, y eso lo decidió el borde del
+      solapamiento parcial: con un servicio de dos bloques que arranca antes, lo que se pisa es el
+      **segundo**, así que el turno empieza más tarde que lo que el cliente escribió. Decirle su
+      propia hora le contestaría otra cosa.
+
+      **Lo que se midió y no se dio por sentado.** El molde mide **180** caracteres y el más largo del
+      lado del modelo sigue siendo `AVISO_DE_CANCELACION` con **199**, así que la holgura de 1,5 sobre
+      el techo de R20 no se movió. Las cuentas subieron con el código nuevo: **21 valores de
+      resultado, 20 códigos con nombre, 30 salidas y 17 que mira el guardia**, con el mismo falso
+      positivo de siempre (la tasa bajó de 1/16 a 1/17). De paso quedaron al día las cuentas en prosa
+      de las dos tablas de población, que venían una vuelta atrás desde A22.
+
+      **`confirmar_turno` no se tocó, y es a propósito.** Es la primera vez que un aviso de
+      `preparar_turno` no viene con su candado del otro lado, y el motivo es que acá no hay nada que
+      trancar: el índice único ya impide la escritura. Para que esa rama llegue al ocupado con un
+      bloque **suyo** haría falta que un turno propio apareciera entre el resumen y el sí, y el único
+      camino que escribe turnos es confirmar la propuesta —que se borra al confirmarse—. Si pasara,
+      por una carrera entre dos ciclos, la verdad no sería *"se te pisa con el tuyo"* sino *"ya lo
+      tenés confirmado"*, que es otro código y otro arreglo: queda anotado para **A24**, que es la
+      tarea de lo que RF-7 dejó mintiendo.
+
+      **16 tests nuevos** (9 del ejecutor, 6 del molde y la fila nueva en las dos tablas de
+      población), sin migración y sin tocar el esquema.
+      **Mutantes:** mirar solo el primer bloque mata 1 —el solapamiento parcial—; nombrar el primer
+      turno que tiene en vez del que se pisa, 1; el molde con el *"me lo ganaron"* de vuelta, 1;
+      buscar solo cuando tiene un turno exacto, 1; y el guardia apagado del todo, 5. **Uno sobrevivió,
+      y vale anotarlo:** cambiar el filtro por cliente de la consulta por *"cualquier turno"* no mata
+      ninguno, porque el `turnoId` se resuelve después contra los turnos del cliente y ahí el
+      aislamiento se vuelve a aplicar. Son la misma respuesta dos veces, a propósito: el `where`
+      declara el aislamiento y acota las filas, y la resolución existe igual porque el mensaje
+      necesita el día, la hora y el servicio de ese turno. No hay test que pueda distinguirlos sin
+      sacar uno de los dos.
+
+      **Puertas:** `tests/prisma/schema.test.ts` **82 pasados** (sin cambios: esta tarea no toca el
+      esquema) y `npm test` **3.307 pasados en 85 archivos** (+16, de 3.291) · typecheck, lint, build
+      y format:check, los cuatro limpios.
 
 - [ ] **A24. Lo que RF-7 deja mintiendo.** La mudanza de T52f **se quedó sin quien la escriba**
       en A18 —su único productor era el freno— y hay que decidir si vuelve y por dónde: lo que la lee
